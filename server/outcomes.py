@@ -120,7 +120,7 @@ def cli_words(run: CliRun) -> str:
     except RecursionError:
         return ""           # JSON nested too deep to read through cannot be filtered either
     except ValueError:
-        pass                # no JSON, or JSON with an escape in it: the program's own text
+        pass                # no JSON, or JSON with a \u escape in it: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
     return _objects_without_tokens(run.stderr)
@@ -131,7 +131,7 @@ def _objects_without_tokens(text: str) -> str:
 
     The CLI prints Google's answer after its own error line and its usage text after that. From
     an object that cannot be read, nothing is passed on: where it ends is not known. Nor from one
-    with an escape in it, nor what follows it."""
+    with a `\\u` escape in it, nor what follows it."""
     kept, at = [], 0
     while (start := text.find("{", at)) != -1:
         kept.append(text[at:start])
@@ -146,12 +146,13 @@ def _objects_without_tokens(text: str) -> str:
 def _written_again(source: str, answer, **layout) -> str:
     """`answer`, which was read from `source`, written again as JSON without its tokens.
 
-    Raises ValueError when the source holds a backslash. Reading turns an escape into the character
-    it stands for, and writing would spell that character out: text the program never printed. The
+    Raises ValueError when the source holds a `\\u` escape. Reading turns one into the character it
+    stands for, and writing would spell that character out: text the program never printed. The
     launcher takes the access token out of what was printed, as it was printed, and nothing after
-    it may put one together."""
-    if "\\" in source:
-        raise ValueError("JSON with an escape in it is not written again")
+    it may put one together. The other escapes stand for no character a token is made of (letters,
+    digits, `.`, `_`, `-`), so a body with those is written again."""
+    if "\\u" in source:
+        raise ValueError("JSON with a \\u escape in it is not written again")
     return json.dumps(content.without_tokens(answer), **layout)
 
 
