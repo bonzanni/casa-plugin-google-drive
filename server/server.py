@@ -4,13 +4,14 @@ import functools
 import hashlib
 import inspect
 import json
+import mimetypes
 import os
 import secrets
 import tempfile
 from pathlib import Path
 from typing import Annotated, NamedTuple
 
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, WrapValidator
 from pydantic_core import ArgsKwargs
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -22,6 +23,7 @@ import casa_handoff
 import chat_kinds
 import content
 import drive_shape
+import outcomes
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
@@ -30,6 +32,7 @@ from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_
 from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
                         TextTooLarge, check_start)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
+from outcomes import NotDone, Outcome, Written
 
 PLUGIN_DATA = os.environ.get("CLAUDE_PLUGIN_DATA", "/tmp/google-drive-plugin-data")
 PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
@@ -701,6 +704,315 @@ async def get_folder_tree(
 
 def _tree(folders: list[dict], why: str) -> str:
     return _ok(_marked({"folders": folders, "complete": not why, **({"why_incomplete": why} if why else {})}))
+
+# ── Writing without a tap ──────────────────────────────────────────────────────────────────────
+#
+# A write ends as one of three outcomes (design 7.2, outcomes.py), decided from the write's own answer:
+# done is a result with "status": "done"; not done and not confirmed are raised, in those words. A write
+# is sent once, whatever comes back. Everything a tool does before its write is sent runs inside
+# `_nothing_sent()`, so whatever stops it there reads "Not done:". What is read after the write
+# (`_outside`) never changes what the write was.
+
+# A string that may also be left out: taken as given, never parsed as JSON (the SDK parses a string
+# argument whose annotation is not plain `str`, so the text `null` would arrive as nothing).
+OptText = Annotated[str, WrapValidator(lambda value, handler: None if value is None else handler(value),
+                                       json_schema_input_type=str | None)]
+
+NO_TOKEN = ("a replacement needs the etag that came with the content it was made from;"
+            " read the file again to get one")
+NO_NEW_TEXT = "Give new_text with old_text: the text to put in its place, or an empty text to delete that piece."
+OUTSIDE_SHARED = "People outside the organisation can open this. Everyone with access: {who}."
+OUTSIDE_OWNED = "This belongs to {owner}, outside the organisation. Everyone with access: {who}."
+OUTSIDE_UNKNOWN = "Who can open this could not be checked."
+TRASHED_TEXT = "The file is in Drive's bin for 30 days. Only the user can restore it, in Drive."
+ONE_CONTENT = "Give the content as textContent or as handoff_path, not both."
+NOT_REPLACEABLE = ("This is a Google file ({mime_type}), which has no content of its own to replace:"
+                   " upload_file_revision is for a file kept in its own format.")
+NOT_A_TEXT_FILE = ("This file is {mime_type}: edit_text_file changes only a text file kept in its own format"
+                   " (text/*, JSON).")
+ONE_EDIT = ("Give one change: old_text with new_text to replace a piece, or append_text alone to add text at the"
+            " end.")
+NO_CHANGE = "Give at least one change: title, description, parentId, starred, folderColorRgb or readOnly."
+BATCH_LIMIT = 50
+BATCH_SIZE = "update_files takes 1 to 50 items, and this call has {count}."
+BAD_ITEM = ("Item {at} is not a change update_files makes: an item is a fileId with at least one of title,"
+            " description and parentId, each a text, and nothing else.")
+
+# externalityState, as Google names the two states in which people outside the organisation can open a file.
+_OUTSIDE = {"SHARED_EXTERNALLY": OUTSIDE_SHARED, "OWNED_EXTERNALLY": OUTSIDE_OWNED}
+_BATCH_CHANGES = ("title", "description", "parentId")
+
+
+def _refuse(sentence: str):
+    """The plugin's own refusal of a write, before anything is sent."""
+    raise NotDone(f"Not done: {sentence}")
+
+
+@contextlib.contextmanager
+def _nothing_sent():
+    """Around everything a writing tool does before its write is sent: whatever stops it there, a refusal
+    of the plugin's or the failure of a read the write needs first, nothing was sent. The write itself is
+    outside it."""
+    try:
+        yield
+    except NotDone:
+        raise
+    except Exception as error:
+        raise NotDone(f"Not done: {str(error) or type(error).__name__}") from error
+
+
+async def _call_write(tool: str, arguments: dict, *, write: str = "") -> Written:
+    """A write sent as one tool call, Google's prompt answered once, and its outcome. `write` is the plugin's
+    tool when it is not Google's (whose receipt it then is)."""
+    try:
+        answer = await _call(tool, arguments, confirm="once")
+    except Exception as error:
+        return outcomes.of_tool_call(write or tool, error=error)
+    return outcomes.of_tool_call(write or tool, result=answer)
+
+
+async def _outside(file_id: str) -> str | None:
+    """Who can open a file or folder that people outside the organisation can open; None when they cannot,
+    or Google does not say. Read after a write: it never answers Google's prompt, and a read that fails says
+    so in place of the people."""
+    try:
+        facts = await _facts(file_id)
+        sentence = _OUTSIDE.get(facts.externality)
+        if sentence is None:
+            return None
+        people = drive_shape.people_with_access(await _call("get_file_permissions", {"fileId": file_id}))
+    except Exception:
+        return OUTSIDE_UNKNOWN
+    if not people:
+        return OUTSIDE_UNKNOWN          # somebody can open it, and the answer names nobody
+    return sentence.format(owner=facts.owner, who=", ".join(people))
+
+
+async def _finish(w: Written, *, what: str, twin_risk: bool = False, target_id: str | None,
+                  more: dict | None = None) -> str:
+    """The result of a write: raised unless it is done; then Google's receipt with the status, what the
+    tool adds (`more`) and, when people outside can open the file the write touched, who. `target_id` is
+    that file; None for the new file the receipt names."""
+    receipt = outcomes.raise_unless_done(w, what=what, twin_risk=twin_risk)
+    result = {"status": "done", **receipt, **(more or {})}
+    result["status"] = "done"
+    outside = await _outside(target_id or receipt["id"])
+    if outside:
+        result["outside"] = outside
+    return _ok(_marked(result))
+
+
+def _type_by_name(name: str) -> str:
+    """The content type Python's built-in table gives a file name (the machine's own type files are left
+    out). A compressed file is not the type of what is inside it."""
+    kind, packing = mimetypes.MimeTypes().guess_type(name)
+    return kind if kind and not packing else "application/octet-stream"
+
+
+@_tool
+async def create_file(
+        title: Annotated[str, Field(description="The title of the new file or folder.")],
+        parentId: Annotated[str, Field(description=(
+            "The ID of the folder to put it in; leave empty for the top of My Drive."))] = "",
+        textContent: Annotated[OptText, Field(description=(
+            "The file's text, stored exactly as given; an empty text makes an empty file. Or give"
+            " handoff_path."))] = None,
+        handoff_path: Annotated[str, Field(description=(
+            "A file in Casa's handoff folder whose bytes become the file's content, such as an attachment another"
+            " plugin saved or the handoff_path download_file returned. Or give textContent."))] = "",
+        contentMimeType: Annotated[str, Field(description=(
+            "The content's type. Left empty it is taken from the handoff file's name, and is text/plain for"
+            " textContent. With no content it is the kind of file to make: application/vnd.google-apps.folder"
+            " for a folder, application/vnd.google-apps.document or application/vnd.google-apps.spreadsheet for"
+            " an empty Google Doc or Sheet."))] = "",
+        convertToGoogleType: Annotated[bool, Field(description=(
+            "True to let Google turn the content into a Google Doc or Sheet (text, HTML or Markdown becomes a Doc,"
+            " CSV a Sheet). Left false, the file keeps its type."))] = False) -> str:
+    """Create a file or a folder in Google Drive. The content is textContent (text), handoff_path (a file in Casa's handoff folder, any kind, at most 25,000,000 bytes) or neither: a folder, or an empty Google Doc or Sheet, by contentMimeType. The file keeps its type unless convertToGoogleType is true. The result is Google's receipt with status "done", became (the type the file has now) and, from a handoff file, its sha256; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" created nothing. One that begins "Not confirmed:" may have created the file: look before trying again, or there may be two."""
+    with _nothing_sent():
+        if textContent is not None and handoff_path:
+            _refuse(ONE_CONTENT)
+        _signin.require()
+        if handoff_path:
+            name, data = await asyncio.to_thread(casa_handoff.capture, handoff_path)
+    more = {}
+    if handoff_path:
+        written, reason = await _files.create(
+            title=title, parent_id=parentId, mime_type=contentMimeType or _type_by_name(name),
+            convert=convertToGoogleType, data=data)
+        more = {"sha256": hashlib.sha256(data).hexdigest(),
+                **({"note": FALLBACK_NOTE.format(reason=reason)} if reason else {})}
+    elif textContent is not None:
+        written = await _files.create_text(title=title, parent_id=parentId, mime_type=contentMimeType or "text/plain",
+                                           convert=convertToGoogleType, text=textContent)
+    else:
+        # Nothing to convert: a folder, or a Google file made empty, as Google's tool takes them.
+        written = await _call_write("create_file", _given({"title": title, "parentId": parentId,
+                                                           "contentMimeType": contentMimeType}))
+    if written.receipt is not None:
+        more = {"became": written.receipt["mimeType"], **more}
+    return await _finish(written, what="Creating the file", twin_risk=True, target_id=None, more=more)
+
+
+@_tool
+async def upload_file_revision(
+        fileId: Annotated[str, Field(description="The ID of the file whose content is replaced.")],
+        etag: Annotated[str, Field(description=(
+            "The replacement token: the etag that read_file_content or download_file returned with the content"
+            " this new content was made from. Pass it exactly as it came. Google refuses the replacement when"
+            " the file has changed since."))],
+        handoff_path: Annotated[str, Field(description=(
+            "A file in Casa's handoff folder whose bytes become the file's new content."))],
+        contentMimeType: Annotated[str, Field(description="The new content's type. Left empty, the file's own"
+                                                          " type.")] = "") -> str:
+    """Replace the content of a Drive file with a file from Casa's handoff folder, as a new revision; the earlier content stays in the file's revisions. Needs the etag that came with the content the new one was made from. Not for a Google Doc or Sheet. To change one piece of a text file, use edit_text_file. The result is Google's receipt with status "done"; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have replaced the content: read the file before trying again."""
+    with _nothing_sent():
+        if not etag:
+            _refuse(NO_TOKEN)
+        _signin.require()
+        _, data = await asyncio.to_thread(casa_handoff.capture, handoff_path)
+        facts = await _facts(fileId)
+        if drive_shape.is_google_file(facts.mime_type):
+            _refuse(NOT_REPLACEABLE.format(mime_type=facts.mime_type))
+    # The caller's token, never the one just read: Google then refuses a file that changed since (design 7.6).
+    written, reason = await _files.revise(file_id=fileId, etag=etag, mime_type=contentMimeType or facts.mime_type,
+                                          data=data)
+    return await _finish(written, what="Replacing the file's content", target_id=fileId,
+                         more={"note": FALLBACK_NOTE.format(reason=reason)} if reason else None)
+
+
+@_tool
+async def edit_text_file(
+        fileId: Annotated[str, Field(description="The ID of the text file to change.")],
+        etag: Annotated[str, Field(description=(
+            "The replacement token: the etag that read_file_content or download_file returned with the text this"
+            " change was made from. Pass it exactly as it came."))],
+        old_text: Annotated[str, Field(description=(
+            "The piece of text to replace, copied exactly from the file. It has to be in the file exactly once."
+            " Give new_text with it."))] = "",
+        new_text: Annotated[OptText, Field(description=(
+            "The text to put in place of old_text; an empty text deletes that piece."))] = None,
+        append_text: Annotated[str, Field(description=(
+            "Text to add at the end of the file, exactly as given (nothing is put before it). Alone, without"
+            " old_text and new_text."))] = "") -> str:
+    """Change a text file in Drive (text/*, JSON; not a Google Doc or Sheet) in one place: replace old_text with new_text, or add append_text at its end. The rest of the file stays byte for byte. Needs the etag that came with the text; Google refuses the change when the file has changed since, so the same call sent twice applies once. The result is Google's receipt with status "done"; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have changed the file: read it before trying again."""
+    with _nothing_sent():
+        replacing = bool(old_text) or new_text is not None
+        if replacing == bool(append_text):
+            _refuse(ONE_EDIT)
+        if replacing and not old_text:
+            _refuse(content.OLD_TEXT_EMPTY)
+        if replacing and new_text is None:
+            _refuse(NO_NEW_TEXT)
+        if not etag:
+            _refuse(NO_TOKEN)
+        _signin.require()
+        facts = await _facts(fileId)
+        if not drive_shape.is_text(facts.mime_type):        # a Google file is not text either
+            _refuse(NOT_A_TEXT_FILE.format(mime_type=facts.mime_type))
+        try:
+            data = await _files.text_bytes(facts)
+        except TextTooLarge as large:
+            _refuse(TEXT_TOO_LARGE.format(size=large.args[0]))
+        # Only a file read whole, as valid UTF-8, is rebuilt (guard 5: never from a short download).
+        if not content.is_whole(data, facts.size):
+            _refuse(NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT)
+        text = content.exact_text(data)
+        if text is None:
+            _refuse(NoToken.NOT_UTF8)
+        new = (content.edited(text, old_text=old_text, new_text=new_text) if replacing
+               else content.appended(text, append_text))
+        new_data = new.encode("utf-8")
+    # The caller's token, never the one just read (design 7.6): sent twice, the second finds the file changed.
+    written = await _files.revise_text(file_id=fileId, etag=etag, mime_type=facts.mime_type, data=new_data)
+    return await _finish(written, what="Editing the file's text", target_id=fileId)
+
+
+@_tool
+@_google_described
+async def update_file(fileId: str, title: OptText = None, description: OptText = None, parentId: str = "",
+                      starred: bool | None = None, folderColorRgb: str = "", readOnly: bool | None = None,
+                      readOnlyReason: str = "", etag: str = "") -> str:
+    """This plugin does not offer the sharing settings. Only what the call gives is changed. The result is Google's receipt with status "done"; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the file's details before trying again."""
+    changes = {**{name: value for name, value in (("title", title), ("description", description))
+                  if value is not None},
+               **_given({"parentId": parentId, "starred": starred, "folderColorRgb": folderColorRgb,
+                         "readOnly": readOnly, "readOnlyReason": readOnlyReason})}
+    with _nothing_sent():
+        if not changes:
+            _refuse(NO_CHANGE)
+        _signin.require()
+    written = await _call_write("update_file", {"fileId": fileId, **changes, **_given({"etag": etag})})
+    return await _finish(written, what="Updating the file", target_id=fileId)
+
+
+def _batch_item(item: dict, at: int) -> dict:
+    """What update_file is sent for one item of a batch: its fileId and its changes. Refuses any other shape."""
+    # As in update_file: an empty parentId is no move, an empty description clears it.
+    changes = {name: item[name] for name in _BATCH_CHANGES
+               if name in item and (name != "parentId" or item[name] != "")}
+    fits = (set(item) <= {"fileId", *_BATCH_CHANGES} and isinstance(item.get("fileId"), str) and item["fileId"]
+            and changes and all(isinstance(value, str) for value in changes.values()))
+    if not fits:
+        _refuse(BAD_ITEM.format(at=at))
+    return {"fileId": item["fileId"], **changes}
+
+
+@_tool
+async def update_files(
+        items: Annotated[list[dict], Field(description=(
+            'One to 50 changes, each {"fileId": the file\'s ID, and at least one of "title": its new title,'
+            ' "description": its new description, "parentId": the ID of the folder to move it to}.'))]) -> str:
+    """Rename, move or re-describe up to 50 Drive files in one call, one after another. The result lists every item as done, not done, not confirmed or not attempted, with Google's words where it gave any, and how many are done. The run stops at the first item that got no usable answer or failed for a reason the next one would meet too (the sign-in, Google not answering, its request limit): the items after it are not attempted and stopped is true. Nothing is rolled back. When an item is not confirmed, check says what to do before sending it again. shared_places says, once for each folder something was moved into or changed in, who can open that folder when people outside the organisation can. A file shared outside on its own, in a folder that is not, is not noticed here: update_file reads the file itself. An error that begins "Not done:" changed nothing."""
+    with _nothing_sent():
+        if not 1 <= len(items) <= BATCH_LIMIT:
+            _refuse(BATCH_SIZE.format(count=len(items)))
+        calls = [_batch_item(item, at) for at, item in enumerate(items, 1)]
+        _signin.require()
+    listed, places, stopped = [], [], False
+    for arguments in calls:
+        if stopped:
+            listed.append({"fileId": arguments["fileId"], "status": "not attempted"})
+            continue
+        written = await _call_write("update_file", arguments)
+        listed.append({"fileId": arguments["fileId"], "status": written.outcome.value,
+                       **({"words": written.words} if written.words else {})})
+        if written.outcome is Outcome.DONE:
+            # Where the item is now: the folder it was moved to, else the one its receipt names.
+            place = arguments.get("parentId") or written.receipt.get("parentId")
+            if place and place not in places:
+                places.append(place)
+        stopped = not written.go_on
+    statuses = [item["status"] for item in listed]
+    result = {"items": listed, "done": statuses.count(Outcome.DONE.value), "stopped": "not attempted" in statuses}
+    if Outcome.NOT_CONFIRMED.value in statuses:
+        result["check"] = outcomes.CHECK_LINE
+    # Looked at after the run, once per folder; no item's status changes by it.
+    shared = [{"parentId": place, "outside": outside} for place in places if (outside := await _outside(place))]
+    if shared:
+        result["shared_places"] = shared
+    return _ok(_marked(result))
+
+
+@_tool
+@_google_described
+async def copy_file(fileId: str, title: str = "", parentId: str = "") -> str:
+    """This plugin takes no pregeneratedId. The result is Google's receipt for the copy with status "done"; outside says who can open the copy when people outside the organisation can. An error that begins "Not done:" copied nothing. One that begins "Not confirmed:" may have made the copy: look before trying again, or there may be two."""
+    arguments = _given(locals())
+    with _nothing_sent():
+        _signin.require()
+    return await _finish(await _call_write("copy_file", arguments), what="Copying the file", twin_risk=True,
+                         target_id=None)
+
+
+@_tool
+@_google_described
+async def trash_file(fileId: str) -> str:
+    """Google asks before every trash and this plugin answers once, for this file. The file stays in Drive's bin for 30 days; only the user can restore it, in Drive. The result has status "done"; an error that begins "Not done:" moved nothing, and one that begins "Not confirmed:" may have moved the file: read its details before trying again."""
+    with _nothing_sent():
+        _signin.require()
+    return await _finish(await _call_write("trash_file", {"fileId": fileId}), what="Moving the file to the bin",
+                         target_id=fileId, more={"note": TRASHED_TEXT})
 
 
 def main() -> None:
