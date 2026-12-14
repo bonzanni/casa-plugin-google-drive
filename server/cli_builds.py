@@ -25,7 +25,7 @@ import re
 import secrets
 import sys
 import time
-import urllib.request
+import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,10 +74,58 @@ _CHUNK = 1 << 20
 _now = time.monotonic
 
 
-def _urlopen(url: str):
-    # The time limit is the socket's, for the connection and for each receive; _download_whole
-    # gives the body up once FETCH_SECONDS have passed in all.
-    return urllib.request.urlopen(url, timeout=FETCH_SECONDS)
+_Connection = http.client.HTTPSConnection    # TLS, the certificate and the host name checked
+
+
+class _Get:
+    """One GET that was answered 200, as a context manager with `.headers` and `.read1(n)`.
+
+    http.client and not urllib, for two things. It follows no redirect, so nothing comes from
+    an address other than the one asked, and nothing without TLS. And every wait can be given
+    what is left of the download's time: the connection, the answer, each receive of the body.
+    An answer other than 200, and a wait that has no time left, raise.
+    """
+
+    def __init__(self, url: str, deadline: float):
+        self._deadline = deadline
+        self._answer = None
+        address = urllib.parse.urlsplit(url)
+        self._connection = _Connection(address.netloc, timeout=self._left())
+        try:
+            self._connection.connect()
+            # Kept here: the connection lets go of its socket once an answer says it will close.
+            self._socket = self._connection.sock
+            self._connection.request("GET", address._replace(scheme="", netloc="").geturl())
+            self._socket.settimeout(self._left())
+            self._answer = self._connection.getresponse()
+            if self._answer.status != 200:
+                raise http.client.HTTPException("an answer other than 200")
+            self.headers = self._answer.headers
+        except BaseException:
+            self._close()
+            raise
+
+    def read1(self, amount: int) -> bytes:
+        self._socket.settimeout(self._left())
+        return self._answer.read1(amount)
+
+    def _left(self) -> float:
+        left = self._deadline - _now()
+        if left <= 0:
+            raise TimeoutError("the time for the download is over")
+        return left
+
+    def _close(self) -> None:
+        if self._answer is not None:
+            self._answer.close()
+        self._connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._close()
+        return False
 
 
 def _sha256_of(path: Path) -> str | None:
@@ -96,7 +144,10 @@ def _declared_length(answer) -> int | None:
     value = answer.headers.get("Content-Length")
     if value is None or not (value.isascii() and value.isdigit()):
         return None
-    return int(value)
+    try:
+        return int(value)
+    except ValueError:
+        return None             # more digits than Python turns into a number: no usable length
 
 
 def _write_note(path: Path, note: dict) -> None:
@@ -111,9 +162,10 @@ def _at() -> str:
 class Builds:
     """The builds in `<data_dir>/cli` as one release sees them: its table, for one platform.
 
-    `fetch(url)` gives what `urllib.request.urlopen` gives: a context manager whose
-    value has `.headers.get("Content-Length")` and `.read1(n)`. Tests inject a
-    stand-in; nothing else reaches the network.
+    `fetch(url, deadline)` gives a context manager whose value has
+    `.headers.get("Content-Length")` and `.read1(n)`, one receive; `deadline` is on
+    `time.monotonic`'s clock. Left out, it is `_Get`, the real download. Tests inject
+    a stand-in; nothing else reaches the network.
 
     The object lives as long as the server's process. It remembers two things that
     are on no disk: that a download of its own failed, and which builds it has seen
@@ -125,7 +177,7 @@ class Builds:
         self._platform = platform if platform is not None else platform_key()
         self._listed: dict[str, str] = dict(table.get(self._platform, {}))
         self._cli = Path(data_dir) / "cli"
-        self._fetch = fetch if fetch is not None else _urlopen
+        self._fetch = fetch if fetch is not None else _Get
         self._fetch_failed = False
         self._started: set[str] = set()
 
@@ -176,7 +228,11 @@ class Builds:
         path = self._path_of(build.sha256)
         if build.sha256 not in self._listed or build.path != path or _sha256_of(path) != build.sha256:
             raise BuildChanged("the file is not a build this plugin version lists, at the path of its hash")
-        os.chmod(path, 0o700)
+        try:
+            os.chmod(path, 0o700)
+        except FileNotFoundError:
+            # Removed since it was hashed a line ago (another session erasing the folder).
+            raise BuildChanged("the build is no longer there") from None
         return path
 
     # --- whether a build starts on this machine ---
@@ -272,7 +328,7 @@ class Builds:
         part = None
         deadline = _now() + FETCH_SECONDS
         try:
-            with self._fetch(SOURCES[self._platform]) as answer:
+            with self._fetch(SOURCES[self._platform], deadline) as answer:
                 declared = _declared_length(answer)
                 if declared is None:
                     return None
@@ -285,6 +341,7 @@ class Builds:
                     while written < declared:
                         # One receive at most, so the clock is looked at between any two:
                         # `read(n)` waits until all n bytes are there, however slowly they come.
+                        # The real download ends the receive itself when the time is over.
                         chunk = answer.read1(min(_CHUNK, declared - written))
                         if not chunk or _now() > deadline:
                             break

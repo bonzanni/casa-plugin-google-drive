@@ -18,13 +18,12 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 import pytest
 
 import cli_builds
-from builds_standin import Answer, Source, wait_for
+from builds_standin import Answer, Local, Source, answers, wait_for
 from cli_builds import (
     FETCH_FAILED,
     KNOWN_BUILDS,
@@ -169,18 +168,6 @@ def test_a_build_and_a_reason_cannot_be_changed(tmp_path):
         NoBuild(NOT_FETCHED).reason = NO_START
 
 
-def test_the_real_download_is_urllib_with_the_time_limit(tmp_path, monkeypatch):
-    asked = []
-
-    def urlopen(url, *args, **kwargs):
-        asked.append((url, args, kwargs))
-        return Answer(OTHER, len(OTHER))
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    assert Builds(tmp_path, platform=P).ensure() == NoBuild(UNLISTED)
-    assert asked == [("https://dl.google.com/workspace-cli/linux/gwscli", (), {"timeout": 120})]
-
-
 def test_the_platform_is_this_machines_unless_given(tmp_path, monkeypatch):
     here = cli_builds.platform_key()
     monkeypatch.setitem(SOURCES, here, "https://dl.google.com/workspace-cli/here/gwscli")
@@ -252,9 +239,9 @@ def test_a_download_never_writes_into_a_file_that_is_already_there(tmp_path, mon
     planted = cli(tmp_path) / f"fetch-{len(LISTED)}-0123456789abcdef.part"
     source = Source(LISTED)
 
-    def fetch(url):
+    def fetch(url, deadline):
         planted.symlink_to(victim)          # after the leftovers were dealt with, before the file is made
-        return source(url)
+        return source(url, deadline)
 
     builds = make(tmp_path, fetch)
     assert builds.ensure() == NoBuild(FETCH_FAILED)
@@ -322,6 +309,9 @@ def test_another_release_finds_the_build_an_older_one_fetched(tmp_path):
     pytest.param(lambda: Source(LISTED, declared=None), id="no declared length"),
     pytest.param(lambda: Source(LISTED, declared="soon"), id="a declared length that is no number"),
     pytest.param(lambda: Source(LISTED, declared="-5"), id="a declared length below zero"),
+    pytest.param(lambda: Source(LISTED, declared="9" * 5000), id="a declared length of five thousand digits"),
+    pytest.param(lambda: Source(LISTED, declared=f"+{len(LISTED)}"), id="the right length with a sign"),
+    pytest.param(lambda: Source(LISTED, declared="1_7"), id="the right length as Python would write it"),
     pytest.param(lambda: Source(LISTED, breaks_after=5, error=OSError("connection reset")), id="a failed read"),
     pytest.param(lambda: Source(LISTED, breaks_after=5, error=http.client.IncompleteRead(b"")),
                  id="a read that ended early"),
@@ -395,6 +385,119 @@ def test_a_trickling_download_is_given_up_at_the_time_limit(tmp_path, monkeypatc
     got = builds.ensure()
     assert isinstance(got, Build) and got.path.read_bytes() == short
     assert clock[0] - 1000.0 == 114.0
+
+
+# --- the real download -------------------------------------------------------------------------
+
+PATH = "/workspace-cli/linux/gwscli"
+
+
+def real(data_dir, monkeypatch, address: Local, table=TABLE) -> tuple[Builds, list]:
+    """A session with the download it has in production, but for where it connects: a server on
+    this machine, without TLS. Also every connection it makes, as (arguments, keywords). The
+    connections stay referred to, so one that the download does not close stays open."""
+    made = []
+    real.kept = []
+
+    class Connection(http.client.HTTPConnection):
+        def __init__(self, *args, **kwargs):
+            made.append((args, kwargs))
+            real.kept.append(self)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(cli_builds, "_Connection", Connection)
+    monkeypatch.setitem(SOURCES, P, f"https://127.0.0.1:{address.port}{PATH}")
+    return Builds(data_dir, table=table, platform=P), made
+
+
+def lock_is_free(data_dir) -> bool:
+    fd = os.open(cli(data_dir) / "fetch.lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def test_the_real_download_is_one_request_over_tls(tmp_path, monkeypatch):
+    # TLS with the certificate and the host name checked: http.client's own, with nothing passed
+    # that could loosen it. What is left of this test runs against this machine, without TLS.
+    assert cli_builds._Connection is http.client.HTTPSConnection
+    with Local(answers(200, LISTED)) as address:
+        builds, made = real(tmp_path, monkeypatch, address)
+        assert builds.ensure() == the_build(tmp_path)
+        assert build_path(tmp_path, LISTED).read_bytes() == LISTED
+        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
+        assert [request.split("\r\n")[0] for request in address.requests] == [f"GET {PATH} HTTP/1.1"]
+        assert f"Host: 127.0.0.1:{address.port}" in address.requests[0].split("\r\n")
+    (arguments, keywords), = made
+    assert arguments == (f"127.0.0.1:{address.port}",) and list(keywords) == ["timeout"]
+    assert 119 < keywords["timeout"] <= 120
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 206, 404, 500])
+def test_an_answer_other_than_200_is_a_failed_download(tmp_path, monkeypatch, status):
+    # A redirect most of all: it is not followed, to an address without TLS or to any other. The
+    # answer carries a whole listed build, so taking it for the download would show.
+    with Local(answers(200, LISTED)) as elsewhere:
+        there = f"Location: http://127.0.0.1:{elsewhere.port}{PATH}"
+        with Local(answers(status, LISTED, there)) as address:
+            builds, made = real(tmp_path, monkeypatch, address)
+            assert builds.ensure() == NoBuild(FETCH_FAILED)
+            assert held(tmp_path) == [] and lock_is_free(tmp_path)
+            wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
+            # Remembered, like any failed download: this object asks no second time.
+            assert builds.ensure() == NoBuild(FETCH_FAILED) and builds.have() == NoBuild(FETCH_FAILED)
+            assert len(address.requests) == 1 and len(made) == 1
+        assert elsewhere.requests == []                 # nobody went where the answer pointed
+
+
+@pytest.mark.parametrize("closes", [False, True], ids=["an answer that keeps the connection", "one that says close"])
+def test_a_download_that_stalls_is_given_up_at_the_time_limit(tmp_path, monkeypatch, closes):
+    # The real clock and a real socket. The body starts, more of it comes 0.8 s in, and then
+    # nothing: a wait that began then and had the whole second again would end 1.8 s in. Each wait
+    # gets what is left of the one second, so the session has its answer, and the lock is free,
+    # when the second is over.
+    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 1.0)
+
+    def respond(connection) -> None:
+        head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(LISTED)}\r\n"
+        head += "Connection: close\r\n\r\n" if closes else "\r\n"
+        connection.sendall(head.encode() + LISTED[:5])
+        time.sleep(0.8)
+        connection.sendall(LISTED[5:10])
+
+    with Local(respond) as address:
+        builds, _ = real(tmp_path, monkeypatch, address)
+        began = time.monotonic()
+        got = builds.ensure()
+        took = time.monotonic() - began
+        assert got == NoBuild(FETCH_FAILED)
+        assert 1.0 <= took < 1.6
+        assert lock_is_free(tmp_path) and held(tmp_path) == []
+        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
+        assert len(address.requests) == 1
+
+
+@pytest.mark.parametrize("left", [0.3, 0.0, -2.0], ids=["0.3 s left", "nothing left", "past the time"])
+def test_every_wait_of_the_real_download_has_what_is_left_of_the_time(tmp_path, monkeypatch, left):
+    # The download's clock, stood in for: it reads 1000 when the download begins and 1001 when it
+    # connects, and from then on the five seconds are over but for `left`. The server takes the
+    # request and never answers, so the wait for the answer is the one that is measured.
+    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 5)
+    readings = iter([1000.0, 1001.0])
+    monkeypatch.setattr(cli_builds, "_now", lambda: next(readings, 1005.0 - left))
+    with Local(lambda connection: None) as address:
+        builds, made = real(tmp_path, monkeypatch, address)
+        began = time.monotonic()
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        took = time.monotonic() - began
+        assert max(left, 0) <= took < max(left, 0) + 2.0    # not the connection's four seconds again
+        assert made[0][1] == {"timeout": 4.0}           # the connection had what was left then
+        assert lock_is_free(tmp_path) and held(tmp_path) == []
+        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
 
 
 # --- what an interrupted fetch left ------------------------------------------------------------
@@ -686,6 +789,71 @@ def test_only_a_listed_hash_path_is_ever_ready(tmp_path):
     with pytest.raises(BuildChanged):
         builds.ready(build)
     assert source.fetches == 1
+
+
+def test_a_build_changed_while_executable_is_not_started_again(tmp_path):
+    # Guard 7 where it is observed: at the start. The stand-in builds leave a line when they run.
+    started = tmp_path / "started"
+    listed = f"#!/bin/sh\necho listed >> {started}\n".encode()
+    unlisted = f"#!/bin/sh\necho unlisted >> {started}\n".encode()
+    builds = make(tmp_path, Source(listed), table={P: {sha(listed): VERSION}})
+    build = builds.ensure()
+
+    def start() -> None:
+        subprocess.run([str(builds.ready(build))], check=True)
+
+    start()
+    builds.note_started(build)
+    assert started.read_text() == "listed\n" and mode(build.path) == 0o700
+    # The bytes change in place: the file is still executable, as the first start left it.
+    build.path.write_bytes(unlisted)
+    assert mode(build.path) == 0o700
+    try:
+        start()                                         # the second start, the way every start goes
+    except BuildChanged:
+        pass
+    assert started.read_text() == "listed\n"            # the changed file did not run
+    with pytest.raises(BuildChanged):
+        builds.ready(build)
+    build.path.write_bytes(listed)
+    start()
+    assert started.read_text() == "listed\nlisted\n"
+
+
+def test_a_file_that_cannot_be_hashed_is_not_ready(tmp_path):
+    builds = make(tmp_path, Source(LISTED))
+    build = builds.ensure()
+    # Nobody may read it (when the tests run as root it is read, and found changed).
+    put(build.path, OTHER, 0o000)
+    with pytest.raises(BuildChanged):
+        builds.ready(build)
+    assert mode(build.path) == 0o000 and builds.have() == NoBuild(NOT_FETCHED)
+    # A folder where the file should be.
+    build.path.unlink()
+    build.path.mkdir(mode=0o700)
+    with pytest.raises(BuildChanged):
+        builds.ready(build)
+    assert build.path.is_dir() and builds.have() == NoBuild(NOT_FETCHED)
+
+
+def test_a_build_removed_just_after_it_was_hashed_is_a_changed_build(tmp_path, monkeypatch):
+    # Another session erases the folder (or the file) between the hash and the change of mode.
+    builds = make(tmp_path, Source(LISTED))
+    build = builds.ensure()
+    hashed = cli_builds._sha256_of
+
+    def hashed_then_removed(path):
+        got = hashed(path)
+        Path(path).unlink()
+        return got
+
+    monkeypatch.setattr(cli_builds, "_sha256_of", hashed_then_removed)
+    with pytest.raises(BuildChanged):
+        builds.ready(build)
+    monkeypatch.undo()
+    assert held(tmp_path) == []
+    with pytest.raises(BuildChanged):
+        builds.ready(build)
 
 
 def test_no_method_gives_a_path_that_is_not_a_listed_hash(tmp_path):

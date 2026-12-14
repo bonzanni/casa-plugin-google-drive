@@ -1,6 +1,7 @@
 """Stand-ins for the tests of cli_builds: Google's download address, and a second session as a process.
 
-Nothing here opens a socket, and nothing here is Google's program.
+Nothing here reaches the network, and nothing here is Google's program. The one socket
+is `Local`'s: a server on this machine's own address, for the tests of the real download.
 
 Run as a script it is one session of the plugin in a process of its own: it calls
 `Builds.ensure()` once and prints what it got, so the lock the two-session tests
@@ -11,7 +12,9 @@ from __future__ import annotations
 import email.message
 import json
 import os
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -90,7 +93,7 @@ class Source:
     def fetches(self) -> int:
         return len(self.urls)
 
-    def __call__(self, url: str) -> Answer:
+    def __call__(self, url: str, deadline: float) -> Answer:
         self.urls.append(url)
         if self.refuses is not None:
             raise self.refuses
@@ -99,6 +102,77 @@ class Source:
                         error=self.error, on_read=self.on_read)
         self.answers.append(answer)
         return answer
+
+
+class Local:
+    """A server on this machine only (127.0.0.1, a port the system picks), without TLS.
+
+    Every connection is answered by `respond(connection)`, in the server's thread, once the
+    request's head has arrived; the server then waits for the client to close its end.
+    `requests` holds the head of every request, `left` counts the connections whose client
+    has closed.
+    """
+
+    def __init__(self, respond):
+        self._respond = respond
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+        self.requests: list[str] = []
+        self.left = 0
+        self._open: list[socket.socket] = []
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return                                  # closed: the test is over
+            self._open.append(connection)
+            with connection:
+                connection.settimeout(30)
+                try:
+                    head = b""
+                    while b"\r\n\r\n" not in head:
+                        more = connection.recv(4096)
+                        if not more:
+                            break
+                        head += more
+                    self.requests.append(head.decode("latin-1"))
+                    self._respond(connection)
+                    while connection.recv(4096):
+                        pass
+                    self.left += 1
+                except ConnectionResetError:
+                    self.left += 1                      # closed with something still unread
+                except OSError:
+                    pass                                # the test ended with the connection still open
+                self._open.remove(connection)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        # shutdown, not only close: it is what wakes the thread that waits in accept(), or for a
+        # client that never closed its end.
+        for waited_on in (self._listener, *self._open):
+            try:
+                waited_on.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self._listener.close()
+        self._thread.join(10)
+        return False
+
+
+def answers(status: int, body: bytes = b"", *headers: str, declared=SAME):
+    """A `respond` for `Local`: one whole answer."""
+    def respond(connection) -> None:
+        length = len(body) if declared is SAME else declared
+        lines = [f"HTTP/1.1 {status} Stand-in", f"Content-Length: {length}", *headers, "", ""]
+        connection.sendall("\r\n".join(lines).encode("latin-1") + body)
+    return respond
 
 
 def wait_for(condition, what: str, seconds: float = 30.0) -> None:
@@ -116,7 +190,7 @@ def _session(spec: dict) -> dict:
 
     body = Path(spec["serves"]).read_bytes()
 
-    def fetch(url: str) -> Answer:
+    def fetch(url: str, deadline: float) -> Answer:
         with open(spec["fetch_log"], "a") as log:
             log.write(f"{os.getpid()} {url}\n")
         # The download lasts until the test lets it end, so the other session meets the lock held.
