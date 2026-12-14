@@ -148,7 +148,7 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
         return Written(Outcome.NOT_DONE, None, _NOT_STARTED, True, "")
     if run.timed_out or run.exit_code is None or run.exit_code < 0:
         return _NOTHING_USABLE
-    if run.exit_code == 0:
+    if run.reached and run.exit_code == 0:
         if run.stdout_cut:
             return _NOTHING_USABLE
         try:
@@ -156,9 +156,10 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
         except (ValueError, RecursionError):
             return _NOTHING_USABLE
         return _of_answer(write, printed, sent_bytes)
-    if run.reached and run.stderr:
-        return Written(Outcome.NOT_CONFIRMED, None, cli_words(run), True, _PROGRAM)
-    return _NOTHING_USABLE
+    words = cli_words(run)
+    if words:
+        return Written(Outcome.NOT_CONFIRMED, None, words, True, _PROGRAM)
+    return _NOTHING_USABLE          # nothing that can be passed on, a stderr of cut JSON included
 
 
 def _of_answer(write: str, answer, sent_bytes: int | None) -> Written:

@@ -160,6 +160,14 @@ def test_each_row_of_the_cli_table():
                 cli("cli_create")):
         assert run.ok
         assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed()
+    # Exit status 0 and the receipt, from a run nothing says reached the program: that is not Google's receipt.
+    for name, write in (("cli_revision", "upload_file_revision"), ("cli_create", "create_file")):
+        unreached = cli(name, reached=False)
+        assert not unreached.ok and unreached.started
+        assert outcomes.of_cli_run(write, unreached) == not_confirmed()
+        assert outcomes.of_cli_run(write, cli(name, reached=False, stderr="reading input")) == not_confirmed()
+    assert outcomes.of_cli_run("create_file", cli("cli_create", reached=False), sent_bytes=6) == not_confirmed()
+    assert outcomes.of_cli_run("create_file", cli("cli_create", reached=False), sent_bytes=7) == not_confirmed()
     # Another exit status, and the program's words on stderr.
     stale = cli("cli_stale_etag")
     assert outcomes.of_cli_run("upload_file_revision", stale) == not_confirmed(stale.stderr, go_on=True,
@@ -170,6 +178,14 @@ def test_each_row_of_the_cli_table():
         outcomes.raise_unless_done(reading, what="Creating Report.pdf")
     assert "Google's file-transfer program said: reading input" in str(raised.value)
     assert "Google said" not in str(raised.value)
+    # Another exit status and a stderr nothing can be passed on from (JSON that was cut): nothing usable came.
+    cut_json = '{"error": {"message": "No.", "etag": "' + SENTINEL
+    for stderr in (cut_json, "\n  " + cut_json, "[" + cut_json):
+        assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=stderr, stderr_cut=True)) == (
+            not_confirmed())
+    # The same text not cut is the program's own, and is passed on.
+    assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=cut_json)) == not_confirmed(
+        cut_json, go_on=True, said_by=PROGRAM)
     # Another exit status and nothing on stderr, or a program that was not reached.
     for run in (cli(exit_code=1), cli(exit_code=1, stdout=printed), cli(exit_code=1, stdout=printed[:-2]),
                 cli(exit_code=2, stdout="Done.\n"), cli(exit_code=1, stderr="Traceback", reached=False)):
@@ -298,8 +314,8 @@ def test_not_done_comes_only_from_the_closed_list():
     # written from the table's own words.
     receipt = load("cli_revision")["stdout"]
     states = itertools.product((True, False), (True, False), (None, -9, -1, 0, 1, 2, 127), (True, False),
-                               ("", receipt, receipt[:-2], "Done.\n"), (True, False), ("", "reading input"),
-                               (True, False))
+                               ("", receipt, receipt[:-2], "Done.\n"), (True, False),
+                               ("", "reading input", '{"error": {"message": "No."'), (True, False))
     seen = set()
     for started, timed_out, exit_code, reached, stdout, stdout_cut, stderr, stderr_cut in states:
         run = cli(started=started, timed_out=timed_out, exit_code=exit_code, reached=reached, stdout=stdout,
@@ -309,14 +325,15 @@ def test_not_done_comes_only_from_the_closed_list():
             expected = not_done(NOT_STARTED, True, said_by="")
         elif timed_out or exit_code is None or exit_code < 0:
             expected = not_confirmed()
-        elif exit_code == 0:
+        elif exit_code == 0 and reached:
             expected = done(json.loads(receipt)) if stdout == receipt and not stdout_cut else not_confirmed()
-        elif reached and stderr:
-            expected = not_confirmed("reading input", go_on=True, said_by=PROGRAM)
+        elif reached and stderr and not (stderr_cut and stderr.startswith("{")):
+            expected = not_confirmed(stderr, go_on=True, said_by=PROGRAM)
         else:
             expected = not_confirmed()
         assert written == expected, run
         assert (written.outcome is Outcome.NOT_DONE) == (not started)
+        assert written.go_on == (written.outcome is not Outcome.NOT_CONFIRMED or written.words != "")
         seen.add(written.outcome)
     assert seen == set(Outcome)
 
