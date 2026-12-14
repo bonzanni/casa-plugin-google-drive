@@ -1,10 +1,12 @@
 """When a read may be the basis for replacing a file, and text edits: pure checks."""
+import base64
 import json
 from pathlib import Path
 
 import pytest
 
 import content
+import drive_shape as ds
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LIMIT = content.WHOLE_TEXT_LIMIT
@@ -107,6 +109,30 @@ def test_an_empty_text_is_whole():
     result = content.text_result(BASE, text="", etag=TOKEN, why_not=None)
     assert json.loads(result) == {**BASE, "text": "", "etag": TOKEN}
     assert result.endswith('"text": "", "etag": "SENTINEL-TOKEN"}')
+
+
+def test_a_whole_read_gives_back_every_byte_of_the_recorded_file():
+    details = ds.facts(json.loads(raw("get_file_metadata_text")))
+    data = base64.b64decode(json.loads(raw("download_file_content_text"))["content"])
+    assert len(data) == 43 and data.endswith(b"two\n")  # the recorded file ends with a newline
+    assert content.is_whole(data, details.size)
+
+    result = content.text_result({"title": details.title, "link": details.link}, text=content.exact_text(data),
+                                 etag=details.etag, why_not=None)
+    assert json.loads(result)["text"].encode("utf-8") == data
+    assert result.count(details.etag) == 1 and result.endswith('"etag": ' + json.dumps(details.etag) + "}")
+
+
+@pytest.mark.parametrize("text", [
+    "a\n", "a\r\n", "a\n\n\n", "a \t", " a", "\n", "  ", "\ufeffa\n", "\ta\tb", "a\x0c", "a\x00", "a\u2028", "a\u00a0",
+    "e\u0301", "\u00e9", "\ufb01", "line one\nline two", "line one\r\nline two\r\n",
+])
+def test_a_whole_text_comes_back_exactly(text):
+    with_a_token = content.text_result(BASE, text=text, etag=TOKEN, why_not=None)
+    assert json.loads(with_a_token)["text"] == text
+    assert with_a_token.count(TOKEN) == 1 and with_a_token.endswith('"etag": "SENTINEL-TOKEN"}')
+    with_a_reason = content.text_result(BASE, text=text, etag=TOKEN, why_not=content.NoToken.RENDERING)
+    assert json.loads(with_a_reason)["text"] == text
 
 
 def test_a_result_with_a_token_ends_with_it():
@@ -261,6 +287,68 @@ def test_a_cut_falls_between_characters(piece):
     assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
 
 
+# --- details too long for any of the text ---
+
+def cut_without_text(base, total_bytes):
+    return json.dumps({**base, "text": "", "truncated": True, "total_bytes": total_bytes,
+                       "replaceable": REASONS["PARTIAL"]})
+
+
+def test_details_that_leave_no_room_for_the_text_are_cut_to_the_limit():
+    text = "a" * 1_000  # with its token the whole result is over the limit by more than the token
+    empty = len(cut_without_text({**BASE, "title": ""}, 1_000))
+    fills = "t" * (LIMIT - empty)  # a title with which the result without any text is exactly the limit
+
+    result = content.text_result({**BASE, "title": fills, "etag": GOOGLES}, text=text, etag=TOKEN, why_not=None)
+    assert result == cut_without_text({**BASE, "title": fills}, 1_000) and len(result) == LIMIT
+
+    for longer in (fills + "t", fills + "t" * 5_000, fills * 3):
+        result = content.text_result({**BASE, "title": longer, "etag": GOOGLES}, text=text, etag=TOKEN, why_not=None)
+        assert result == cut_without_text({**BASE, "title": fills}, 1_000)  # cut to fit, and no further
+        assert TOKEN not in result and GOOGLES not in result
+
+
+@pytest.mark.parametrize("piece", ["\U0001f600", "\u00e8", '"', "t"])
+def test_a_title_too_long_for_the_limit_is_cut_between_characters(piece):
+    title = piece * 3_325 * (12 // len(json.dumps(piece)[1:-1]))  # 39,900 bytes once serialised
+    result = content.text_result({"title": title, "link": BASE["link"]}, text="a" * 100, etag=TOKEN, why_not=None)
+    got = json.loads(result)
+    assert len(result.encode("utf-8")) == LIMIT  # the title cut to fit, the few bytes left over given to the text
+    assert title.startswith(got["title"]) and got["title"] and got["link"] == BASE["link"]
+    assert ("a" * 100).startswith(got["text"]) and len(got["text"]) < 12
+    assert len(json.dumps(title[:len(got["title"]) + 1])) - len(json.dumps(got["title"])) > len(got["text"])
+    assert got["truncated"] is True and got["total_bytes"] == 100
+    assert got["replaceable"] == REASONS["PARTIAL"] and "etag" not in got and TOKEN not in result
+    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "replaceable"]
+
+
+def test_only_the_longest_details_are_cut():
+    # Two long details that fit one at a time: the longer is cut, the other stays whole.
+    base = {"title": "t" * 30_000, "note": "n" * 39_000, "size": 100}
+    got = json.loads(content.text_result(base, text="a" * 100, etag=TOKEN, why_not=None))
+    assert got["title"] == base["title"] and base["note"].startswith(got["note"]) and got["note"]
+    assert got["size"] == 100 and got["text"] == "" and len(json.dumps(got)) == LIMIT
+
+    # Two that are each over the limit: nothing of the longer fits, the other is cut.
+    base = {"title": "t" * 50_000, "note": "n" * 60_000, "size": 100}
+    result = content.text_result(base, text="a" * 100, etag=TOKEN, why_not=content.NoToken.RENDERING)
+    got = json.loads(result)
+    assert got["note"] == "" and base["title"].startswith(got["title"]) and got["title"]
+    assert got["size"] == 100 and got["text"] == "" and len(result) == LIMIT
+    assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
+
+
+def test_a_detail_that_is_no_text_and_does_not_fit_is_left_out():
+    base = {"title": "Notes.md", "pages": ["p" * 30_000, "q" * 30_000], "link": BASE["link"]}
+    text = "a" * 50_000
+    result = content.text_result(base, text=text, etag=TOKEN, why_not=None)
+    got = json.loads(result)
+    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "replaceable"]
+    assert got["title"] == "Notes.md" and got["link"] == BASE["link"]
+    assert text.startswith(got["text"]) and got["text"] and got["total_bytes"] == 50_000
+    assert len(result) == LIMIT and TOKEN not in result
+
+
 # --- edits ---
 
 def test_an_edit_refusal_is_a_value_error():
@@ -281,17 +369,20 @@ def test_an_edit_refusal_is_a_value_error():
     ("abcabcab", "abcab", 2),
 ])
 def test_an_edit_needs_exactly_one_place(text, old_text, places):
-    with pytest.raises(content.EditRefused) as refusal:
-        content.edited(text, old_text=old_text, new_text="x")
-    assert f" {places} times" in str(refusal.value)
-    assert str(refusal.value) == (content.OLD_TEXT_ABSENT if places == 0
-                                  else content.OLD_TEXT_REPEATED.format(places=places))
+    # Whatever is to be put there: another text, nothing (a deletion), or the same text again.
+    for new_text in ("x", "", old_text, text):
+        with pytest.raises(content.EditRefused) as refusal:
+            content.edited(text, old_text=old_text, new_text=new_text)
+        assert f" {places} times" in str(refusal.value)
+        assert str(refusal.value) == (content.OLD_TEXT_ABSENT if places == 0
+                                      else content.OLD_TEXT_REPEATED.format(places=places))
 
 
 @pytest.mark.parametrize("text", ["", "abc"])
-def test_an_edit_needs_an_old_text(text):
+@pytest.mark.parametrize("new_text", ["x", ""])
+def test_an_edit_needs_an_old_text(text, new_text):
     with pytest.raises(content.EditRefused) as refusal:
-        content.edited(text, old_text="", new_text="x")
+        content.edited(text, old_text="", new_text=new_text)
     assert str(refusal.value) == content.OLD_TEXT_EMPTY
 
 

@@ -86,26 +86,43 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
     """`base` without Google's tokens, the text and then, last, the token or the reason there is none.
 
     A result that would be over WHOLE_TEXT_LIMIT with the whole text gets as much of it as fits
-    and no token: what the caller holds is then not the file."""
+    and no token: what the caller holds is then not the file. No result is over the limit: details
+    too long to leave room for any text are cut as well."""
     shown = {**without_tokens(base), "text": text}
     whole = _ended(dict(shown), etag, why_not)
     if _size(whole) <= WHOLE_TEXT_LIMIT:
         return whole
-    total = len(text.encode("utf-8"))
+    part = {**shown, "text": "", "truncated": True, "total_bytes": len(text.encode("utf-8"))}
 
-    def cut(length: int) -> str:
-        part = {**shown, "text": text[:length], "truncated": True, "total_bytes": total}
-        return _ended(part, None, NoToken.PARTIAL)
+    def fits(key: str, value: str) -> bool:
+        return _size(_ended({**part, key: value}, None, NoToken.PARTIAL)) <= WHOLE_TEXT_LIMIT
 
-    # The longest cut that fits. A str is cut between characters, and the whole text is no cut.
-    fits, too_long = 0, len(text)
-    while too_long - fits > 1:
-        middle = (fits + too_long) // 2
-        if _size(cut(middle)) <= WHOLE_TEXT_LIMIT:
-            fits = middle
+    # Details too long for the limit even with no text: the largest is cut to fit, or left out when it is no text.
+    details = [key for key in part if key not in ("text", "truncated", "total_bytes")]
+    while details and not fits("text", ""):
+        key = max(details, key=lambda detail: _size(json.dumps(part[detail])))
+        if isinstance(part[key], str) and part[key]:
+            part[key] = _longest(part[key], len(part[key]), lambda piece: fits(key, piece))
         else:
-            too_long = middle
-    return cut(fits)
+            del part[key]
+            details.remove(key)
+    # As much of the text as fits. The whole text is no cut.
+    part["text"] = _longest(text, len(text) - 1, lambda piece: fits("text", piece))
+    return _ended(part, None, NoToken.PARTIAL)
+
+
+def _longest(text: str, most: int, fits) -> str:
+    """The longest start of `text`, of at most `most` characters, that fits; "" when none does.
+
+    A str is cut between characters."""
+    low, high = 0, most + 1
+    while high - low > 1:
+        middle = (low + high) // 2
+        if fits(text[:middle]):
+            low = middle
+        else:
+            high = middle
+    return text[:low]
 
 
 def _size(serialised: str) -> int:
