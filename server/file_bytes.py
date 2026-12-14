@@ -98,11 +98,11 @@ async def _start(builds: Builds, build: Build, command: str, flags: dict[str, st
     try:
         program = await asyncio.to_thread(builds.ready, build)      # it hashes the whole file
     except BuildChanged:
-        builds.note_start_failure(build, "its file is not the build that was chosen")
+        await asyncio.to_thread(builds.note_start_failure, build, "its file is not the build that was chosen")
         return _CHANGED
     run = await cli_run.run(program, command, flags, token=token, run_dir=folder, stdin=stdin, timeout=timeout)
     if run.not_started == "exec":
-        builds.note_start_failure(build, "the system could not execute it")
+        await asyncio.to_thread(builds.note_start_failure, build, "the system could not execute it")
     return run
 
 
@@ -125,7 +125,8 @@ async def check_start(builds: Builds, run_dirs: RunDirs, build: Build) -> bool:
         return True
     builds.forget_started(build)
     if run is not None and run.reached and not run.timed_out and run.exit_code is not None and run.exit_code > 0:
-        builds.note_start_failure(build, f"its version command ended with status {run.exit_code}")
+        await asyncio.to_thread(builds.note_start_failure, build,
+                                f"its version command ended with status {run.exit_code}")
     return False
 
 

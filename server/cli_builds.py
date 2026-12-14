@@ -9,13 +9,15 @@ sessions of two plugin versions, which share the data folder, cannot hand each
 other a build, and neither takes one away from the other: nothing whole is
 deleted here, except by the full erase (`remove_all`).
 
-Standard library only. `Builds.ensure`, `Builds.sweep_partials` and `Builds.remove_all` block (a lock
-that is waited for, a download): async callers run them in a worker thread
-(`asyncio.to_thread`), or no running transfer's time limit can fire meanwhile.
+Standard library only. `Builds.ensure`, `Builds.sweep_partials`, `Builds.remove_all` and
+`Builds.note_start_failure` block (a lock that is waited for, a download): async callers run
+them in a worker thread (`asyncio.to_thread`), or no running transfer's time limit can fire
+meanwhile.
 """
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import hashlib
 import http.client
 import json
@@ -33,7 +35,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 # Platform, then SHA-256 to version. linux x86-64 is the build measured (11,673,751 bytes).
 KNOWN_BUILDS: dict[str, dict[str, str]] = {
@@ -72,6 +74,7 @@ class BuildChanged(Exception):
 
 
 _GO_ON = NoBuild(NOT_FETCHED)
+_PARTS = "fetch-*.part"
 _LEFTOVER = re.compile(r"fetch-([0-9]+)-[0-9a-f]+\.part")
 _CHUNK = 1 << 20
 _now = time.monotonic
@@ -344,14 +347,16 @@ class Builds:
     # --- whether a build starts on this machine ---
 
     def note_start_failure(self, build: Build, detail: str) -> None:
-        """For every session of a release that lists this build: it did not start here.
+        """For every session of a release that lists this build: it did not start here. Blocks.
 
         Nothing is written about a build that is no longer there. An erase took it while a transfer
         was about to start it, and that says nothing about the build: a note would outlive the erase
-        and be held against the same build fetched anew."""
-        if not self._path_of(build.sha256).exists():
-            return
-        _write_note(self._nostart_note(build.sha256), {"sha256": build.sha256, "detail": detail, "at": _at()})
+        and be held against the same build fetched anew. The look and the write are under the lock,
+        so the full erase (`remove_all`) cannot come between them."""
+        with self._locked():
+            if not self._path_of(build.sha256).exists():
+                return
+            _write_note(self._nostart_note(build.sha256), {"sha256": build.sha256, "detail": detail, "at": _at()})
 
     def note_started(self, build: Build) -> None:
         self._nostart_note(build.sha256).unlink(missing_ok=True)
@@ -367,9 +372,10 @@ class Builds:
     # --- what an interrupted fetch left ---
 
     def sweep_partials(self) -> None:
-        """Step 2 alone, under the lock. Blocks."""
+        """Step 2 alone, under the lock. Blocks. A folder that cannot be listed raises: a glob there would find
+        nothing and say nothing, and the erase that calls this would report what it did not do."""
         with self._locked():
-            self._recover_leftovers()
+            self._recover_leftovers(self._cli.iterdir())
 
     def remove_all(self) -> list[str]:
         """The full erase's part: every build, note and partial download, under the lock. Blocks.
@@ -431,10 +437,13 @@ class Builds:
         finally:
             os.close(fd)
 
-    def _recover_leftovers(self) -> None:
+    def _recover_leftovers(self, entries: Iterable[Path] | None = None) -> None:
         """Step 2. A temporary file as long as the length in its name is a whole download whose
-        rename was cut off: it gets its name. Any other is a partial download and is deleted."""
-        for part in sorted(self._cli.glob("fetch-*.part")):
+        rename was cut off: it gets its name. Any other is a partial download and is deleted.
+        `entries` is the folder as the caller listed it; without it, a glob looks."""
+        parts = (self._cli.glob(_PARTS) if entries is None
+                 else [entry for entry in entries if fnmatch.fnmatchcase(entry.name, _PARTS)])
+        for part in sorted(parts):
             named = _LEFTOVER.fullmatch(part.name)
             whole = named is not None and part.stat().st_size == int(named[1])
             sha256 = _sha256_of(part) if whole else None

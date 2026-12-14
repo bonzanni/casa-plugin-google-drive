@@ -20,16 +20,17 @@ from pathlib import Path
 import pytest
 from casa_google_signin import NotConnected
 
+import cli_builds
 import file_bytes
 import server
 from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NOT_FETCHED, Build, Builds, NoBuild
 from cli_run import RunDirs
 from drive_config import CONFIG
-from file_bytes import Downloaded, FileBytes
+from file_bytes import Downloaded, FileBytes, check_start
 from helpers import run
 from outcomes import Outcome
-from test_file_bytes import BUILD, FACTS, NOTES, OUT, PLATFORM, SIX, VERSION, SignIn, serves
+from test_file_bytes import BUILD, ERR, FACTS, NOTES, OUT, PLATFORM, SIX, VERSION, SignIn, serves, standin
 
 T = CONFIG.texts
 SHA = hashlib.sha256(BUILD).hexdigest()
@@ -481,6 +482,126 @@ def test_a_data_erase_that_cannot_delete_a_partial_download_is_incomplete(data, 
     server._signin.require()
     assert erased(DATA)["erasure"] == "complete"
     assert not (data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part").exists()
+
+
+def test_a_data_erase_that_cannot_list_cli_is_incomplete(data, leak_guard):
+    """Gate 16-18, S1-b: in a cli folder that cannot be listed (mode 0300) a glob finds no partial download and
+    says nothing. The sweep lists the folder itself, so the erase says it is incomplete."""
+    assert os.geteuid() != 0, "a folder's mode does not stop the superuser"
+    put_the_cli(data)
+    partial = data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part"
+    (data / "cli" / "fetch.lock").touch()
+    (data / "cli").chmod(0o300)                     # it can be entered and written, not listed
+    try:
+        result = erased(DATA)
+    finally:
+        (data / "cli").chmod(0o700)
+    assert result == incomplete(DATA, "cli (Permission denied)")
+    assert partial.exists() and str(data) not in json.dumps(result)
+    server._signin.require()
+    assert erased(DATA)["erasure"] == "complete" and not partial.exists()
+
+
+def test_the_data_erase_lists_cli_once_it_holds_the_fetch_lock(data, sessions, leak_guard):
+    """The partial downloads are looked for under the lock: a fetch that held it and ended meanwhile took its own
+    temporary file away, and that is no file the erase failed to delete."""
+    put_the_cli(data)
+    partial = data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part"
+    fetching = sessions(data / "cli" / "fetch.lock")
+    fetching.wait_until_it_holds()
+    thread, got = in_background(DATA)
+    time.sleep(0.5)
+    assert not got and partial.exists()             # the erase waits for the fetch
+    partial.unlink()                                # the fetch ends: its temporary file goes with it
+    fetching.release()
+    thread.join(30)
+    assert got and got[0]["erasure"] == "complete"
+
+
+def failing_build(data: Path, case: str = "its version fails") -> tuple[Builds, Build]:
+    """A listed build in the data folder that fails to start, as `case` says, and builds that list it: each of
+    the three start failures that are noted for every session."""
+    content = BUILD
+    if case == "the system cannot execute it":
+        content = standin(str(data.parent / "an-interpreter-that-is-not-there"))
+    sha = hashlib.sha256(content).hexdigest()
+    program = data / "cli" / f"gwscli-{sha}"
+    program.parent.mkdir(exist_ok=True)
+    program.write_bytes(content if case != "its file changed" else content + b"# changed\n")
+    program.chmod(0o700)
+    Path(f"{program}.plan").write_text(json.dumps([["on", "version", [["write", ERR, "cannot run here\n"],
+                                                                      ["exit", 1]], []]]))
+    builds = server._builds if sha == SHA else Builds(data, table={PLATFORM: {sha: "9.9.9"}}, platform=PLATFORM)
+    return builds, Build(program, sha, "9.9.9")
+
+
+@pytest.mark.parametrize("at", ["just after the check", "just before the write"])
+def test_a_full_erase_cannot_come_between_a_start_failures_check_and_its_note(data, leak_guard, monkeypatch, at):
+    """Gate 16-18, S2: the build's `version` failed, and the note is about to be written. A full erase that ran
+    after the check that the build is there and before the write would leave a note about a build that is gone,
+    to be held against the same build fetched anew. The note holds the fetch lock across both, so the erase
+    waits, then removes the note with the build."""
+    builds, build = failing_build(data)
+    erases, noting = [], []
+
+    def an_erase():
+        erases.append(None)                         # once only, whatever the erase itself looks at
+        thread, got = in_background(FULL)
+        thread.join(1.5)
+        erases[0] = (thread, got)
+
+    if at == "just after the check":
+        real_note, real_exists = builds.note_start_failure, Path.exists
+
+        def note(*args):
+            noting.append(True)
+            real_note(*args)
+
+        def exists(path, *args, **kwargs):
+            there = real_exists(path, *args, **kwargs)
+            if noting and not erases and path == build.path:
+                an_erase()
+            return there
+        monkeypatch.setattr(builds, "note_start_failure", note)
+        monkeypatch.setattr(Path, "exists", exists)
+    else:
+        real_write = cli_builds._write_note
+
+        def write(path, record):
+            if path.name.startswith("nostart-") and not erases:
+                an_erase()
+            real_write(path, record)
+        monkeypatch.setattr(cli_builds, "_write_note", write)
+    assert run(lambda: check_start(builds, server._run_dirs, build)) is False
+    ((thread, got),) = erases
+    thread.join(30)
+    assert got and got[0]["erasure"] == "complete"
+    assert listing(data / "cli") == {"fetch.lock"}          # no note about a build that is gone
+
+
+@pytest.mark.parametrize("case", ["its version fails", "its file changed", "the system cannot execute it"])
+def test_a_start_failure_note_waits_for_the_fetch_lock_off_the_event_loop(data, sessions, case):
+    """While the note waits for another session's fetch, the event loop runs: no transfer's time limit is held up."""
+    builds, build = failing_build(data, case)
+    fetching = sessions(data / "cli" / "fetch.lock")
+    fetching.wait_until_it_holds()
+    threading.Timer(1.0, fetching.release).start()
+
+    async def beside_a_ticker():
+        check = asyncio.ensure_future(check_start(builds, server._run_dirs, build))
+        gaps, last = [], time.monotonic()
+        while not check.done():
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+        return await check, max(gaps)
+
+    began = time.monotonic()
+    started, longest_gap = run(beside_a_ticker)
+    assert started is False and time.monotonic() - began >= 1.0     # the note waited for the lock
+    assert longest_gap < 0.5                                         # and the loop ran meanwhile
+    assert (data / "cli" / f"nostart-{build.sha256}.json").exists()
 
 
 def test_what_the_plugin_left_is_added_to_what_the_library_left(data, leak_guard, monkeypatch):

@@ -1044,9 +1044,10 @@ def test_a_waiter_takes_what_is_there_when_it_gets_the_lock(tmp_path):
         waiter = Session(tmp_path, "waiter", OTHER, hold=False)
         try:
             wait_for(waiter.looked.exists, "the waiter to look and find nothing")
-            # Meanwhile the lock's holder installs the build, and it does not start.
+            # Meanwhile the lock's holder installs the build, and it does not start: the holder writes the note
+            # under the lock it holds (note_start_failure would wait for it).
             put(build_path(data, LISTED), LISTED)
-            make(data, Source(OTHER)).note_start_failure(the_build(data), "exit status 126")
+            put(nostart_note(data, LISTED), json.dumps({"sha256": sha(LISTED), "detail": "exit status 126"}).encode())
             assert waiter.running()
         except BaseException:
             waiter.end()
