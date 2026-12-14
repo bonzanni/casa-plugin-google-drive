@@ -31,15 +31,18 @@ said about the connection. An update does not by itself end a sign-in.
 - **Change content.** A file that is not a Google Doc or Sheet can be replaced whole
   (`upload_file_revision`), and a text file (text, Markdown, CSV, JSON) changed in one place
   (`edit_text_file`). Both take the `etag` that came with the content you worked from. A long text
-  is shown in part and carries none; `download_file` gets the file whole, with its `etag`. A move
-  changes the `etag` too, so read again after one.
+  comes in parts, none with an `etag`: each cut result names the `offset` to read the next part from,
+  so read on to the end before you say what is or is not in it. `download_file` puts the whole file
+  in the handoff folder with its `etag`. A move changes the `etag` too, so read again after one.
 - **No change inside a Google Doc or Sheet, yet.** A second file is not a "change": say what cannot
   be done and let the user choose.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.
 - **Scans and photos** are read by OCR and can be misread; check figures and names that matter. A
   HEIC photo cannot be read at all, only filed, downloaded or sent.
-- **A Google Sheet** reads as a description with sample data, not the whole sheet; export it for all.
+- **A Google Sheet** reads as a description with sample data, not the whole sheet. All of it comes
+  only as an export (`download_file` as CSV or XLSX) to the handoff folder, for another tool or the
+  chat; this plugin does not read that back as text, so say what you did not see.
 - **Deleting** is `trash_file`. You cannot restore from the bin or delete for good.
 - **Files** go through Casa's handoff folder: at most 25,000,000 bytes each, kept seven days. For a
   bigger file give the link. A file the user sent in chat gets there with `share_inbound_file`.

@@ -407,6 +407,22 @@ def test_each_write_reports_one_of_three_outcomes(served, fake, tool):
     assert all(confirm == ("once" if name in WRITES else "none") for name, _, confirm in fake.calls)
 
 
+@pytest.mark.parametrize("tool, route", [("upload_file_revision", BY_CALL), ("upload_file_revision", BY_CLI),
+                                         ("edit_text_file", BY_CALL)])
+def test_a_replacement_names_the_callers_file_beside_the_revisions_id(served, fake, rig_of, tool, route):
+    """Google's receipt for a new revision has the revision's ID as `id`: `fileId` is the file the caller named."""
+    rig = routed(route, rig_of)
+    arguments, write, receipt = arranged(tool, fake)
+    if rig is not None:
+        rig.plan(*takes(rig, CLI_REVISED))
+        receipt = json.loads(CLI_REVISED)
+    else:
+        fake.answers[write] = copy.deepcopy(receipt)
+    got = done(tool, **arguments)
+    assert got["fileId"] == TEXT["id"] and got["id"] == receipt["id"] != TEXT["id"]
+    assert next(iter(got)) == "content_origin"
+
+
 def asked() -> ConfirmationRequired:
     return ConfirmationRequired("trash_file", {}, ["ALLOW_ONCE", "DENY"], "Google asks first.")
 
@@ -952,11 +968,11 @@ def test_a_revision_needs_the_callers_token(served, fake, rig_of, route):
         (arguments,) = rig.transfers()
         assert [argument for argument in arguments if argument.startswith("--etag")] == [f"--etag={A}"]
         assert (rig.seen / "uploaded").read_bytes() == CURRENT and sent(fake) == []
-        assert got == as_done(json.loads(CLI_REVISED))
+        assert got == as_done(json.loads(CLI_REVISED), fileId=TEXT["id"])
     else:
         assert sent(fake) == [(REV, {"fileId": TEXT["id"], "etag": A, "contentMimeType": "text/markdown",
                                      "base64Content": b64(CURRENT)}, "once")]
-        assert got == as_done(REVISED, note=FALLBACK_NOTE.format(reason=NO_PLATFORM))
+        assert got == as_done(REVISED, fileId=TEXT["id"], note=FALLBACK_NOTE.format(reason=NO_PLATFORM))
 
 
 @pytest.mark.parametrize("meta", [DOC, SHEET, plain(FOLDER_MADE)], ids=["a Google Doc", "a Google Sheet", "a folder"])
@@ -991,7 +1007,7 @@ def test_edit_text_file_sends_the_callers_token_not_the_fresh_one(served, fake, 
     assert fake.calls == [] and rig.starts() == []
 
     got = done("edit_text_file", etag=A, **edit)
-    assert got == as_done(REVISED)
+    assert got == as_done(REVISED, fileId=TEXT["id"])
     assert fake.calls[:3] == [details_call(TEXT["id"]), (DL, {"fileId": TEXT["id"]}, "none"),
                               (REV, {"fileId": TEXT["id"], "etag": A, "contentMimeType": "text/markdown",
                                      "base64Content": b64(NOTES.replace(b"- two\n", b"- 2\n"))}, "once")]
@@ -1118,7 +1134,7 @@ def test_edit_text_file_uploads_nothing_when_it_is_not_one_change(served, fake, 
     assert fake.calls == [] and rig.starts() == []
     if edit == dict(old_text="- two\n"):
         # With new_text given empty, the same call deletes the piece and is done.
-        assert done("edit_text_file", fileId=TEXT["id"], etag=A, **edit, new_text="") == as_done(REVISED)
+        assert done("edit_text_file", fileId=TEXT["id"], etag=A, **edit, new_text="") == as_done(REVISED, fileId=TEXT["id"])
         ((_, arguments, _),) = sent(fake)
         assert base64.b64decode(arguments["base64Content"]) == NOTES.replace(b"- two\n", b"") != NOTES
 
@@ -1314,7 +1330,7 @@ def test_a_failed_look_afterwards_leaves_the_write_done(served, fake, tool, fail
     fake.files[target] = [*before, details() if details else shared]
     fake.people[target] = people() if people else PERSON
     got = done(tool, **arguments)
-    assert got == as_done(receipt, **{key: got[key] for key in ("became", "note") if key in got},
+    assert got == as_done(receipt, **{key: got[key] for key in ("became", "fileId", "note") if key in got},
                           outside="Who can open this could not be checked.")
     assert len(sent(fake)) == 1
 

@@ -223,6 +223,15 @@ def test_structured_answers_stay_as_they_are():
 
 # --- a long text ---
 
+def utf8_size(value) -> int:
+    """The bytes of `value` as the results are written: JSON, its text as UTF-8, not escapes."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def more(offset: int) -> str:
+    return content.MORE_TEXT.format(offset=offset)
+
+
 def text_filling(size, **kwargs):
     """A text with which the whole result is exactly `size` bytes."""
     empty = len(content.text_result(BASE, text="", **kwargs).encode("utf-8"))
@@ -243,9 +252,9 @@ def test_a_long_text_is_cut_and_gets_no_token():
     one_more = fits + "a"
     result = content.text_result({**BASE, "etag": GOOGLES}, text=one_more, etag=TOKEN, why_not=None)
     got = json.loads(result)
-    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "replaceable"]
+    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "more", "replaceable"]
     assert got["truncated"] is True and got["total_bytes"] == len(one_more)
-    assert got["replaceable"] == REASONS["PARTIAL"]
+    assert got["more"] == more(len(got["text"])) and got["replaceable"] == REASONS["PARTIAL"]
     assert TOKEN not in result and GOOGLES not in result
     assert one_more.startswith(got["text"]) and len(got["text"]) < len(one_more)
     assert len(result.encode("utf-8")) == LIMIT  # cut to fit, and no further
@@ -261,19 +270,19 @@ def test_a_long_text_that_had_a_reason_already_is_cut_the_same_way(reason):
     result = content.text_result(BASE, text=fits + "a", etag=TOKEN, why_not=reason)
     got = json.loads(result)
     assert got["truncated"] is True and got["total_bytes"] == len(fits) + 1
-    assert got["replaceable"] == REASONS["PARTIAL"]
+    assert got["replaceable"] == REASONS["PARTIAL"] and got["more"] == more(len(got["text"]))
     assert len(got["text"]) < len(fits) + 1 and (fits + "a").startswith(got["text"])
     assert TOKEN not in result and len(result.encode("utf-8")) <= LIMIT
 
 
 def test_a_result_over_the_limit_never_shows_the_whole_text_as_cut():
     # With a token longer than the reason, the whole text would fit beside the reason. It is still cut.
-    long_token = TOKEN * 20
+    long_token = TOKEN * 30
     one_more = text_filling(LIMIT, etag=long_token, why_not=None) + "a"
     result = content.text_result(BASE, text=one_more, etag=long_token, why_not=None)
     got = json.loads(result)
     assert got["truncated"] is True and got["text"] == one_more[:-1] and got["total_bytes"] == len(one_more)
-    assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
+    assert got["replaceable"] == REASONS["PARTIAL"] and got["more"] == more(len(one_more) - 1) and TOKEN not in result
     assert len(result.encode("utf-8")) < LIMIT
 
 
@@ -283,7 +292,7 @@ def test_a_cut_falls_between_characters(piece):
     result = content.text_result(BASE, text=text, etag=TOKEN, why_not=None)
     got = json.loads(result)
     assert LIMIT - 12 < len(result.encode("utf-8")) <= LIMIT  # no character takes more than 12 bytes here
-    assert text.startswith(got["text"]) and got["text"]
+    assert text.startswith(got["text"]) and got["text"] and got["more"] == more(len(got["text"]))
     assert got["truncated"] is True and got["total_bytes"] == len(text.encode("utf-8"))
     assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
 
@@ -291,7 +300,7 @@ def test_a_cut_falls_between_characters(piece):
 # --- details too long for any of the text ---
 
 def cut_without_text(base, total_bytes):
-    return json.dumps({**base, "text": "", "truncated": True, "total_bytes": total_bytes,
+    return json.dumps({**base, "text": "", "truncated": True, "total_bytes": total_bytes, "more": more(0),
                        "replaceable": REASONS["PARTIAL"]})
 
 
@@ -311,16 +320,16 @@ def test_details_that_leave_no_room_for_the_text_are_cut_to_the_limit():
 
 @pytest.mark.parametrize("piece", ["\U0001f600", "\u00e8", '"', "t"])
 def test_a_title_too_long_for_the_limit_is_cut_between_characters(piece):
-    title = piece * 3_325 * (12 // len(json.dumps(piece)[1:-1]))  # 39,900 bytes once serialised
+    title = piece * (39_900 // (utf8_size(piece) - 2))  # 39,900 bytes once serialised
     result = content.text_result({"title": title, "link": BASE["link"]}, text="a" * 100, etag=TOKEN, why_not=None)
     got = json.loads(result)
     assert len(result.encode("utf-8")) == LIMIT  # the title cut to fit, the few bytes left over given to the text
     assert title.startswith(got["title"]) and got["title"] and got["link"] == BASE["link"]
     assert ("a" * 100).startswith(got["text"]) and len(got["text"]) < 12
-    assert len(json.dumps(title[:len(got["title"]) + 1])) - len(json.dumps(got["title"])) > len(got["text"])
-    assert got["truncated"] is True and got["total_bytes"] == 100
+    assert utf8_size(title[:len(got["title"]) + 1]) - utf8_size(got["title"]) > len(got["text"])
+    assert got["truncated"] is True and got["total_bytes"] == 100 and got["more"] == more(len(got["text"]))
     assert got["replaceable"] == REASONS["PARTIAL"] and "etag" not in got and TOKEN not in result
-    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "replaceable"]
+    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "more", "replaceable"]
 
 
 def test_only_the_longest_details_are_cut():
@@ -339,15 +348,98 @@ def test_only_the_longest_details_are_cut():
     assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
 
 
+def test_the_longest_detail_is_the_longest_in_utf8():
+    """The title is 30,000 bytes in UTF-8 and 90,000 as escapes; the note 40,000 either way. The note is the
+    longest, so it is cut first (nothing of it fits beside the title), then the title to fit."""
+    base = {"title": "\u00e9" * 15_000, "note": "n" * 40_000}
+    result = content.text_result(base, text="a" * 100, etag=TOKEN, why_not=None)
+    got = json.loads(result)
+    assert got["note"] == "" and got["title"] and base["title"].startswith(got["title"])
+    assert len(result.encode("utf-8")) <= LIMIT
+
+
 def test_a_detail_that_is_no_text_and_does_not_fit_is_left_out():
     base = {"title": "Notes.md", "pages": ["p" * 30_000, "q" * 30_000], "link": BASE["link"]}
     text = "a" * 50_000
     result = content.text_result(base, text=text, etag=TOKEN, why_not=None)
     got = json.loads(result)
-    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "replaceable"]
+    assert list(got) == ["title", "link", "text", "truncated", "total_bytes", "more", "replaceable"]
     assert got["title"] == "Notes.md" and got["link"] == BASE["link"]
     assert text.startswith(got["text"]) and got["text"] and got["total_bytes"] == 50_000
     assert len(result) == LIMIT and TOKEN not in result
+
+
+
+# --- the limit counts real bytes ---
+
+def test_the_limit_counts_the_text_as_utf8_not_as_escapes():
+    """5,000 Greek characters are 10,000 bytes: whole, with the token. As ASCII escapes they were 30,000."""
+    greek = "\u03b1\u03b2\u03b3\u03b4\u03b5" * 1_000
+    result = content.text_result(BASE, text=greek, etag=TOKEN, why_not=None)
+    assert json.loads(result) == {**BASE, "text": greek, "etag": TOKEN}
+    assert greek in result                          # written as itself
+    assert len(result.encode("utf-8")) == utf8_size({**BASE, "text": greek, "etag": TOKEN}) < LIMIT
+    # The limit is in those bytes: a Greek text that fills it exactly is whole, one more character is cut.
+    fits = "\u03b1" * ((LIMIT - utf8_size({**BASE, "text": "", "etag": TOKEN})) // 2)
+    assert len(content.text_result(BASE, text=fits, etag=TOKEN, why_not=None).encode("utf-8")) == LIMIT
+    cut = json.loads(content.text_result(BASE, text=fits + "\u03b1", etag=TOKEN, why_not=None))
+    assert cut["truncated"] is True and "etag" not in cut
+
+
+def test_a_character_utf8_cannot_carry_is_escaped_and_counted_as_written():
+    """A lone surrogate can come in Google's JSON. It cannot be written as UTF-8, so such a result is written
+    with escapes, and the limit counts those."""
+    title = "Report \ud800.pdf"
+    result = content.text_result({**BASE, "title": title}, text="a", etag=TOKEN, why_not=None)
+    assert result.isascii() and json.loads(result) == {**BASE, "title": title, "text": "a", "etag": TOKEN}
+    long = content.text_result({**BASE, "title": title}, text="\u03b1" * LIMIT, etag=TOKEN, why_not=None)
+    assert long.isascii() and len(long) <= LIMIT and json.loads(long)["truncated"] is True
+    assert content.result_with_token({"title": title}, etag=TOKEN, why_not=None).isascii()
+
+
+# --- a part, from an offset ---
+
+def test_a_part_never_carries_the_token():
+    """Guard 2: whatever its length, a read from an offset is a part, never the basis for replacing the file."""
+    result = content.text_result({**BASE, "etag": GOOGLES}, text="abcdef", offset=2, etag=TOKEN, why_not=None)
+    assert json.loads(result) == {**BASE, "text": "cdef", "replaceable": REASONS["PARTIAL"]}
+    assert TOKEN not in result and GOOGLES not in result
+    # A reason already given stays: it is about the file.
+    result = content.text_result(BASE, text="abcdef", offset=1, etag=TOKEN, why_not=content.NoToken.SHORT)
+    assert json.loads(result) == {**BASE, "text": "bcdef", "replaceable": REASONS["SHORT"]}
+    # From the start the same text is whole.
+    assert json.loads(content.text_result(BASE, text="abcdef", offset=0, etag=TOKEN, why_not=None))["etag"] == TOKEN
+
+
+@pytest.mark.parametrize("offset", [6, 7, 1_000])
+def test_an_offset_at_or_past_the_end_gives_an_empty_text_and_says_so(offset):
+    result = content.text_result(BASE, text="ab\u03b1def", offset=offset, etag=TOKEN, why_not=None)
+    assert json.loads(result) == {**BASE, "text": "", "end": content.PAST_THE_END.format(length=6),
+                                  "replaceable": REASONS["PARTIAL"]}
+    assert TOKEN not in result
+
+
+def test_parts_from_offsets_cover_the_text_once():
+    """Each cut part names where the next starts; together they are the text, with no gap and no overlap."""
+    text = "".join(f"{n};caf\u00e9 \u03b1\u03b2;\U0001f600;{n * 7}\r\n" for n in range(4_000))
+    parts, offset = [], 0
+    while True:
+        result = content.text_result(BASE, text=text, offset=offset, etag=TOKEN, why_not=None)
+        got = json.loads(result)
+        assert len(result.encode("utf-8")) <= LIMIT and TOKEN not in result and "etag" not in got
+        parts.append(got["text"])
+        if "more" not in got:
+            break
+        assert got["more"] == more(offset + len(got["text"])) and got["text"]
+        assert got["total_bytes"] == len(text.encode("utf-8"))
+        offset += len(got["text"])
+    assert "".join(parts) == text and len(parts) > 3
+    assert "truncated" not in got and got["replaceable"] == REASONS["PARTIAL"]
+
+
+def test_the_sentences_of_a_part():
+    assert content.MORE_TEXT == "The text goes on: read_file_content with offset {offset} gives the next part."
+    assert content.PAST_THE_END == "The text has {length} characters, so there is nothing at this offset."
 
 
 # --- edits ---

@@ -376,13 +376,24 @@ SHEET_SAMPLE = "This is a description of the spreadsheet with a sample of its da
 TEXT_TOO_LARGE = "This text file is {size} bytes, more than a tool call can download (Google's limit is about 10 MB)."
 BY_DOWNLOAD = " download_file gets it whole."
 BY_LINK = " Its link: {link}"
+OFFSET_WITH_COMMENTS = ("offset reads on in a text file's own text, and includeComments gives Google's rendering"
+                        " instead, so nothing was read. Give one of them.")
+OFFSET_NOT_TEXT = ("This file is {mime_type}: offset is only for a text file (text/*, JSON), so nothing was read."
+                   " Ask without offset.")
+OFFSET_NOT_UTF8 = ("This file's text is not valid UTF-8, so it cannot be read in parts. Ask without offset for"
+                   " Google's rendering.")
+Offset = Annotated[int, Field(ge=0)]
 
 
-async def _read_content(fileId: str, includeComments: bool = False, *, confirm: str) -> str:
-    """A text file's own text from its bytes, with the token of the details read before them when the
-    text is whole; any other file, or comments asked for, Google's rendering."""
+async def _read_content(fileId: str, includeComments: bool = False, offset: Offset = 0, *, confirm: str) -> str:
+    """A text file's own text from its bytes, from `offset` on, with the token of the details read before them
+    when the text is whole; any other file, or comments asked for, Google's rendering, which has no parts."""
+    if offset and includeComments:
+        raise ValueError(OFFSET_WITH_COMMENTS)
     facts = await _facts(fileId, confirm=confirm)
     if includeComments or not drive_shape.is_text(facts.mime_type):
+        if offset:
+            raise ValueError(OFFSET_NOT_TEXT.format(mime_type=facts.mime_type))
         return await _rendering(facts, includeComments, NoToken.RENDERING, confirm=confirm)
     try:
         data = await _files.text_bytes(facts, confirm=confirm)
@@ -393,13 +404,15 @@ async def _read_content(fileId: str, includeComments: bool = False, *, confirm: 
         raise ValueError(TEXT_TOO_LARGE.format(size=size) + way.format(link=facts.link)) from None
     text = content.exact_text(data)
     if text is None:
+        if offset:
+            raise ValueError(OFFSET_NOT_UTF8)
         return await _rendering(facts, False, NoToken.NOT_UTF8, confirm=confirm)
     if content.is_whole(data, facts.size):
         etag, why_not = (facts.etag, None) if facts.etag else (None, NoToken.NO_ETAG)
     else:
         etag, why_not = None, NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
-    return content.text_result(_marked({"title": facts.title, "link": facts.link}), text=text, etag=etag,
-                               why_not=why_not)
+    return content.text_result(_marked({"title": facts.title, "link": facts.link}), text=text, offset=offset,
+                               etag=etag, why_not=why_not)
 
 
 async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:
@@ -498,7 +511,7 @@ async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "",
         why_not = NoToken.NO_ETAG
     else:
         why_not = None
-    return content.result_with_token(result, etag=None if why_not else facts.etag, why_not=why_not)
+    return content.result_with_token(_marked(result), etag=None if why_not else facts.etag, why_not=why_not)
 
 
 # ── The reads Google may ask about ───────────────────────────────────────────────────────────
@@ -549,8 +562,12 @@ async def get_file_metadata(fileId: str, excludeContentSnippets: bool | None = N
 
 @_tool
 @_google_described
-async def read_file_content(fileId: str, includeComments: bool = False) -> str:
-    """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading."""
+async def read_file_content(
+        fileId: str, includeComments: bool = False,
+        offset: Annotated[Offset, Field(description=(
+            "For a text file only: where to start, in characters into its text, as a cut result names it."
+            " A part carries no etag."))] = 0) -> str:
+    """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading."""
     return await _read_or_relay("read_file_content", _given(locals()))
 
 
@@ -725,7 +742,7 @@ async def send_file_to_chat(
         result["why_zipped"] = delivery.reason
     if link:
         result["link"] = link
-    return _ok(result)
+    return _ok(_marked(result))
 
 
 # ── The folder tree ────────────────────────────────────────────────────────
@@ -951,7 +968,7 @@ async def upload_file_revision(
     written, reason = await _files.revise(file_id=fileId, etag=etag, mime_type=contentMimeType or facts.mime_type,
                                           data=data)
     return await _finish(written, what="Replacing the file's content", target_id=fileId,
-                         more={"note": FALLBACK_NOTE.format(reason=reason)} if reason else None)
+                         more={"fileId": fileId, **({"note": FALLBACK_NOTE.format(reason=reason)} if reason else {})})
 
 
 @_tool
@@ -998,7 +1015,7 @@ async def edit_text_file(
         new_data = new.encode("utf-8")
     # The caller's token, never the one just read (design 7.6): sent twice, the second finds the file changed.
     written = await _files.revise_text(file_id=fileId, etag=etag, mime_type=facts.mime_type, data=new_data)
-    return await _finish(written, what="Editing the file's text", target_id=fileId)
+    return await _finish(written, what="Editing the file's text", target_id=fileId, more={"fileId": fileId})
 
 
 @_tool

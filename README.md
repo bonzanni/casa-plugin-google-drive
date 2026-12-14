@@ -36,7 +36,7 @@ The project can be the one that holds the Gmail and Calendar plugins' clients; e
 | Path | What it costs |
 |---|---|
 | **Your own account** | No extra licence. The assistant can reach everything you can, private files included. |
-| **A dedicated Workspace user** for the assistant, with the archives shared with it | A paid seat (Business Starter was EUR 6.80 per user per month when checked in December 2026; see [workspace.google.com/pricing](https://workspace.google.com/pricing)). You share each archive with it, and it can do only what that sharing allows: in a shared My Drive folder an editor cannot delete files it does not own. |
+| **A dedicated Workspace user** for the assistant, with the archives shared with it | A paid seat (see Business Starter at [workspace.google.com/pricing](https://workspace.google.com/pricing)). You share each archive with it, and it can do only what that sharing allows: in a shared My Drive folder an editor cannot delete files it does not own. |
 
 For archives, a **shared drive** is recommended: the organisation owns the files, so either path works, and Google's roles (Content manager and above) let the account move and trash them. **This advice is untested**: nothing has been run against a shared drive. The plugin does not require one.
 
@@ -95,14 +95,14 @@ The five marked ⚠️ are protected: each call needs your tap in Casa.
 | `allow_reading` ⚠️ | Let the assistant make one read Google asks you about |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 
-The `read` profile gives an agent the eleven reading tools and `allow_reading`, and nothing that writes.
+The `read` profile gives an agent the eleven reading tools and `allow_reading`, and nothing that changes Drive.
 
 ## Measured limits
 
 Measured against Google's server on a Workspace account on 2026-12-12, or set by the plugin or Casa:
 
 - **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. A Google Sheet reads as a description with sample data.
-- **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is shown in part.
+- **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts.
 - **Search** pages cleanly only when ordered by `modifiedTime`; in the default order pages repeat. Google leaves out files it rules ineligible for AI.
 - **No change inside a Google Doc or Sheet** in this version; no comments written, no restore from the bin, no permanent delete, no unsharing.
 - A trashed file stays in Drive's bin for 30 days; only you can restore it.

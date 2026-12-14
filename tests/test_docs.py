@@ -14,11 +14,11 @@ README = ROOT / "README.md"
 PROTECTED = ("share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data")
 # Tools of Casa and of other plugins that the skill names in its chains.
 ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "share_inbound_file"}
+# Casa's own settings that the README names.
+CASA_SETTINGS = {"public_url"}
 # Words of a result or a status that the skill quotes; they are not tools.
 RESULT_WORDS = {"auth_url", "casa_delivery", "file_transfer", "content_origin", "needs_permission",
-                "handoff_path", "shared_places", "why_incomplete", "already_connected", "reauthorization_needed",
-                "permissions_update_needed", "missing_permissions", "link_not_handed_over", "configuration_error",
-                "retry_later", "redirect_uri", "redirect_uri_mismatch", "left_out", "why_zipped"}
+                "handoff_path", "shared_places", "redirect_uri", "redirect_uri_mismatch"}
 
 
 def test_readme_names_the_settings_the_protected_tools_and_the_cli_address():
@@ -37,10 +37,29 @@ def test_no_address_outside_the_example_domains():
         assert [d for d in domains if d not in {"example.com", "example.org", "example.net"}] == []
 
 
-def test_every_tool_the_skill_names_exists():
+def named_in(path: Path) -> set[str]:
+    """Every backticked name of the shape of a tool's in the text."""
+    return set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", path.read_text()))
+
+
+def served_names() -> tuple[set[str], set[str]]:
+    """The served tools' names, and the names of their arguments."""
     tools = run(server.mcp.list_tools)
-    served = {tool.name for tool in tools}
-    arguments = {name for tool in tools for name in tool.input_schema.get("properties", {})}
-    named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", SKILL.read_text()))
+    return {tool.name for tool in tools}, {name for tool in tools for name in tool.input_schema.get("properties", {})}
+
+
+def test_every_tool_the_skill_names_exists():
+    served, arguments = served_names()
+    named = named_in(SKILL)
     assert named - served - arguments - RESULT_WORDS - ELSEWHERE == set()
     assert "allow_reading" in named
+    # Each word set aside here is one the skill quotes: a word it does not quote would let a misnamed tool through.
+    assert RESULT_WORDS <= named and ELSEWHERE <= named
+
+
+def test_every_tool_the_readme_names_exists():
+    served, arguments = served_names()
+    named = named_in(README)
+    assert named - served - arguments - RESULT_WORDS - ELSEWHERE - CASA_SETTINGS == set()
+    assert CASA_SETTINGS <= named
+    assert len(named & served) == 25

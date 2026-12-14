@@ -15,11 +15,12 @@ from enum import StrEnum
 # anthropic/maxResultSizeChars annotation, is saved to a file and replaced in the conversation
 # by a message naming that file. The caller would then not hold the text as returned. The
 # documentation does not say how the CLI counts tokens; not checked. The result is json.dumps
-# with ensure_ascii, so it is ASCII: each character is a byte (a non-ASCII character costs 6
-# bytes as an escape, 12 outside the BMP), and a token covers at least one byte. So 24,000
-# bytes is at most 24,000 characters and at most 24,000 tokens, under both limits however the
-# text tokenises. 40,000 was not: at one token per byte (escapes, digits, symbols) it passes
-# 25,000 tokens.
+# without ensure_ascii and is counted as UTF-8 (`_json`): a character is at least one byte (and
+# never fewer bytes than UTF-16 units, should characters be counted that way), and a token
+# covers at least one byte. So 24,000 bytes is at most 24,000 characters and at most 24,000
+# tokens, under both limits however the text tokenises. The same holds for the escaped form a
+# result falls back to (an escape is six ASCII bytes for one character). 40,000 was not: at one
+# token per byte (digits, symbols) it passes 25,000 tokens.
 WHOLE_TEXT_LIMIT = 24_000
 
 _TOKEN_KEYS = ("etag", "fileEtag")
@@ -30,6 +31,8 @@ OLD_TEXT_ABSENT = ("old_text is in the file 0 times and has to be there exactly 
 OLD_TEXT_REPEATED = ("old_text is in the file {places} times and has to be there exactly once."
                      " Give a longer piece, one that is there only once.")
 ADDITION_EMPTY = "The text to add is empty."
+MORE_TEXT = "The text goes on: read_file_content with offset {offset} gives the next part."
+PAST_THE_END = "The text has {length} characters, so there is nothing at this offset."
 
 
 class NoToken(StrEnum):
@@ -89,7 +92,18 @@ def _ended(result: dict, etag: str | None, why_not: NoToken | None) -> str:
         result["replaceable"] = why_not.value
     elif etag:
         result["etag"] = etag
-    return json.dumps(result)
+    return _json(result)
+
+
+def _json(value) -> str:
+    """`value` as JSON with its text as itself, so that its size is counted in UTF-8, not in escapes; escaped
+    when it holds a character UTF-8 cannot carry (a lone surrogate, which Google's JSON can hold)."""
+    written = json.dumps(value, ensure_ascii=False)
+    try:
+        written.encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(value)
+    return written
 
 
 def result_with_token(base: dict, *, etag: str | None, why_not: NoToken | None) -> str:
@@ -97,33 +111,47 @@ def result_with_token(base: dict, *, etag: str | None, why_not: NoToken | None) 
     return _ended(without_tokens(base), etag, why_not)
 
 
-def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None) -> str:
-    """`base` without Google's tokens, the text and then, last, the token or the reason there is none.
+def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None, offset: int = 0) -> str:
+    """`base` without Google's tokens, the text from `offset` (in characters) and then, last, the token or
+    the reason there is none.
 
-    A result that would be over WHOLE_TEXT_LIMIT with the whole text gets as much of it as fits
-    and no token: what the caller holds is then not the file. No result is over the limit: details
-    too long to leave room for any text are cut as well."""
-    shown = {**without_tokens(base), "text": text}
+    A read from an offset is a part, whatever its length: it carries no token. A result that would be over
+    WHOLE_TEXT_LIMIT with all of the text from `offset` gets as much of it as fits, no token, and the offset
+    to read on from: what the caller holds is then not the file. No result is over the limit: details too
+    long to leave room for any text are cut as well."""
+    if offset:
+        etag, why_not = None, why_not or NoToken.PARTIAL
+    rest = text[offset:]
+    shown = {**without_tokens(base), "text": rest}
+    if offset and not rest:
+        shown["end"] = PAST_THE_END.format(length=len(text))
     whole = _ended(dict(shown), etag, why_not)
     if _size(whole) <= WHOLE_TEXT_LIMIT:
         return whole
     part = {**shown, "text": "", "truncated": True, "total_bytes": len(text.encode("utf-8"))}
 
+    def cut(key: str, value: str) -> dict:
+        """The part with `key` set to `value` and, when its text stops short, where the next part starts."""
+        candidate = {**part, key: value}
+        if len(candidate["text"]) < len(rest):
+            candidate["more"] = MORE_TEXT.format(offset=offset + len(candidate["text"]))
+        return candidate
+
     def fits(key: str, value: str) -> bool:
-        return _size(_ended({**part, key: value}, None, NoToken.PARTIAL)) <= WHOLE_TEXT_LIMIT
+        return _size(_ended(cut(key, value), None, NoToken.PARTIAL)) <= WHOLE_TEXT_LIMIT
 
     # Details too long for the limit even with no text: the largest is cut to fit, or left out when it is no text.
     details = [key for key in part if key not in ("text", "truncated", "total_bytes")]
     while details and not fits("text", ""):
-        key = max(details, key=lambda detail: _size(json.dumps(part[detail])))
+        key = max(details, key=lambda detail: _size(_json(part[detail])))
         if isinstance(part[key], str) and part[key]:
             part[key] = _longest(part[key], len(part[key]), lambda piece: fits(key, piece))
         else:
             del part[key]
             details.remove(key)
-    # As much of the text as fits. The whole text is no cut.
-    part["text"] = _longest(text, len(text) - 1, lambda piece: fits("text", piece))
-    return _ended(part, None, NoToken.PARTIAL)
+    # As much of the text as fits. The whole of it is no cut.
+    text_shown = _longest(rest, len(rest) - 1, lambda piece: fits("text", piece))
+    return _ended(cut("text", text_shown), None, NoToken.PARTIAL)
 
 
 def _longest(text: str, most: int, fits) -> str:
