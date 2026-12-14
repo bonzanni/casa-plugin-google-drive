@@ -32,6 +32,9 @@ DRIVE_CALLS = {
     "list_shared_drives": dict(),
     "get_shared_drive_metadata": dict(sharedDriveId="0AAexampleDrive"),
     "get_folder_tree": dict(),
+    "read_file_content": dict(fileId=FILE_ID),
+    "download_file": dict(fileId=FILE_ID),
+    "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect"}
 
@@ -123,7 +126,7 @@ def test_googles_tools_carry_googles_descriptions():
     import google_args
     tools = {t.name: t for t in run(server.mcp.list_tools)}
     for name in ("search_files", "list_recent_files", "get_file_metadata", "get_file_permissions",
-                 "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata"):
+                 "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata", "read_file_content"):
         assert tools[name].description.startswith(google_args.DESCRIPTIONS[name])
         for argument, described in google_args.ARGUMENTS[name].items():
             assert tools[name].input_schema["properties"][argument]["description"] == described

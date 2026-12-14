@@ -235,11 +235,11 @@ def test_a_read_never_answers_google(served, fake):
     fake.answers["get_file_metadata"] = copy.deepcopy(METADATA)
     answered = run(server._READERS["get_file_metadata"], fileId=FILE_ID, confirm="once")
     assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID}, "once")]
-    shown = json.loads(server._ok(answered))
+    shown = json.loads(answered)
     assert list(shown)[0] == "content_origin"
     assert shown["contentSnippet"] == METADATA["contentSnippet"]    # a field FileFacts does not have
     assert shown["resourceUri"] == METADATA["resourceUri"] and "etag" not in shown
-    assert set(server._READERS) == {"get_file_metadata"}
+    assert set(server._READERS) == {"read_file_content", "get_file_metadata", "download_file"}
 
 
 @pytest.mark.parametrize("tool", set(READS) - {"get_file_metadata"})

@@ -228,8 +228,8 @@ def text_filling(size, **kwargs):
     return "a" * (size - empty)
 
 
-def test_the_limit_is_forty_thousand_bytes():
-    assert LIMIT == 40_000
+def test_the_limit_is_twenty_four_thousand_bytes():
+    assert LIMIT == 24_000
 
 
 def test_a_long_text_is_cut_and_gets_no_token():
@@ -324,13 +324,13 @@ def test_a_title_too_long_for_the_limit_is_cut_between_characters(piece):
 
 def test_only_the_longest_details_are_cut():
     # Two long details that fit one at a time: the longer is cut, the other stays whole.
-    base = {"title": "t" * 30_000, "note": "n" * 39_000, "size": 100}
+    base = {"title": "t" * (LIMIT * 3 // 4), "note": "n" * (LIMIT - 1_000), "size": 100}
     got = json.loads(content.text_result(base, text="a" * 100, etag=TOKEN, why_not=None))
     assert got["title"] == base["title"] and base["note"].startswith(got["note"]) and got["note"]
     assert got["size"] == 100 and got["text"] == "" and len(json.dumps(got)) == LIMIT
 
     # Two that are each over the limit: nothing of the longer fits, the other is cut.
-    base = {"title": "t" * 50_000, "note": "n" * 60_000, "size": 100}
+    base = {"title": "t" * (LIMIT + 10_000), "note": "n" * (LIMIT + 20_000), "size": 100}
     result = content.text_result(base, text="a" * 100, etag=TOKEN, why_not=content.NoToken.RENDERING)
     got = json.loads(result)
     assert got["note"] == "" and base["title"].startswith(got["title"]) and got["title"]

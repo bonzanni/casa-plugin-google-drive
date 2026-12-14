@@ -6,7 +6,21 @@ reason against it; `without_tokens` takes it out of everything else (section 7.6
 import json
 from enum import StrEnum
 
-WHOLE_TEXT_LIMIT = 40_000  # bytes of the complete serialised result
+# Bytes of the complete serialised result. The caller's transport is the Claude Code CLI, which
+# runs Casa's plugin MCP servers (Casa pins @anthropic-ai/claude-code 2.1.293 in its Dockerfile
+# and sets no MAX_MCP_OUTPUT_TOKENS: ha-casa-app, searched 2026-12-14). Its documentation
+# (code.claude.com/docs/en/mcp, "MCP output limits and warnings", and docs/en/env-vars, read
+# through Context7 on 2026-12-14): an MCP tool result over 25,000 tokens (MAX_MCP_OUTPUT_TOKENS'
+# default), or a text result over 50,000 characters from a tool without the
+# anthropic/maxResultSizeChars annotation, is saved to a file and replaced in the conversation
+# by a message naming that file. The caller would then not hold the text as returned. The
+# documentation does not say how the CLI counts tokens; not checked. The result is json.dumps
+# with ensure_ascii, so it is ASCII: each character is a byte (a non-ASCII character costs 6
+# bytes as an escape, 12 outside the BMP), and a token covers at least one byte. So 24,000
+# bytes is at most 24,000 characters and at most 24,000 tokens, under both limits however the
+# text tokenises. 40,000 was not: at one token per byte (escapes, digits, symbols) it passes
+# 25,000 tokens.
+WHOLE_TEXT_LIMIT = 24_000
 
 _TOKEN_KEYS = ("etag", "fileEtag")
 

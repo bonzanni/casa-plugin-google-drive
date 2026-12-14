@@ -1,25 +1,29 @@
 import asyncio
 import functools
+import hashlib
 import inspect
 import json
 import os
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic_core import ArgsKwargs
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from casa_google_signin import ConfirmationRequired, GoogleMcp, SignIn
 
+import casa_handoff
 import content
 import drive_shape
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
+from content import NoToken
 from drive_config import CONFIG
-from drive_shape import FOLDER, METADATA_ARGS, FileFacts
-from file_bytes import FileBytes, check_start
+from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
+from file_bytes import FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadTooBig, FileBytes, TextTooLarge, check_start
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 
 PLUGIN_DATA = os.environ.get("CLAUDE_PLUGIN_DATA", "/tmp/google-drive-plugin-data")
@@ -279,23 +283,148 @@ async def list_recent_files(orderBy: str = "", pageSize: int | None = None, page
 
 async def _read_metadata(fileId: str, excludeContentSnippets: bool | None = None,
                          includeExternalityState: bool | None = None, includeRichMetadata: bool | None = None,
-                         snippetVerbosity: str = "", *, confirm: str) -> dict:
+                         snippetVerbosity: str = "", *, confirm: str) -> str:
     """get_file_metadata's one call to Google: Google's whole answer, marked."""
     arguments = _given({name: value for name, value in locals().items() if name != "confirm"})
-    return await _read("get_file_metadata", arguments, confirm=confirm)
+    return _ok(await _read("get_file_metadata", arguments, confirm=confirm))
 
 
-# The reads Google may ask the user about, each a coroutine that takes `confirm`; allow_reading runs one.
-_READERS = {"get_file_metadata": _read_metadata}
+# ── A file's content: its own text, or Google's rendering ──────────────────────────────────
+
+PDF_LIMIT = ("Google returns at most the first 80 pages of a PDF and does not say when it stopped, so this may not"
+             " be the whole document. download_file gets the whole file.")
+SHEET_SAMPLE = "This is a description of the spreadsheet with a sample of its data, not all of it."
+TEXT_TOO_LARGE = "This text file is {size} bytes, more than a tool call can download (Google's limit is about 10 MB)."
+BY_DOWNLOAD = " download_file gets it whole."
+BY_LINK = " Its link: {link}"
+
+
+async def _read_content(fileId: str, includeComments: bool = False, *, confirm: str) -> str:
+    """A text file's own text from its bytes, with the token of the details read before them when the
+    text is whole; any other file, or comments asked for, Google's rendering."""
+    facts = await _facts(fileId, confirm=confirm)
+    if includeComments or not drive_shape.is_text(facts.mime_type):
+        return await _rendering(facts, includeComments, NoToken.RENDERING, confirm=confirm)
+    try:
+        data = await _files.text_bytes(facts, confirm=confirm)
+    except TextTooLarge as large:
+        size = large.args[0]
+        build, _ = await _files.route()
+        way = BY_DOWNLOAD if size <= casa_handoff.MAX_FILE_BYTES and isinstance(build, Build) else BY_LINK
+        raise ValueError(TEXT_TOO_LARGE.format(size=size) + way.format(link=facts.link)) from None
+    text = content.exact_text(data)
+    if text is None:
+        return await _rendering(facts, False, NoToken.NOT_UTF8, confirm=confirm)
+    if content.is_whole(data, facts.size):
+        etag, why_not = facts.etag, None
+    else:
+        etag, why_not = None, NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
+    return content.text_result(_marked({"title": facts.title, "link": facts.link}), text=text, etag=etag,
+                               why_not=why_not)
+
+
+async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:
+    """Google's read_file_content, marked, saying what it is."""
+    arguments = {"fileId": facts.id, **({"includeComments": True} if include_comments else {})}
+    result = await _read("read_file_content", arguments, confirm=confirm)
+    if facts.mime_type == "application/pdf":
+        result["note"] = PDF_LIMIT
+    elif facts.mime_type == GOOGLE_SHEET:
+        result["note"] = SHEET_SAMPLE
+    return content.result_with_token(result, etag=None, why_not=why_not)
+
+
+# ── A file's bytes, to the handoff folder ────────────────────────────────────────────────────
+
+PRODUCER = "google-drive"
+TOO_BIG = "This file is {size} bytes and Casa hands over at most 25,000,000. Its link: {link}"
+UNCHECKED = ("Drive reports no size for an export or an older version, so whether this file is complete was not"
+             " checked.")
+SHORT_TEXT = "Drive reports {expected} bytes for this file and {received} arrived, so nothing was saved. Try again."
+EXPORT_TYPES = "This kind of file downloads only as an export to one of {types}, so nothing was downloaded."
+
+
+async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> str:
+    """The file's bytes published to the handoff folder, the token of the details read before them only for
+    the current version of a non-Google file in its own format, received whole."""
+    facts = await _facts(fileId, confirm=confirm)
+    export, extension = exportMimeType, ""
+    if facts.mime_type in EXPORTS:                  # a Google Doc or Sheet is always an export
+        export = export or DEFAULT_EXPORT[facts.mime_type]
+        if export not in EXPORTS[facts.mime_type]:
+            raise ValueError(EXPORT_TYPES.format(types=", ".join(EXPORTS[facts.mime_type])))
+        extension = EXPORTS[facts.mime_type][export]
+    own = not drive_shape.is_google_file(facts.mime_type) and not export and not revisionId
+    if own and facts.size is not None and facts.size > casa_handoff.MAX_FILE_BYTES:
+        raise ValueError(TOO_BIG.format(size=facts.size, link=facts.link))
+    try:
+        got = await _files.download(facts, export_mime=export, revision_id=revisionId, confirm=confirm)
+    except DownloadTooBig as big:
+        raise ValueError(TOO_BIG.format(size=big.size, link=facts.link)) from None
+    # What arrived, before anything is published: no larger than the folder takes, and for the current
+    # version in its own format as many bytes as Drive reports (guard 5).
+    if len(got.data) > casa_handoff.MAX_FILE_BYTES:
+        raise ValueError(TOO_BIG.format(size=len(got.data), link=facts.link))
+    if own and facts.size is not None and len(got.data) != facts.size:
+        raise ValueError(SHORT_TEXT.format(expected=facts.size, received=len(got.data)))
+    published = casa_handoff.publish(PRODUCER, facts.title + extension, data=got.data)
+    result = {"handoff_path": published["path"], "filename": published["filename"], "size": published["size_bytes"],
+              "sha256": hashlib.sha256(got.data).hexdigest(), "link": facts.link}
+    notes = [*([FALLBACK_NOTE.format(reason=got.why_fallback)] if got.route != "cli" else []),
+             *([] if own else [UNCHECKED])]
+    if notes:
+        result["note"] = " ".join(notes)
+    # The bytes can be sent back as they are by the route that brought them.
+    upload_limit = casa_handoff.MAX_FILE_BYTES if got.route == "cli" else TOOL_CALL_UPLOAD_LIMIT
+    if revisionId:
+        why_not = NoToken.OLD_REVISION
+    elif not own:
+        why_not = NoToken.EXPORT
+    elif not content.is_whole(got.data, facts.size):
+        why_not = NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
+    elif len(got.data) > upload_limit:
+        why_not = NoToken.TOO_LARGE
+    else:
+        why_not = None
+    return content.result_with_token(result, etag=None if why_not else facts.etag, why_not=why_not)
+
+
+# ── The reads Google may ask about ───────────────────────────────────────────────────────────
+
+# Each a coroutine that takes `confirm` and gives the result's text; allow_reading runs one.
+_READERS = {"read_file_content": _read_content, "get_file_metadata": _read_metadata, "download_file": _download}
+NOT_A_READ = ("{tool!r} cannot be allowed here: tool must be read_file_content, get_file_metadata or download_file,"
+              " as the blocked read named it.")
+NOT_TAKEN = "{tool} does not take {names}; pass the arguments the blocked read returned."
+NOT_FITTING = "The arguments do not fit {tool}, so nothing was asked or read: {error}"
 
 
 async def _read_or_relay(tool: str, arguments: dict) -> str:
     """The read, never answering Google; or, when Google asks first, what to ask the user."""
     _signin.require()
     try:
-        return _ok(await _READERS[tool](**arguments, confirm="none"))
+        return await _READERS[tool](**arguments, confirm="none")
     except ConfirmationRequired:
         return _ok({"status": "needs_permission", "message": NEEDS_PERMISSION, "tool": tool, "arguments": arguments})
+
+
+@_tool
+async def allow_reading(tool: str, arguments: dict) -> str:
+    """Ask the user to let the assistant read one Drive file Google held back, then read it, once. Pass the tool and arguments a read_file_content, get_file_metadata or download_file result gave when Google asked first. Protected: requires the user's tap-approval."""
+    reader = _READERS.get(tool)
+    if reader is None:
+        raise ValueError(NOT_A_READ.format(tool=tool))
+    unknown = sorted(set(arguments) - {name for name in inspect.signature(reader).parameters if name != "confirm"})
+    if unknown:
+        raise ValueError(NOT_TAKEN.format(tool=tool, names=", ".join(unknown)))
+    _signin.require()
+    try:
+        # Typed as the read tool types them, before anything is asked: this validates, then calls
+        # `reader`, which gives the read not yet started.
+        read = TypeAdapter(reader).validate_python(ArgsKwargs((), {**arguments, "confirm": "once"}))
+    except ValidationError as error:
+        raise ValueError(NOT_FITTING.format(tool=tool, error=error)) from None
+    return await read
 
 
 @_tool
@@ -304,6 +433,27 @@ async def get_file_metadata(fileId: str, excludeContentSnippets: bool | None = N
                             includeExternalityState: bool | None = None, includeRichMetadata: bool | None = None,
                             snippetVerbosity: str = "") -> str:
     return await _read_or_relay("get_file_metadata", _given(locals()))
+
+
+@_tool
+@_google_described
+async def read_file_content(fileId: str, includeComments: bool = False) -> str:
+    """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading."""
+    return await _read_or_relay("read_file_content", _given(locals()))
+
+
+@_tool
+async def download_file(
+        fileId: Annotated[str, Field(description="The ID of the file to download.")],
+        exportMimeType: Annotated[str, Field(description=(
+            "For a Google Doc: application/pdf (the default), "
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document or text/plain. For a Google"
+            " Sheet: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet (the default),"
+            " application/pdf or text/csv."))] = "",
+        revisionId: Annotated[str, Field(description="An older version's revision ID; leave empty for the current"
+                                                     " version.")] = "") -> str:
+    """Put a Drive file in Casa's handoff folder: returns handoff_path, filename, size, sha256 and the file's link. A Google Doc or Sheet is always an export. The current version of any other file, in its own format, also gets an etag, the replacement token upload_file_revision takes. At most 25,000,000 bytes. If Google asks the user first, the result says how: allow_reading."""
+    return await _read_or_relay("download_file", _given(locals()))
 
 
 @_tool
