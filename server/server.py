@@ -166,6 +166,8 @@ SEARCH_OMITS = ("Google leaves out files it rules ineligible for AI (download-bl
 MORE_RESULTS = ("There are more results than this page. To go through all of them, search again with orderBy"
                 " \"modifiedTime desc\" (or \"modifiedTime\") and follow nextPageToken; in any other order"
                 " Google's pages repeat files.")
+RECENT_MORE = ("There are more recent files than this page. To go through all of them, use search_files with orderBy"
+               " \"modifiedTime desc\" and follow nextPageToken.")
 NEEDS_PERMISSION = ("Google asks the user before the assistant reads this file, so nothing was read. Call"
                     " allow_reading with the tool and arguments below to ask the user for this one read.")
 FILE_ROUTE_LIMITS = "7,000,000 bytes up, about 10 MB down, no older versions"
@@ -246,12 +248,13 @@ async def _search(tool: str, arguments: dict) -> str:
     by modifiedTime: list_recent_files takes no such order (Google serves any order it does not list as
     recency), so it has no order measured clean and gives its first page alone."""
     pages = tool == "search_files" and _pages_cleanly(arguments.get("orderBy", ""))
+    more = MORE_RESULTS if tool == "search_files" else RECENT_MORE
     if arguments.get("pageToken") and not pages:
-        raise ValueError(MORE_RESULTS)
+        raise ValueError(more)
     _signin.require()
     result = await _read(tool, arguments)
     if not pages and result.pop("nextPageToken", None):
-        result["more"] = MORE_RESULTS
+        result["more"] = more
     result["left_out"] = SEARCH_OMITS
     return _ok(result)
 
@@ -276,7 +279,7 @@ async def list_recent_files(orderBy: str = "", pageSize: int | None = None, page
 
 async def _read_metadata(fileId: str, excludeContentSnippets: bool | None = None,
                          includeExternalityState: bool | None = None, includeRichMetadata: bool | None = None,
-                         snippetVerbosity: str = "", *, confirm: str = "none") -> dict:
+                         snippetVerbosity: str = "", *, confirm: str) -> dict:
     """get_file_metadata's one call to Google: Google's whole answer, marked."""
     arguments = _given({name: value for name, value in locals().items() if name != "confirm"})
     return await _read("get_file_metadata", arguments, confirm=confirm)
@@ -358,7 +361,8 @@ async def get_folder_tree(
         for parent, children in level:
             token = ""
             while True:
-                arguments = {"query": f"mimeType = '{FOLDER}' and '{parent}' in parents and trashed = false",
+                quoted = parent.replace("\\", "\\\\").replace("'", "\\'")       # Google's query syntax
+                arguments = {"query": f"mimeType = '{FOLDER}' and '{quoted}' in parents and trashed = false",
                              "orderBy": "modifiedTime", "pageSize": 100, **({"pageToken": token} if token else {})}
                 page = await _read("search_files", arguments)
                 new = [found for found in drive_shape.files_of(page) if found["id"] not in seen]

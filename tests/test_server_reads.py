@@ -7,6 +7,7 @@ import asyncio
 import copy
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -90,6 +91,8 @@ def test_the_fixed_sentences():
     assert server.MORE_RESULTS == ("There are more results than this page. To go through all of them, search again"
                                    " with orderBy \"modifiedTime desc\" (or \"modifiedTime\") and follow"
                                    " nextPageToken; in any other order Google's pages repeat files.")
+    assert server.RECENT_MORE == ("There are more recent files than this page. To go through all of them, use"
+                                  " search_files with orderBy \"modifiedTime desc\" and follow nextPageToken.")
     assert server.NEEDS_PERMISSION == (
         "Google asks the user before the assistant reads this file, so nothing was read. Call allow_reading with"
         " the tool and arguments below to ask the user for this one read.")
@@ -195,16 +198,17 @@ RECENT_ORDERS = ["", "modifiedTime desc", "modifiedTime", "modifiedTime asc", "r
                                          *(("list_recent_files", order) for order in RECENT_ORDERS)])
 def test_paging_exists_only_by_modified_time(served, fake, tool, order):
     given = {"orderBy": order} if order else {}
+    more = server.MORE_RESULTS if tool == "search_files" else server.RECENT_MORE
     fake.answers[tool] = copy.deepcopy(SEARCH)
     result = read(tool, **given)
-    assert "nextPageToken" not in result and result["more"] == server.MORE_RESULTS
+    assert "nextPageToken" not in result and result["more"] == more
     assert SEARCH["nextPageToken"] not in json.dumps(result)
 
     # A page token without that order is refused, and nothing is sent.
     fake.calls.clear()
     with pytest.raises(ValueError) as refused:
         run(getattr(server, tool), **given, pageToken=SEARCH["nextPageToken"])
-    assert str(refused.value) == server.MORE_RESULTS and fake.calls == []
+    assert str(refused.value) == more and fake.calls == []
 
     # A last page has neither a token nor "more".
     fake.answers[tool] = copy.deepcopy(LAST_PAGE)
@@ -391,9 +395,13 @@ def create(rig: Rig):
                                             convert=False, data=b"6bytes"))
 
 
-def test_setup_reports_the_file_route_with_a_build(served, rig_of):
+def test_setup_reports_the_file_route_with_a_build(served, rig_of, monkeypatch):
     rig = rig_of()
+    ensure, threads = rig.builds.ensure, []
+    monkeypatch.setattr(rig.builds, "ensure", lambda **kwargs: threads.append(threading.current_thread()) or ensure(**kwargs))
     assert setup()["file_transfer"] == {"program": "9.9.9"}
+    # It may wait for a lock and download: never on the event loop's thread (the main one here).
+    assert threads and threading.main_thread() not in threads
     assert rig.starts() == [["version"]] and rig.version_stdins() == [""]
     # Every set-up checks the start again, whatever this process saw before.
     assert rig.builds.has_started(rig.build)
@@ -501,3 +509,38 @@ def test_facts_that_are_not_data_are_not_used(served, fake):
         run(server._facts, fileId=FILE_ID)
     assert str(refused.value) == server.UNREADABLE.format(tool="get_file_metadata")
     assert METADATA["etag"] not in str(refused.value) and len(fake.calls) == 1
+
+
+def test_a_prompt_on_a_tree_search_is_not_answered(served, monkeypatch):
+    """Guard 6: a search of the tree Google asks about is raised after its one call, never answered."""
+    drive = FolderDrive(TREE)
+    real = drive.call
+
+    async def asking(tool, arguments, *, confirm="none"):
+        if "'A' in parents" in arguments["query"]:
+            drive.calls.append((tool, copy.deepcopy(arguments), confirm))
+            raise asks(tool, arguments)
+        return await real(tool, arguments, confirm=confirm)
+    monkeypatch.setattr(drive, "call", asking)
+    with pytest.raises(ConfirmationRequired):
+        tree_of(served, monkeypatch, drive)
+    assert drive.parents() == ["root", "A"]
+    assert [confirm for _, _, confirm in drive.calls] == ["none", "none"]
+
+
+def test_a_prompt_on_the_facts_is_not_answered(served, fake):
+    """Guard 6: the details read before a file's bytes answers no prompt."""
+    server._signin.require()
+    fake.answers["get_file_metadata"] = asks("get_file_metadata", {"fileId": FILE_ID})
+    with pytest.raises(ConfirmationRequired):
+        run(server._facts, fileId=FILE_ID)
+    assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID, **METADATA_ARGS}, "none")]
+
+
+def test_the_folder_named_is_quoted_in_the_query(served, fake):
+    server._signin.require()
+    fake.answers["search_files"] = {"files": []}
+    run(server.get_folder_tree, folderId="a'b\\c", depth=1)
+    [(_, arguments, _)] = fake.calls
+    assert arguments["query"] == ("mimeType = 'application/vnd.google-apps.folder' and 'a\\'b\\\\c' in parents"
+                                  " and trashed = false")
