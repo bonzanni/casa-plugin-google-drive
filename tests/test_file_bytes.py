@@ -42,7 +42,7 @@ from file_bytes import (FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_N
                         TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
                         DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
-from outcomes import Outcome
+from outcomes import Outcome, Written
 
 HERE = Path(__file__).parent
 PLATFORM = "linux-x86_64"
@@ -73,6 +73,8 @@ NOT_FOUND = recorded("cli_not_found.json")["stderr"]
 UNAUTHORIZED = NOT_FOUND.replace("(status 404)", "(status 401)")
 CREATED = recorded("create_file.json")                      # Google's receipt for a create of 35 bytes
 REVISED = recorded("upload_file_revision.json")
+CONVERTED = recorded("create_file_converted.json")          # Google's receipt for a create it made a Google Doc of
+CLI_CONVERTED = json.dumps({**json.loads(CLI_CREATED), "mimeType": CONVERTED["mimeType"], "fileSize": "1"}, indent=2)
 DOWNLOAD_ANSWER = recorded("download_file_content_text.json")
 NOTES = base64.b64decode(DOWNLOAD_ANSWER["content"])
 SIX = b"6bytes"
@@ -371,10 +373,10 @@ def test_a_handoff_file_goes_through_the_cli_when_there_is_a_build(rig):
                          f"--fileId={FACTS.id}", f"--etag={FACTS.etag}", "--contentMimeType=text/markdown",
                          f"--oauth_token={rig.signin.values[1]}"]
     assert (rig.seen / "uploaded").read_bytes() == CURRENT
-    rig.plan(*takes(rig))
+    rig.plan(*takes(rig, CLI_CONVERTED))
     written, why = create(rig, CURRENT, parent_id="", convert=True)
     # Converted: the size Google names is not compared with the bytes sent.
-    assert (written.outcome, why) == (Outcome.DONE, "")
+    assert (written.outcome, written.receipt, why) == (Outcome.DONE, json.loads(CLI_CONVERTED), "")
     arguments = rig.transfers()[-1]
     assert "parentId" not in flags(arguments) and flags(arguments)["disableConversionToGoogleType"] == "false"
     assert rig.google.calls == [] and rig.stdins() == [ALLOW_ONCE] * 3
@@ -389,6 +391,71 @@ def test_an_unconverted_create_is_done_only_at_the_size_sent(rig):
     assert written.words == "The file's size reads 6 bytes and 35 were sent."
     assert (written.go_on, written.said_by) == (True, "") and len(rig.transfers()) == 1 and rig.google.calls == []
     assert len(rig.transfers()) == 1 and rig.google.calls == []
+
+
+# How the content is sent: a handoff file by the CLI, a handoff file by tool call, text.
+CREATES = ["a handoff file by the CLI", "a handoff file by tool call", "text"]
+# What Google answers to a create it was asked to convert: (its receipt, the outcome, the words).
+KEPT_BINARY = {**CREATED, "mimeType": "application/octet-stream"}
+ASKED_TO_CONVERT = {
+    "it became a Google file": (CONVERTED, Outcome.DONE, ""),
+    "it became a Google file and no size is named": (
+        {key: value for key, value in CONVERTED.items() if key != "fileSize"}, Outcome.DONE, ""),
+    "kept as it was, at the size sent": (KEPT_BINARY, Outcome.DONE, ""),
+    "kept as it was, at another size": (
+        {**KEPT_BINARY, "fileSize": "6"}, Outcome.NOT_CONFIRMED, "The file's size reads 6 bytes and 35 were sent."),
+    "kept as it was, and no size is named": (
+        {key: value for key, value in KEPT_BINARY.items() if key != "fileSize"}, Outcome.NOT_CONFIRMED,
+        "Google's receipt names no readable size; 35 bytes were sent."),
+}
+
+
+def created_as(rig_of, how: str, receipt: dict, convert: bool) -> tuple[Rig, Written]:
+    """A create of 35 bytes sent `how`, to which Google answers `receipt`."""
+    if how == "a handoff file by the CLI":
+        rig = rig_of()
+        rig.known()
+        rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
+        written, why = create(rig, CURRENT, convert=convert)
+        assert why == "" and (rig.seen / "uploaded").read_bytes() == CURRENT
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+        rig.google.answers["create_file"] = [receipt]
+        if how == "text":
+            written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT, mime_type="text/markdown",
+                                                        convert=convert, text=CURRENT.decode()))
+        else:
+            written, why = create(rig, CURRENT, convert=convert)
+            assert why == NO_PLATFORM
+    return rig, written
+
+
+@pytest.mark.parametrize("how", CREATES)
+@pytest.mark.parametrize("answer", list(ASKED_TO_CONVERT))
+def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google_file(rig_of, how, answer):
+    """Guard 3 (the gate on Tasks 11 to 15, round 1). Google converts only a type it has a Google type for.
+    What it keeps as it was is as many bytes as were sent, whatever was asked."""
+    receipt, outcome, words = ASKED_TO_CONVERT[answer]
+    rig, written = created_as(rig_of, how, receipt, convert=True)
+    assert (written.outcome, written.words, written.go_on) == (outcome, words, True)
+    assert written.receipt == (receipt if outcome is Outcome.DONE else None)
+    # Sent once, by the one route, whatever came back.
+    by_cli = how == "a handoff file by the CLI"
+    assert len(rig.transfers()) == (1 if by_cli else 0) and len(rig.google.calls) == (0 if by_cli else 1)
+    if by_cli:
+        assert flags(rig.transfers()[0])["disableConversionToGoogleType"] == "false"
+    else:
+        assert rig.google.calls[0][1]["disableConversionToGoogleType"] is False
+
+
+@pytest.mark.parametrize("how", CREATES)
+def test_a_create_not_asked_to_convert_is_held_to_its_size_whatever_it_became(rig_of, how):
+    # The receipt names a Google file and 1 byte, and nothing asked for that: the 35 sent are not accounted for.
+    rig, written = created_as(rig_of, how, CONVERTED, convert=False)
+    assert (written.outcome, written.receipt) == (Outcome.NOT_CONFIRMED, None)
+    assert written.words == "The file's size reads 1 bytes and 35 were sent." and written.go_on is True
+    rig, written = created_as(rig_of, how, KEPT_BINARY, convert=False)
+    assert (written.outcome, written.receipt) == (Outcome.DONE, KEPT_BINARY)
 
 
 def test_an_upload_reads_the_plugins_copy_not_the_handoff_path(rig, tmp_path):
@@ -950,10 +1017,13 @@ def test_text_is_measured_in_bytes_not_characters(rig):
     # The receipt names 35 bytes: 34 characters with one of two bytes agree, 35 such characters do not.
     written = create_text("é" + "a" * 33)
     assert written.outcome is Outcome.DONE
-    rig.google.answers["create_file"] = [CREATED, CREATED]
+    rig.google.answers["create_file"] = [CREATED, CREATED, CONVERTED]
     written = create_text("é" * 35)
     assert written.outcome is Outcome.NOT_CONFIRMED and written.words == "The file's size reads 35 bytes and 70 were sent."
-    assert create_text("é" * 35, convert=True).outcome is Outcome.DONE      # converted: no size to compare
+    # Asked to convert and kept as it was, the same; converted, there is no size to compare.
+    written = create_text("é" * 35, convert=True)
+    assert written.outcome is Outcome.NOT_CONFIRMED and written.words == "The file's size reads 35 bytes and 70 were sent."
+    assert create_text("é" * 35, convert=True).outcome is Outcome.DONE
     assert rig.starts() == [] and rig.signin.asked == []
 
 

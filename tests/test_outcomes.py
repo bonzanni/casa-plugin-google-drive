@@ -297,6 +297,53 @@ def test_a_create_with_content_is_done_only_at_the_size_sent():
         not_confirmed("Google's receipt names no readable size; 0 bytes were sent.", go_on=True, said_by="")] * 2
 
 
+def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google_file():
+    """The gate on Tasks 11 to 15, round 1. Google converts only what it has a Google type for; anything
+    else it keeps as it was sent, and a kept file is as many bytes as were sent."""
+    created, converted = load("create_file"), load("create_file_converted")
+    assert (created["mimeType"], created["fileSize"]) == ("text/markdown", "35")
+    assert (converted["mimeType"], converted["fileSize"]) == ("application/vnd.google-apps.document", "1")
+    differs = not_confirmed("The file's size reads {} bytes and 35 were sent.", go_on=True, said_by="")
+    unreadable = not_confirmed("Google's receipt names no readable size; 35 bytes were sent.", go_on=True, said_by="")
+
+    def says(written: Written, size: str) -> Written:
+        return dataclasses.replace(written, words=written.words.format(size))
+
+    # Asked, and it became a Google file: the size Google names is not the content's, and is not compared.
+    assert both_routes("create_file", converted, sent_bytes=35, convert_asked=True) == [done(converted)] * 2
+    for became in ("application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.presentation"):
+        for receipt in ({**converted, "mimeType": became},
+                        {key: value for key, value in converted.items() if key != "fileSize"}):
+            assert both_routes("create_file", receipt, sent_bytes=35, convert_asked=True) == [done(receipt)] * 2
+    # Asked, and kept as it was: done at the size sent, and only there.
+    assert both_routes("create_file", created, sent_bytes=35, convert_asked=True) == [done(created)] * 2
+    for got in ("34", "36", "6", "0"):
+        assert both_routes("create_file", {**created, "fileSize": got}, sent_bytes=35, convert_asked=True) == [
+            says(differs, got)] * 2
+    no_size = {key: value for key, value in created.items() if key != "fileSize"}
+    assert both_routes("create_file", no_size, sent_bytes=35, convert_asked=True) == [unreadable] * 2
+    binary = {**created, "mimeType": "application/octet-stream", "fileSize": "6"}
+    assert both_routes("create_file", binary, sent_bytes=35, convert_asked=True) == [says(differs, "6")] * 2
+    # A Google file is a type that begins with Google's prefix, dot included, as Google writes it.
+    for near in ("application/vnd.google-apps", "application/vnd.google-appsXdocument", "application/vnd.google-apps-document",
+                 "Application/vnd.google-apps.document", "APPLICATION/VND.GOOGLE-APPS.DOCUMENT",
+                 " application/vnd.google-apps.document", "text/application/vnd.google-apps.document",
+                 "application/vnd.google.apps.document", "application/vnd.google-earth.kml+xml"):
+        receipt = {**converted, "mimeType": near}
+        assert both_routes("create_file", receipt, sent_bytes=35, convert_asked=True) == [says(differs, "1")] * 2, near
+    # Not asked: whatever type the receipt names, the size is compared, as before.
+    for asked in ({}, {"convert_asked": False}):
+        assert both_routes("create_file", converted, sent_bytes=35, **asked) == [says(differs, "1")] * 2
+        assert both_routes("create_file", created, sent_bytes=35, **asked) == [done(created)] * 2
+    # No content sent, nothing to compare, asked or not.
+    for asked in (False, True):
+        assert both_routes("create_file", converted, convert_asked=asked) == [done(converted)] * 2
+        assert both_routes("create_file", binary, convert_asked=asked) == [done(binary)] * 2
+    # What is no receipt stays none.
+    for broken in ({**converted, "mimeType": 5}, {**converted, "mimeType": ""}, {**converted, "id": UNREADABLE}):
+        assert both_routes("create_file", broken, sent_bytes=35, convert_asked=True) == [not_confirmed()] * 2
+
+
 def test_sizes_agree_never_raises():
     for result in ({}, {"fileSize": None}, {"fileSize": "9" * 100_000}, None, [], "35", 35):
         assert outcomes.sizes_agree(result, 35) is False

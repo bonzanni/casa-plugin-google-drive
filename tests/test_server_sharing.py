@@ -138,6 +138,31 @@ def test_a_share_whose_file_or_folder_cannot_be_read_goes_out_never(served, fake
     assert all(confirm == "none" for _, _, confirm in fake.calls)
 
 
+# Details that describe another file or folder (the gate on Tasks 11 to 15, round 1): (the ID asked about,
+# what Google answers for it). Each answer carries the very title the card names.
+OTHER_DETAILS = {
+    "the file: another file of that title, in that folder": (TEXT["id"], dict(TEXT, id=OWNED_OUTSIDE["id"])),
+    "the folder: another folder of that title": (PROJECTS["id"], dict(SHARED_FOLDER, title="Projects")),
+}
+
+
+@pytest.mark.parametrize("case", list(OTHER_DETAILS))
+@pytest.mark.parametrize("tool", SHARES)
+def test_a_share_whose_details_describe_another_file_goes_out_never(served, fake, tool, case):
+    """The title and the folder would match what was approved; they are another file's, so they prove nothing
+    about the file the share would go out for."""
+    asked_about, answer = OTHER_DETAILS[case]
+    assert answer["id"] != asked_about and answer["title"] == CALLS[tool][
+        "current_title" if asked_about == TEXT["id"] else "current_folder"]
+    fake.files[asked_about] = answer
+    fake.answers["share_file"] = RECEIPTS[tool]
+    said = not_done(tool, **CALLS[tool])
+    assert said == f"Not done: Google's answer about {asked_about} described another file, so nothing was done."
+    assert said == "Not done: " + server.WRONG_FILE.format(fileId=asked_about)
+    assert shared(fake) == []
+    assert fake.calls == [details_call(TEXT["id"]), details_call(PROJECTS["id"])][:1 if asked_about == TEXT["id"] else 2]
+
+
 @pytest.mark.parametrize("tool", SHARES)
 def test_the_file_as_approved_is_shared_once_after_the_two_reads(served, fake, tool):
     fake.answers["share_file"] = RECEIPTS[tool]

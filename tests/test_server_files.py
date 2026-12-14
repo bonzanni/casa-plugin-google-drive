@@ -456,6 +456,42 @@ def test_a_short_download_is_not_published(served, fake, rig_of, handoff, route,
     assert published(handoff) == [] and list(handoff.iterdir()) == []
 
 
+WRONG_FILE = "Google's answer about {fileId} described another file, so nothing was done."
+
+
+@routes
+@pytest.mark.parametrize("asked", ["", PDF_TYPE], ids=["as it is", "as an export"])
+def test_details_that_describe_another_file_download_nothing(served, fake, rig_of, handoff, route, asked):
+    """The gate on Tasks 11 to 15, round 1. Report.pdf is asked for and Google's details describe Notes.md:
+    with them the plugin would fetch Notes.md, find it whole against its own size, and hand it over as
+    Report.pdf's, with Notes.md's replacement token."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = details()                            # Notes.md's details, whatever file is asked about
+    gave(route, rig, fake, NOTES)
+    assert PDF["id"] != TEXT["id"] and server.WRONG_FILE == WRONG_FILE
+    said = refusal("download_file", fileId=PDF["id"], **({"exportMimeType": asked} if asked else {}))
+    assert said == "Google's answer about 16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr described another file, so nothing was done."
+    assert said == WRONG_FILE.format(fileId=PDF["id"])
+    # The details were asked for and nothing after: no bytes by tool call, nothing started, nothing handed over.
+    assert fake.calls == [details_call(PDF)]
+    if rig:
+        assert rig.starts() == []
+    assert published(handoff) == [] and list(handoff.iterdir()) == []
+    assert TEXT["etag"] not in said and TEXT["title"] not in said
+
+
+@pytest.mark.parametrize("meta", [TEXT, PDF], ids=["details of a text file", "details of a PDF"])
+def test_details_that_describe_another_file_read_nothing(served, fake, meta):
+    fake.answers[MD] = details(meta)
+    fake.answers[DL] = bytes_of(NOTES)
+    fake.answers[RFC] = copy.deepcopy(RENDERED_PDF)
+    assert DOC["id"] not in (TEXT["id"], PDF["id"])
+    assert refusal("read_file_content", fileId=DOC["id"]) == WRONG_FILE.format(fileId=DOC["id"])
+    assert fake.calls == [details_call(DOC)]
+    # The same details for the file they are about are used.
+    assert "content_origin" in result_of("read_file_content", fileId=meta["id"])
+
+
 def test_an_export_and_an_old_revision_say_they_were_not_checked(served, fake, rig_of, handoff):
     rig = cli(rig_of)
     rig.plan(["on", f"--revisionId={REVISION}", serves(OLD), serves(b"%PDF-1.4 an export")])

@@ -732,8 +732,10 @@ def test_a_create_whose_receipt_names_another_size_is_not_confirmed(served, fake
         rig.plan(*takes(rig, CLI_CREATED))                  # names 6 bytes
         assert not_confirmed("create_file", title="Draft.md", handoff_path=put("Draft.md", OLD)) == said.format(named=6)
         assert len(rig.transfers()) == 1 and sent(fake) == []
-        # Converted, the size Google names is not the size of what was sent, and is not compared.
-        done("create_file", title="Draft.md", handoff_path=put("Draft.md", OLD), convertToGoogleType=True)
+        # Asked to convert, the receipt still names the binary it was sent as, and 6 of its 35 bytes.
+        assert not_confirmed("create_file", title="Draft.md", handoff_path=put("Draft.md", OLD),
+                             convertToGoogleType=True) == said.format(named=6)
+        assert len(rig.transfers()) == 2 and sent(fake) == []
         return
     given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Draft.md", OLD)}
     fake.answers["create_file"] = [dict(CREATED, fileSize="34"),
@@ -742,7 +744,114 @@ def test_a_create_whose_receipt_names_another_size_is_not_confirmed(served, fake
     assert not_confirmed("create_file", title="Draft.md", **given) == said.format(named=34)
     assert not_confirmed("create_file", title="Draft.md", **given).startswith("Not confirmed: Creating the file.")
     assert len(sent(fake)) == 2 and fake.calls[-1][0] == "create_file"
-    assert done("create_file", title="Draft.md", **given, convertToGoogleType=True)["fileSize"] == "34"
+    # Asked to convert, the receipt names the type the file was sent as: kept, and one byte short.
+    assert not_confirmed("create_file", title="Draft.md", **given, convertToGoogleType=True) == said.format(named=34)
+    assert len(sent(fake)) == 3 and fake.calls[-1][0] == "create_file"
+
+
+KEPT_BINARY = dict(CREATED, mimeType="application/octet-stream")
+# What Google answers to a create of 35 bytes it was asked to convert: (its receipt, the words when not done).
+ASKED_TO_CONVERT = {
+    "it became a Google file": (CONVERTED, None),
+    "kept as it was, at the size sent": (KEPT_BINARY, None),
+    "kept as it was, at another size": (dict(KEPT_BINARY, fileSize="6"),
+                                         "The file's size reads 6 bytes and 35 were sent."),
+    "kept as it was, and no size is named": ({key: KEPT_BINARY[key] for key in KEPT_BINARY if key != "fileSize"},
+                                              "Google's receipt names no readable size; 35 bytes were sent."),
+}
+
+
+@pytest.mark.parametrize("how", ["text", "a handoff file by tool call", "a handoff file by the CLI"])
+@pytest.mark.parametrize("answer", list(ASKED_TO_CONVERT))
+def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google_file(served, fake, rig_of, how, answer):
+    """Guard 3 (the gate on Tasks 11 to 15, round 1). Google converts only a type it has a Google type for;
+    a file it kept as it was sent is as many bytes as were sent, whatever was asked."""
+    receipt, words = ASKED_TO_CONVERT[answer]
+    assert CONVERTED["mimeType"] == "application/vnd.google-apps.document" and CONVERTED["fileSize"] == "1"
+    by_cli = how == "a handoff file by the CLI"
+    rig = routed(BY_CLI if by_cli else BY_CALL, rig_of)
+    if by_cli:
+        rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
+    else:
+        fake.answers["create_file"] = [receipt]
+    given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Upload.bin", OLD)}
+    arguments = dict(title="Upload.bin", **given, convertToGoogleType=True)
+    if words is None:
+        got = done("create_file", **arguments)
+        assert got["became"] == receipt["mimeType"] and got["id"] == receipt["id"]
+    else:
+        assert not_confirmed("create_file", **arguments) == (
+            f"Not confirmed: Creating the file. {words} {CHECK_LINE} {TWIN_LINE}")
+    # One write, by the one route, and it asked for the conversion.
+    if by_cli:
+        (started,) = rig.transfers()
+        assert flags(started)["disableConversionToGoogleType"] == "false" and sent(fake) == []
+        assert (rig.seen / "uploaded").read_bytes() == OLD
+    else:
+        ((_, sent_arguments, confirm),) = sent(fake)
+        assert sent_arguments["disableConversionToGoogleType"] is False and confirm == "once" and starts(rig) == []
+
+
+@pytest.mark.parametrize("how", ["text", "a handoff file by tool call", "a handoff file by the CLI"])
+def test_a_create_not_asked_to_convert_that_became_a_google_file_is_not_confirmed(served, fake, rig_of, how):
+    by_cli = how == "a handoff file by the CLI"
+    rig = routed(BY_CLI if by_cli else BY_CALL, rig_of)
+    if by_cli:
+        rig.plan(*takes(rig, json.dumps(CONVERTED, indent=2)))
+    else:
+        fake.answers["create_file"] = [CONVERTED]
+    given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Upload.bin", OLD)}
+    assert not_confirmed("create_file", title="Upload.bin", **given) == (
+        f"Not confirmed: Creating the file. The file's size reads 1 bytes and 35 were sent. {CHECK_LINE} {TWIN_LINE}")
+    assert len(rig.transfers()) == 1 and sent(fake) == [] if by_cli else len(sent(fake)) == 1
+
+
+# ── Details that describe another file (the gate on Tasks 11 to 15, round 1) ──────────────────
+
+WRONG_FILE = "Google's answer about {fileId} described another file, so nothing was done."
+
+
+def test_the_sentence_for_details_of_another_file():
+    assert server.WRONG_FILE == WRONG_FILE
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("tool", ["upload_file_revision", "edit_text_file"])
+def test_a_replacement_whose_details_describe_another_file_is_not_done(served, fake, rig_of, route, tool):
+    """Report.pdf's content is to be replaced, and Google's details describe Notes.md: nothing is sent."""
+    rig = routed(route, rig_of)
+    if rig:
+        rig.plan(*takes(rig, CLI_REVISED))
+    fake.answers[MD] = TEXT                                 # Notes.md's details, whatever file is asked about
+    fake.answers[DL] = bytes_of(NOTES)
+    fake.answers[REV] = REVISED
+    assert PDF["id"] != TEXT["id"]
+    if tool == "upload_file_revision":
+        arguments = dict(fileId=PDF["id"], etag=A, handoff_path=put("Notes.md", CURRENT))
+    else:
+        arguments = dict(fileId=PDF["id"], etag=A, old_text="- two\n", new_text="- 2\n")
+    said = not_done(tool, **arguments)
+    assert said == f"Not done: {WRONG_FILE.format(fileId=PDF['id'])}"
+    assert said == "Not done: Google's answer about 16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr described another file, so nothing was done."
+    # The details were asked for, and nothing after: no write, no read of the bytes, no start.
+    assert fake.calls == [details_call(PDF["id"])] and sent(fake) == [] and starts(rig) == []
+    assert TEXT["etag"] not in said
+
+
+@pytest.mark.parametrize("tool", SIX)
+def test_a_look_afterwards_that_describes_another_file_leaves_the_write_done(served, fake, tool):
+    arguments, write, receipt = arranged(tool, fake)
+    fake.answers[write] = receipt
+    target = receipt["id"] if tool in TWINS else arguments["fileId"]
+    other = dict(SHARED_OUTSIDE)                            # another file, which people outside can open
+    assert other["id"] != target and other["externalityState"] == "SHARED_EXTERNALLY"
+    before = [fake.files[target]] if tool in ("upload_file_revision", "edit_text_file") else []
+    fake.files[target] = [*before, other]
+    fake.people[target] = PERSON
+    got = done(tool, **arguments)
+    # Nothing of the other file is said of this one: not who can open it, only that it could not be checked.
+    assert got["outside"] == server.OUTSIDE_UNKNOWN and len(sent(fake)) == 1
+    assert people_call(target) not in fake.calls and people_call(other["id"]) not in fake.calls
 
 
 # ── What file_bytes refuses or cannot start is not done, under its words ───────────────────────

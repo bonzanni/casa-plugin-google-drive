@@ -148,16 +148,15 @@ class FileBytes:
     async def create(self, *, title: str, parent_id: str, mime_type: str, convert: bool,
                      data: bytes) -> tuple[Written, str]:
         """A new file with these bytes. The text is the reason the tool call carried it, "" when the CLI did."""
-        sent = None if convert else len(data)
         build, reason = await self.route()
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
                 return _too_large(UPLOAD_LIMIT_FILE.format(size=len(data), reason=reason)), reason
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
-            return await self._call_write("create_file", arguments, sent), reason
+            return await self._call_write("create_file", arguments, len(data), convert), reason
         flags = {"title": title, **({"parentId": parent_id} if parent_id else {}), "contentMimeType": mime_type,
                  "disableConversionToGoogleType": "false" if convert else "true"}
-        return await self._upload(build, "create_file", flags, data, sent), ""
+        return await self._upload(build, "create_file", flags, data, len(data), convert), ""
 
     async def revise(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> tuple[Written, str]:
         """A new revision of a file with these bytes. The text is as for `create`."""
@@ -177,7 +176,7 @@ class FileBytes:
         if size > TOOL_CALL_UPLOAD_LIMIT:
             return _too_large(UPLOAD_LIMIT_TEXT.format(size=size))
         arguments = {**_new_file(title, parent_id, mime_type, convert), "textContent": text}
-        return await self._call_write("create_file", arguments, None if convert else size)
+        return await self._call_write("create_file", arguments, size, convert)
 
     async def revise_text(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> Written:
         if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -221,12 +220,15 @@ class FileBytes:
 
     # --- by tool call ---
 
-    async def _call_write(self, write: str, arguments: dict, sent_bytes: int | None) -> Written:
+    async def _call_write(self, write: str, arguments: dict, sent_bytes: int | None,
+                          convert_asked: bool = False) -> Written:
+        """A write by tool call. `sent_bytes` is the size of the content a create carries, and
+        `convert_asked` whether Google was asked to make a Google file of it: see `outcomes`."""
         try:
             answer = content.as_data(await self._google.call(write, arguments, confirm="once"))
         except Exception as error:
             return outcomes.of_tool_call(write, error=error)
-        return outcomes.of_tool_call(write, result=answer, sent_bytes=sent_bytes)
+        return outcomes.of_tool_call(write, result=answer, sent_bytes=sent_bytes, convert_asked=convert_asked)
 
     async def _call_download(self, facts: FileFacts, export_mime: str, confirm: str) -> bytes:
         arguments = {"fileId": facts.id, **({"exportMimeType": export_mime} if export_mime else {})}
@@ -239,10 +241,11 @@ class FileBytes:
     # --- by the CLI ---
 
     async def _upload(self, build: Build, write: str, flags: dict[str, str], data: bytes,
-                      sent_bytes: int | None) -> Written:
+                      sent_bytes: int | None, convert_asked: bool = False) -> Written:
         """An upload through the CLI, run once. Whatever it ends as, nothing of it goes to the tool call."""
         try:
-            return await self._transfer(build, write, flags, stdin=_ALLOW_ONCE, upload=data, sent_bytes=sent_bytes)
+            return await self._transfer(build, write, flags, stdin=_ALLOW_ONCE, upload=data, sent_bytes=sent_bytes,
+                                        convert_asked=convert_asked)
         except (GoogleSignInNeeded, GoogleUnavailable) as error:
             return outcomes.of_tool_call(write, error=error)            # no token: nothing was started
         except _NotPrepared as error:
@@ -251,7 +254,7 @@ class FileBytes:
             return outcomes.of_cli_run(write, None, refused=refused)
 
     async def _transfer(self, build: Build, command: str, flags: dict[str, str], *, stdin: bytes,
-                        upload: bytes | None = None, sent_bytes: int | None = None):
+                        upload: bytes | None = None, sent_bytes: int | None = None, convert_asked: bool = False):
         """One transfer through the CLI, and the one place the access token is taken.
 
         An upload's outcome; or a download's bytes, None when no run of it started. Raises what
@@ -272,7 +275,7 @@ class FileBytes:
             if upload is not None:
                 run = await self._run(build, command, {"filePath": str(carried), **flags}, token, folder, stdin)
                 # Decided here, inside the folder, by this one run. It is never run again.
-                return outcomes.of_cli_run(command, run, sent_bytes=sent_bytes)
+                return outcomes.of_cli_run(command, run, sent_bytes=sent_bytes, convert_asked=convert_asked)
             flags = {**flags, "destinationPath": str(carried)}
             run = await self._run(build, command, flags, token, folder, stdin)
             if not run.started:

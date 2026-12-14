@@ -511,6 +511,28 @@ def test_facts_that_are_not_data_are_not_used(served, fake):
     assert METADATA["etag"] not in str(refused.value) and len(fake.calls) == 1
 
 
+def test_facts_about_another_file_are_not_used(served, fake):
+    """The gate on Tasks 11 to 15, round 1: the details are used only when they name the file asked about."""
+    server._signin.require()
+    other = "16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr"
+    assert server.WRONG_FILE == "Google's answer about {fileId} described another file, so nothing was done."
+    for asked in (other, FILE_ID + "x", FILE_ID[:-1], FILE_ID.lower(), " " + FILE_ID, ""):
+        fake.answers["get_file_metadata"] = copy.deepcopy(METADATA)
+        with pytest.raises(ValueError) as refused:
+            run(server._facts, fileId=asked)
+        assert str(refused.value) == server.WRONG_FILE.format(fileId=asked), asked
+        assert METADATA["etag"] not in str(refused.value) and METADATA["title"] not in str(refused.value)
+    for named in (5, None, [FILE_ID], {"id": FILE_ID}, True):
+        fake.answers["get_file_metadata"] = dict(copy.deepcopy(METADATA), id=named)
+        with pytest.raises(ValueError) as refused:
+            run(server._facts, fileId=FILE_ID)
+        assert str(refused.value) == server.WRONG_FILE.format(fileId=FILE_ID), named
+    fake.answers["get_file_metadata"] = copy.deepcopy(METADATA)
+    assert run(server._facts, fileId=FILE_ID).id == FILE_ID == METADATA["id"]
+    assert [call for call in fake.calls] == [("get_file_metadata", {"fileId": call[1]["fileId"], **METADATA_ARGS},
+                                              "none") for call in fake.calls] and len(fake.calls) == 12
+
+
 def test_a_prompt_on_a_tree_search_is_not_answered(served, monkeypatch):
     """Guard 6: a search of the tree Google asks about is raised after its one call, never answered."""
     drive = FolderDrive(TREE)
