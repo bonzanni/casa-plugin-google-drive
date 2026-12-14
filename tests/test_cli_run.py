@@ -1213,6 +1213,65 @@ def test_the_child_dies_with_its_parent(tmp_path, run_dir):
             os.kill(standin, signal.SIGKILL)            # the test's own clean-up, when the check failed
 
 
+# A plugin that starts the launcher as `run` does and then only waits: python -c, with the wrapped
+# launcher, the two descriptors and the program as its arguments.
+PLUGIN_THAT_WAITS = """
+import os, subprocess, sys, time
+wrap, launcher, note, go, program = sys.argv[1:6]
+subprocess.Popen([sys.executable, "-I", "-S", "-c", wrap, launcher, str(os.getpid()), note, go, program],
+                 pass_fds=(int(note), int(go)), stdin=subprocess.DEVNULL,
+                 env=dict.fromkeys(("GWSCLI_TELEMETRY_ENABLED", "HOME", "XDG_CONFIG_HOME", "TMPDIR"), "x"))
+time.sleep(60)
+"""
+
+
+def test_a_plugin_that_dies_as_the_launcher_looks_at_it_starts_no_program(tmp_path):
+    # The order of the launcher's two steps. The parent-death signal is not sent for a death that
+    # already happened, so the look at the parent covers a plugin that died before the signal was
+    # set; a plugin that dies at the look, or after it, must then be covered by the signal. Here
+    # the plugin is killed at that very look, which still sees it alive and gets its go. With the
+    # signal set first the launcher dies with it. With the look first nothing would end the
+    # launcher: it would become the program, for a plugin that is gone.
+    marker, launcher_pid = tmp_path / "ran", tmp_path / "launcher.pid"
+    prog = program(tmp_path, [["mark", str(marker)]])
+    wrap = ("import os, signal, time\n"
+            f"open({str(launcher_pid)!r}, 'w').write(str(os.getpid()))\n"
+            "look = os.getppid\n"
+            "def the_plugin_dies_at_the_look():\n"
+            "    parent = look()\n"
+            "    os.kill(parent, signal.SIGKILL)\n"
+            "    end = time.monotonic() + 5\n"
+            "    while look() == parent and time.monotonic() < end:\n"
+            "        time.sleep(0.01)\n"
+            "    return parent\n"
+            "os.getppid = the_plugin_dies_at_the_look\n"
+            "import runpy, sys\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n")
+    note_r, note_w = os.pipe()
+    go_r, go_w = os.pipe()
+    mine = [note_r, note_w, go_r, go_w]
+    plugin = child = None
+    try:
+        os.write(go_w, b"1")                            # the plugin's go is there before the look
+        plugin = subprocess.Popen([sys.executable, "-c", PLUGIN_THAT_WAITS, wrap, str(cli_run.LAUNCHER),
+                                   str(note_w), str(go_r), str(prog)], pass_fds=(note_w, go_r))
+        for fd in (note_w, go_r, go_w):
+            mine.remove(fd)
+            os.close(fd)
+        assert plugin.wait(timeout=20) == -signal.SIGKILL       # ended by the launcher's look
+        child = pid_in(launcher_pid)
+        wait_for(lambda: gone(child), "the launcher to end with the plugin", 8.0)
+        assert marks(marker) == 0                       # the program never ran
+        assert os.read(note_r, 16) == b""               # and the launcher never said it was next
+    finally:
+        for fd in mine:
+            os.close(fd)
+        if plugin is not None:
+            plugin.kill()
+            plugin.wait()
+        if child is not None and not gone(child):
+            os.kill(child, signal.SIGKILL)              # the test's own clean-up, when the check failed
+
+
 # --- run folders -------------------------------------------------------------------------------
 
 def test_a_run_folder_is_private_and_removed(tmp_path, monkeypatch):
