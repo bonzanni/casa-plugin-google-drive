@@ -46,7 +46,8 @@ _CHUNK = 65_536
 
 
 class Refused(ValueError):
-    """A value `run` does not take. Raised before anything starts; its text names the flag, never a value."""
+    """A value `run` does not take, or a loop it does not run on. Raised before anything starts;
+    its text names the flag, never a value."""
 
 
 @dataclass(frozen=True)
@@ -78,17 +79,22 @@ async def run(program: Path, command: str, flags: dict[str, str], *, token, run_
               stdin: bytes = b"", timeout: float = 600.0) -> CliRun:
     """Run one command of the CLI and say what the run was.
 
-    Raises `Refused` before anything starts, for a value it does not take. Once the spawn call
+    Raises `Refused` before anything starts, for a value it does not take and on an event loop
+    in debug mode. Once the spawn call
     has returned it returns a `CliRun` or passes on a cancellation, and nothing else; every way
     out other than the child's own exit ends the child's group and reaps it first.
     """
     assert_main_thread()
+    loop = asyncio.get_running_loop()
+    if loop.get_debug():
+        # In debug mode the loop logs the callbacks it runs with their arguments, and those of
+        # asyncio's own pipe reader are what the program printed, before any of it is scrubbed.
+        raise Refused("Google's file-transfer program is not run on an event loop in debug mode.")
     arguments = _arguments(command, flags, token is not None)
     secret = None
     if token is not None:
         secret = token.reveal()                     # the one place the value is read
         arguments.append(f"--oauth_token={secret}")
-    loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout                # one limit, from the spawn on
     folder = str(run_dir)
 

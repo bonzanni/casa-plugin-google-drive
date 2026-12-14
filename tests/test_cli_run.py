@@ -12,6 +12,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import stat
@@ -80,14 +81,13 @@ def program(folder: Path, plan: list, name: str = "gwscli") -> Path:
 
 
 def run_cli(prog, command: str = "create_file", flags: dict | None = None, *, run_dir: Path,
-            token=_A_TOKEN, debug: bool = False, timeout: float = 20.0, **more) -> CliRun:
+            token=_A_TOKEN, timeout: float = 20.0, **more) -> CliRun:
     """`run` on a loop of its own, with a token unless the test gives one, and a short limit, so that
     a run that should have ended by itself fails the test instead of holding it up."""
     if token is _A_TOKEN:
         token = Token()
 
     async def go():
-        asyncio.get_running_loop().set_debug(debug)
         before = open_descriptors()
         got = await cli_run.run(Path(prog), command, {} if flags is None else flags,
                                 token=token, run_dir=run_dir, timeout=timeout, **more)
@@ -658,34 +658,73 @@ def failure_paths(tmp_path, plan_before_the_end: list):
 
 def test_no_failure_path_leaks_the_token(tmp_path, run_dir, caplog):
     caplog.set_level(logging.DEBUG)
-    echo = [["args", OUT], ["args", ERR]]
+    echo = [["args", OUT], ["args", OUT], ["args", ERR], ["args", ERR]]
     for name, prog, limit in failure_paths(tmp_path, echo):
         token = Token()
         got = run_cli(prog, "create_file", {"title": "Report.pdf"}, token=token, run_dir=run_dir,
-                      timeout=limit, debug=True)
+                      timeout=limit)
         assert not got.ok, name
         assert VALUE not in everything(got), name
         assert token.reveals == 1
         if name != "does not exist":
-            # The program printed its arguments on both streams: the placeholder is where the value was.
+            # The program printed its arguments twice on each stream: the placeholder is where the
+            # value was, both times.
             for stream in (got.stdout, got.stderr):
-                assert json.loads(stream)[-1] == f"--oauth_token={PLACEHOLDER}", name
+                assert VALUE not in stream and stream.count(PLACEHOLDER) == 2, name
+                first, second = stream.splitlines()
+                assert json.loads(first)[-1] == json.loads(second)[-1] == f"--oauth_token={PLACEHOLDER}", name
         assert got.timed_out is (name == "past the time limit")
     # A value the runner refuses, with the token's own value in it.
     for flags in ({"fileId": "-x"}, {"fileId": f"-{VALUE}"}, {"title": f"{VALUE}\0"}):
         with pytest.raises(Refused) as refusal:
-            run_cli(tmp_path / "exits" / "gwscli", "create_file", flags, run_dir=run_dir, debug=True)
+            run_cli(tmp_path / "exits" / "gwscli", "create_file", flags, run_dir=run_dir)
         assert VALUE not in raised_text(refusal.value)
     assert VALUE not in caplog.text
     assert all(VALUE not in repr(record.__dict__) for record in caplog.records)
-    assert caplog.records                               # the loop did log, in debug mode: the check saw text
+
+
+def test_nothing_runs_on_a_loop_in_debug_mode(tmp_path, run_dir, caplog, spawns):
+    # In debug mode asyncio logs the callbacks it runs with their arguments, and one of them is
+    # each piece of output it reads from the child: what the program prints would be in the log
+    # before `run` has the text to scrub. Up to thirty characters of an argument are logged whole,
+    # so the first token here would be there in one piece and the second one in several. The loop
+    # is set to log every callback, however quick.
+    caplog.set_level(logging.DEBUG)
+    started = tmp_path / "started"
+
+    async def go(prog, token):
+        loop = asyncio.get_running_loop()
+        loop.set_debug(True)
+        loop.slow_callback_duration = 0
+        try:
+            return await cli_run.run(prog, "create_file", {"title": "Report.pdf"}, token=token,
+                                     run_dir=run_dir, timeout=20)
+        except Refused as refusal:
+            return refusal
+
+    for number, value in enumerate(["ya29.Short-Test_Value", VALUE]):
+        plan = [["mark", str(started)], ["write", OUT, value], ["sleep", 0.05], ["write", ERR, value]]
+        for at in range(0, len(value), 4):
+            plan += [["sleep", 0.05], ["write", OUT, value[at:at + 4]]]
+        (tmp_path / str(number)).mkdir()
+        token = Token(value)
+        got = run_async(go, prog=program(tmp_path / str(number), plan), token=token)
+        # The real log text: nothing of the value, whole or as the pieces asyncio would print.
+        assert any(record.name == "asyncio" for record in caplog.records)   # the loop did log
+        logged = caplog.text + "".join(repr(record.__dict__) for record in caplog.records)
+        assert value not in logged
+        assert value not in "".join(re.findall(r"b'([^']*)'", logged))
+        # Because nothing ran, and the token was not even read.
+        assert isinstance(got, Refused) and "debug mode" in str(got)
+        assert value not in raised_text(got)
+        assert token.reveals == 0 and spawns == [] and marks(started) == 0
 
 
 def test_no_failure_path_carries_the_command_line(tmp_path, run_dir, caplog):
     caplog.set_level(logging.DEBUG)
     flags = {"title": MARKER, "fileId": f"id{MARKER}"}
     for name, prog, limit in failure_paths(tmp_path, []):
-        got = run_cli(prog, "create_file", flags, run_dir=run_dir, timeout=limit, debug=True)
+        got = run_cli(prog, "create_file", flags, run_dir=run_dir, timeout=limit)
         assert not got.ok, name
         assert MARKER not in everything(got) and VALUE not in everything(got), name
         assert (got.stdout, got.stderr) == ("", ""), name
@@ -693,12 +732,11 @@ def test_no_failure_path_carries_the_command_line(tmp_path, run_dir, caplog):
     for refused, named in (({"fileId": f"-{MARKER}"}, "fileId"), ({"exportMimeType": f"--{MARKER}"}, "exportMimeType"),
                            ({"title": f"{MARKER}\0"}, "title")):
         with pytest.raises(Refused) as refusal:
-            run_cli(tmp_path / "exits" / "gwscli", "create_file", {**flags, **refused}, run_dir=run_dir, debug=True)
+            run_cli(tmp_path / "exits" / "gwscli", "create_file", {**flags, **refused}, run_dir=run_dir)
         assert MARKER not in raised_text(refusal.value)
         assert named in str(refusal.value)
     assert MARKER not in caplog.text
     assert all(MARKER not in repr(record.__dict__) for record in caplog.records)
-    assert caplog.records
 
 
 def test_an_exception_that_holds_the_command_line_is_not_passed_on(tmp_path, run_dir, caplog, monkeypatch):
@@ -711,7 +749,7 @@ def test_an_exception_that_holds_the_command_line_is_not_passed_on(tmp_path, run
         raise subprocess.CalledProcessError(1, list(args), output=" ".join(args))
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
-    got = run_cli(program(tmp_path, []), "create_file", flags, run_dir=run_dir, debug=True)
+    got = run_cli(program(tmp_path, []), "create_file", flags, run_dir=run_dir)
     monkeypatch.undo()
     assert got.not_started == "launch"
     assert MARKER not in everything(got) and VALUE not in everything(got)
@@ -726,7 +764,7 @@ def test_an_exception_that_holds_the_command_line_is_not_passed_on(tmp_path, run
 
     monkeypatch.setattr(asyncio.StreamReader, "read", read)
     got = run_cli(program(tmp_path, [["write", OUT, "words"], ["sleep", 30]]), "create_file", flags,
-                  run_dir=run_dir, debug=True)
+                  run_dir=run_dir)
     monkeypatch.undo()
     assert got.started and got.exit_code is None
     assert MARKER not in everything(got) and VALUE not in everything(got)
