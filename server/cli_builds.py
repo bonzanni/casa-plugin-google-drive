@@ -23,10 +23,13 @@ import os
 import platform as _platform
 import re
 import secrets
+import socket
+import ssl
 import sys
+import threading
 import time
 import urllib.parse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -74,30 +77,124 @@ _CHUNK = 1 << 20
 _now = time.monotonic
 
 
-_Connection = http.client.HTTPSConnection    # TLS, the certificate and the host name checked
+class _Limit:
+    """The one time limit of a download, kept by a timer of its own.
+
+    At the deadline the socket the download is using is shut down, so whatever it is waiting
+    for returns then, however the far side spaces what it sends: a step of the TLS handshake,
+    the answer's head, a receive of the body. Each of those waits also has the socket's own
+    limit, set to what is left (`left`), as a second line. Looking up the host's name is the
+    one wait with no socket to shut: it ends by the resolver's own limits.
+
+    The timer only shuts the socket down. It is closed by the download's own thread, after
+    `end` has taken it from the timer: a descriptor closed while another thread is about to
+    use its number can by then be another file's.
+    """
+
+    def __init__(self, deadline: float):
+        self._deadline = deadline
+        self._lock = threading.Lock()
+        self._socket: socket.socket | None = None
+        self._over = False
+        self._timer = threading.Timer(max(0.0, deadline - _now()), self._shut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        """`sock` is what the download waits on from now, and what `end` closes."""
+        with self._lock:
+            self._socket = sock
+            if self._over:
+                _shut_down(sock)
+
+    def left(self) -> float:
+        """The seconds left, for the socket's own limit. Raises once the time is over."""
+        left = self._deadline - _now()
+        if self._over or left <= 0:
+            raise TimeoutError("the time for the download is over")
+        return left
+
+    def end(self) -> None:
+        self._timer.cancel()
+        with self._lock:                    # after this the timer's thread touches nothing
+            sock, self._socket = self._socket, None
+        if sock is not None:
+            sock.close()
+
+    def _shut(self) -> None:
+        with self._lock:
+            self._over = True
+            if self._socket is not None:
+                _shut_down(self._socket)
+
+
+def _shut_down(sock: socket.socket) -> None:
+    # The plain socket's shutdown, for a TLS socket as well: ssl's own drops the TLS state
+    # first, and a reader would then be handed the bytes as they come off the wire.
+    with suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _context() -> ssl.SSLContext:
+    context = ssl.create_default_context()      # the certificate and the host's name are checked
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+def _reach(host: str, port: int, limit: _Limit) -> socket.socket:
+    """A TCP connection to the first of the host's addresses that takes one. Each try has what
+    is left of the time, so all of them together end by the deadline."""
+    failure: OSError = OSError("the host has no address")
+    for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        sock = socket.socket(family, kind, protocol)
+        limit.watch(sock)
+        try:
+            sock.settimeout(limit.left())
+            sock.connect(address)
+            return sock
+        except OSError as error:
+            sock.close()
+            failure = error
+    raise failure
+
+
+def _secure(sock: socket.socket, host: str, limit: _Limit) -> ssl.SSLSocket:
+    """TLS on a connected socket. The handshake is started only once the limit knows the TLS
+    socket: a far side can drip that out too."""
+    tls = _context().wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+    limit.watch(tls)
+    tls.settimeout(limit.left())
+    tls.do_handshake()
+    return tls
+
+
+def _connect(host: str, port: int, limit: _Limit) -> socket.socket:
+    """The download's connection. The tests put a socket of their own here, and nothing else."""
+    return _secure(_reach(host, port, limit), host, limit)
 
 
 class _Get:
     """One GET that was answered 200, as a context manager with `.headers` and `.read1(n)`.
 
-    http.client and not urllib, for two things. It follows no redirect, so nothing comes from
-    an address other than the one asked, and nothing without TLS. And every wait can be given
-    what is left of the download's time: the connection, the answer, each receive of the body.
-    An answer other than 200, and a wait that has no time left, raise.
+    http.client reads and writes it, on a socket made here. It follows no redirect, so nothing
+    comes from an address other than the one asked, and nothing without TLS. An answer other
+    than 200 raises, and so does anything the time ran out on (`_Limit`).
     """
 
     def __init__(self, url: str, deadline: float):
-        self._deadline = deadline
+        self._limit = _Limit(deadline)
         self._answer = None
         address = urllib.parse.urlsplit(url)
-        self._connection = _Connection(address.netloc, timeout=self._left())
         try:
-            self._connection.connect()
-            # Kept here: the connection lets go of its socket once an answer says it will close.
-            self._socket = self._connection.sock
-            self._connection.request("GET", address._replace(scheme="", netloc="").geturl())
-            self._socket.settimeout(self._left())
-            self._answer = self._connection.getresponse()
+            self._socket = _connect(address.hostname, address.port or 443, self._limit)
+            self._limit.watch(self._socket)
+            connection = http.client.HTTPConnection(address.netloc)     # for its words only:
+            connection.sock = self._socket                              # the socket is ours
+            self._socket.settimeout(self._limit.left())
+            connection.request("GET", address._replace(scheme="", netloc="").geturl())
+            self._answer = connection.getresponse()
+            # A head that was cut off when the socket was shut reads as a head that ended there.
+            self._limit.left()
             if self._answer.status != 200:
                 raise http.client.HTTPException("an answer other than 200")
             self.headers = self._answer.headers
@@ -106,19 +203,13 @@ class _Get:
             raise
 
     def read1(self, amount: int) -> bytes:
-        self._socket.settimeout(self._left())
+        self._socket.settimeout(self._limit.left())
         return self._answer.read1(amount)
 
-    def _left(self) -> float:
-        left = self._deadline - _now()
-        if left <= 0:
-            raise TimeoutError("the time for the download is over")
-        return left
-
     def _close(self) -> None:
+        self._limit.end()                   # first: from here the timer has no socket to shut
         if self._answer is not None:
             self._answer.close()
-        self._connection.close()
 
     def __enter__(self):
         return self
@@ -141,8 +232,13 @@ def _sha256_of(path: Path) -> str | None:
 
 
 def _declared_length(answer) -> int | None:
-    value = answer.headers.get("Content-Length")
-    if value is None or not (value.isascii() and value.isdigit()):
+    """The body's length as the answer declares it, when there is one way only to read that:
+    one Content-Length, a plain number, and no Transfer-Encoding beside it."""
+    lengths = answer.headers.get_all("Content-Length", [])
+    if answer.headers.get("Transfer-Encoding") is not None or len(lengths) != 1:
+        return None
+    value = lengths[0]
+    if not (value.isascii() and value.isdigit()):
         return None
     try:
         return int(value)
@@ -162,10 +258,10 @@ def _at() -> str:
 class Builds:
     """The builds in `<data_dir>/cli` as one release sees them: its table, for one platform.
 
-    `fetch(url, deadline)` gives a context manager whose value has
-    `.headers.get("Content-Length")` and `.read1(n)`, one receive; `deadline` is on
-    `time.monotonic`'s clock. Left out, it is `_Get`, the real download. Tests inject
-    a stand-in; nothing else reaches the network.
+    `fetch(url, deadline)` gives a context manager whose value has `.headers`, the
+    answer's header fields as http.client gives them, and `.read1(n)`, one receive;
+    `deadline` is on `time.monotonic`'s clock. Left out, it is `_Get`, the real
+    download. Tests inject a stand-in; nothing else reaches the network.
 
     The object lives as long as the server's process. It remembers two things that
     are on no disk: that a download of its own failed, and which builds it has seen
@@ -341,7 +437,7 @@ class Builds:
                     while written < declared:
                         # One receive at most, so the clock is looked at between any two:
                         # `read(n)` waits until all n bytes are there, however slowly they come.
-                        # The real download ends the receive itself when the time is over.
+                        # The real download's receive is ended for it when the time is over.
                         chunk = answer.read1(min(_CHUNK, declared - written))
                         if not chunk or _now() > deadline:
                             break
@@ -349,7 +445,9 @@ class Builds:
                         digest.update(chunk)
                         written += len(chunk)
                 # Closed here, before it gets its name: a file open for writing cannot be executed.
-                if written == declared:
+                # The clock once more, for a body with nothing in it too: nothing that was whole
+                # only after the time is kept.
+                if written == declared and not _now() > deadline:
                     return part, digest.hexdigest()
         except (OSError, http.client.HTTPException):
             pass

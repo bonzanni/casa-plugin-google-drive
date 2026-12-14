@@ -12,6 +12,9 @@ import json
 import os
 import platform
 import re
+import secrets
+import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -23,7 +26,7 @@ from pathlib import Path
 import pytest
 
 import cli_builds
-from builds_standin import Answer, Local, Source, answers, wait_for
+from builds_standin import Answer, Far, Listening, Source, answers, request_head, wait_for
 from cli_builds import (
     FETCH_FAILED,
     KNOWN_BUILDS,
@@ -96,6 +99,10 @@ def unlisted_note(data_dir, table=TABLE, platform=P) -> Path:
 
 def nostart_note(data_dir, data: bytes) -> Path:
     return cli(data_dir) / f"nostart-{sha(data)}.json"
+
+
+def lines(path: Path) -> int:
+    return len(path.read_text().splitlines()) if path.exists() else 0
 
 
 def the_build(data_dir, data: bytes = LISTED, version: str = VERSION) -> Build:
@@ -388,26 +395,24 @@ def test_a_trickling_download_is_given_up_at_the_time_limit(tmp_path, monkeypatc
 
 
 # --- the real download -------------------------------------------------------------------------
+#
+# Its far side is a Unix-domain socket served by a thread of the test (builds_standin.Far and
+# Listening): http.client's own reading and writing, and the limit's timer, are the real ones.
 
-PATH = "/workspace-cli/linux/gwscli"
+HOST, PATH = "dl.google.com", "/workspace-cli/linux/gwscli"
 
 
-def real(data_dir, monkeypatch, address: Local, table=TABLE) -> tuple[Builds, list]:
-    """A session with the download it has in production, but for where it connects: a server on
-    this machine, without TLS. Also every connection it makes, as (arguments, keywords). The
-    connections stay referred to, so one that the download does not close stays open."""
-    made = []
-    real.kept = []
+def real(data_dir, monkeypatch, far: Far, table=TABLE, end=None) -> tuple[Builds, list]:
+    """A session with the download it has in production, but for its connection: `far.end`, a
+    socket without TLS. Also where it asked to be connected, as (host, port)."""
+    asked = []
 
-    class Connection(http.client.HTTPConnection):
-        def __init__(self, *args, **kwargs):
-            made.append((args, kwargs))
-            real.kept.append(self)
-            super().__init__(*args, **kwargs)
+    def connect(host, port, limit):
+        asked.append((host, port))
+        return far.end if end is None else end
 
-    monkeypatch.setattr(cli_builds, "_Connection", Connection)
-    monkeypatch.setitem(SOURCES, P, f"https://127.0.0.1:{address.port}{PATH}")
-    return Builds(data_dir, table=table, platform=P), made
+    monkeypatch.setattr(cli_builds, "_connect", connect)
+    return Builds(data_dir, table=table, platform=P), asked
 
 
 def lock_is_free(data_dir) -> bool:
@@ -421,83 +426,369 @@ def lock_is_free(data_dir) -> bool:
     return True
 
 
-def test_the_real_download_is_one_request_over_tls(tmp_path, monkeypatch):
-    # TLS with the certificate and the host name checked: http.client's own, with nothing passed
-    # that could loosen it. What is left of this test runs against this machine, without TLS.
-    assert cli_builds._Connection is http.client.HTTPSConnection
-    with Local(answers(200, LISTED)) as address:
-        builds, made = real(tmp_path, monkeypatch, address)
+def closed(sock) -> bool:
+    return sock.fileno() == -1
+
+
+def timers() -> list:
+    """The timers still waiting to go off in this process."""
+    return [thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)]
+
+
+def trickles(first: bytes, seconds: float = 3.0):
+    """A `serve`: `first` at once, then a byte every 0.05 s, for three seconds at most."""
+    def serve(connection, side) -> None:
+        connection.sendall(first)
+        for _ in range(int(seconds / 0.05)):
+            time.sleep(0.05)
+            connection.sendall(b"a")
+    return serve
+
+
+def after_the_request(serve):
+    def reads_first(connection, side) -> None:
+        request_head(connection, side)
+        serve(connection, side)
+    return reads_first
+
+
+class NoLimitOfItsOwn(socket.socket):
+    """A socket whose waits nothing ends but the far side, or being shut down."""
+
+    def settimeout(self, value) -> None:
+        pass
+
+
+class NoTimer:
+    """In place of threading.Timer: it never goes off."""
+    daemon = False
+
+    def __init__(self, interval, function):
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+
+def test_the_real_download_is_one_request_to_the_address(tmp_path, monkeypatch):
+    with Far(answers(200, LISTED)) as far:
+        builds, asked = real(tmp_path, monkeypatch, far)
         assert builds.ensure() == the_build(tmp_path)
         assert build_path(tmp_path, LISTED).read_bytes() == LISTED
-        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
-        assert [request.split("\r\n")[0] for request in address.requests] == [f"GET {PATH} HTTP/1.1"]
-        assert f"Host: 127.0.0.1:{address.port}" in address.requests[0].split("\r\n")
-    (arguments, keywords), = made
-    assert arguments == (f"127.0.0.1:{address.port}",) and list(keywords) == ["timeout"]
-    assert 119 < keywords["timeout"] <= 120
+        assert asked == [(HOST, 443)]
+        request, = far.requests
+        assert request.split("\r\n")[0] == f"GET {PATH} HTTP/1.1" and f"Host: {HOST}" in request.split("\r\n")
+        assert closed(far.end) and timers() == []       # nothing of the download is left
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 206, 404, 500])
 def test_an_answer_other_than_200_is_a_failed_download(tmp_path, monkeypatch, status):
     # A redirect most of all: it is not followed, to an address without TLS or to any other. The
     # answer carries a whole listed build, so taking it for the download would show.
-    with Local(answers(200, LISTED)) as elsewhere:
-        there = f"Location: http://127.0.0.1:{elsewhere.port}{PATH}"
-        with Local(answers(status, LISTED, there)) as address:
-            builds, made = real(tmp_path, monkeypatch, address)
-            assert builds.ensure() == NoBuild(FETCH_FAILED)
-            assert held(tmp_path) == [] and lock_is_free(tmp_path)
-            wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
-            # Remembered, like any failed download: this object asks no second time.
-            assert builds.ensure() == NoBuild(FETCH_FAILED) and builds.have() == NoBuild(FETCH_FAILED)
-            assert len(address.requests) == 1 and len(made) == 1
-        assert elsewhere.requests == []                 # nobody went where the answer pointed
+    with Far(answers(status, LISTED, f"Location: http://{HOST}{PATH}")) as far:
+        builds, asked = real(tmp_path, monkeypatch, far)
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end) and timers() == []
+        # Remembered, like any failed download: this object asks no second time.
+        assert builds.ensure() == NoBuild(FETCH_FAILED) and builds.have() == NoBuild(FETCH_FAILED)
+        assert len(far.requests) == 1
+        assert asked == [(HOST, 443)]                   # one connection: nobody went where it pointed
 
 
-@pytest.mark.parametrize("closes", [False, True], ids=["an answer that keeps the connection", "one that says close"])
-def test_a_download_that_stalls_is_given_up_at_the_time_limit(tmp_path, monkeypatch, closes):
-    # The real clock and a real socket. The body starts, more of it comes 0.8 s in, and then
-    # nothing: a wait that began then and had the whole second again would end 1.8 s in. Each wait
-    # gets what is left of the one second, so the session has its answer, and the lock is free,
-    # when the second is over.
-    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 1.0)
+CHUNKED = b"3\r\nABC\r\n3\r\nDEF\r\n0\r\n\r\n"
 
-    def respond(connection) -> None:
-        head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(LISTED)}\r\n"
-        head += "Connection: close\r\n\r\n" if closes else "\r\n"
-        connection.sendall(head.encode() + LISTED[:5])
-        time.sleep(0.8)
-        connection.sendall(LISTED[5:10])
 
-    with Local(respond) as address:
-        builds, _ = real(tmp_path, monkeypatch, address)
+@pytest.mark.parametrize("body,declared,headers", [
+    pytest.param(CHUNKED, 3, ["Transfer-Encoding: chunked"], id="chunks beside a length of 3"),
+    pytest.param(CHUNKED, None, ["Transfer-Encoding: chunked"], id="chunks and no length"),
+    pytest.param(b"ABCDEF", 6, ["Transfer-Encoding: identity"], id="a transfer encoding that changes nothing"),
+    pytest.param(b"ABCDEF", 3, ["Content-Length: 6"], id="lengths of 3 and of 6"),
+    pytest.param(b"ABCDEF", 6, ["Content-Length: 3"], id="lengths of 6 and of 3"),
+    pytest.param(b"ABCDEF", 6, ["Content-Length: 6"], id="the same length twice"),
+    pytest.param(b"ABCDEF", 3, ["content-length:6"], id="a second length in small letters"),
+])
+def test_an_answer_whose_length_can_be_read_two_ways_is_a_failed_download(tmp_path, monkeypatch, body,
+                                                                          declared, headers):
+    # Every reading of these answers is a build this table lists: keeping one of them would show.
+    table = {P: {sha(b"ABC"): "1", sha(b"ABCDEF"): "2", sha(CHUNKED): "3", sha(CHUNKED[:3]): "4"}}
+    names = []
+    monkeypatch.setattr(secrets, "token_hex", lambda count: names.append(count) or "0" * 16)
+    with Far(answers(200, body, *headers, declared=declared)) as far:
+        builds, _ = real(tmp_path, monkeypatch, far, table)
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        assert names == []                              # given up before a temporary file is named
+        assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end)
+
+
+HEAD = f"HTTP/1.1 200 OK\r\nContent-Length: {len(LISTED)}\r\n".encode()
+
+
+@pytest.mark.parametrize("serve,ended_by", [
+    pytest.param(trickles(HEAD + b"X-More: "), "both", id="a head that trickles"),
+    pytest.param(trickles(HEAD + b"X-More: "), "the timer", id="a head that trickles, the timer alone"),
+    pytest.param(trickles(HEAD + b"\r\n" + LISTED[:5], 0.5), "both", id="a body that stalls"),
+    pytest.param(trickles(HEAD + b"\r\n" + LISTED[:5], 0.5), "the timer", id="a body that stalls, the timer alone"),
+    pytest.param(trickles(HEAD + b"\r\n" + LISTED[:5], 0.5), "the socket's own limit",
+                 id="a body that stalls, the socket's own limit alone"),
+    pytest.param(trickles(HEAD + b"Connection: close\r\n\r\n" + LISTED[:5], 0.5), "both",
+                 id="a body that stalls, after an answer that says close"),
+    pytest.param(trickles(HEAD + b"Connection: close\r\n\r\n" + LISTED[:5], 0.5), "the timer",
+                 id="a body that stalls, after an answer that says close, the timer alone"),
+])
+def test_a_download_is_given_up_at_the_time_limit_whatever_it_waits_for(tmp_path, monkeypatch, serve, ended_by):
+    # The real clock, a real socket, 0.8 s for the download. The head never ends (a byte every
+    # 0.05 s, each of them in time for a limit that begins again with every receive), or the body
+    # goes quiet 0.5 s in. Either way the session has its answer, and the lock is free, when the
+    # 0.8 s are over. Two things end the wait, and each is also tried without the other.
+    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 0.8)
+    if ended_by == "the socket's own limit":
+        monkeypatch.setattr(threading, "Timer", NoTimer)
+    with Far(after_the_request(serve)) as far:
+        end = NoLimitOfItsOwn(fileno=far.end.detach()) if ended_by == "the timer" else far.end
+        builds, _ = real(tmp_path, monkeypatch, far, end=end)
         began = time.monotonic()
         got = builds.ensure()
         took = time.monotonic() - began
         assert got == NoBuild(FETCH_FAILED)
-        assert 1.0 <= took < 1.6
-        assert lock_is_free(tmp_path) and held(tmp_path) == []
-        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
-        assert len(address.requests) == 1
+        assert 0.8 <= took < 1.4
+        assert lock_is_free(tmp_path) and held(tmp_path) == [] and closed(end)
+        assert len(far.requests) == 1
 
 
+@pytest.mark.parametrize("clock", ["the real one", "one that stands still"])
+def test_a_head_cut_off_at_the_time_limit_is_not_an_answer(tmp_path, monkeypatch, clock):
+    # The head so far says 200 and a length of nothing; it is still coming when the time is over.
+    # http.client reads a head that stops as a head that ended, so what came would be a whole,
+    # empty download: a file named by the hash of nothing, and a note that Google serves an
+    # unknown build. With a clock that stands still only the timer knows the time is over.
+    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 0.6)
+    if clock == "one that stands still":
+        monkeypatch.setattr(cli_builds, "_now", lambda: 1000.0)
+    with Far(after_the_request(trickles(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-More: "))) as far:
+        builds, _ = real(tmp_path, monkeypatch, far)
+        began = time.monotonic()
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        assert 0.6 <= time.monotonic() - began < 1.2
+        assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end)
+
+
+def test_what_is_whole_only_after_the_time_is_not_kept(tmp_path, monkeypatch):
+    # The download's clock, stood in for. The answer's head takes 121 s, and the body is whole the
+    # moment it is there: with nothing in it, or in one receive.
+    clock = [1000.0]
+    monkeypatch.setattr(cli_builds, "_now", lambda: clock[0])
+
+    def a_slow_head():
+        clock[0] += 121.0
+
+    for number, body in enumerate([b"", LISTED]):
+        clock[0] = 1000.0
+        source = Source(body, on_fetch=a_slow_head)
+        builds = Builds(tmp_path / str(number), table={P: {sha(body): VERSION}}, platform=P, fetch=source)
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        assert held(tmp_path / str(number)) == [] and source.answers[0].closed
+    # In time, the same two are downloads like any other.
+    for number, body in enumerate([b"", LISTED]):
+        clock[0] = 1000.0
+        builds = Builds(tmp_path / f"in-time-{number}", table={P: {sha(body): VERSION}}, platform=P,
+                        fetch=Source(body))
+        assert isinstance(builds.ensure(), Build)
+
+
+@pytest.mark.parametrize("wait", ["for the answer", "for more of the body"])
 @pytest.mark.parametrize("left", [0.3, 0.0, -2.0], ids=["0.3 s left", "nothing left", "past the time"])
-def test_every_wait_of_the_real_download_has_what_is_left_of_the_time(tmp_path, monkeypatch, left):
-    # The download's clock, stood in for: it reads 1000 when the download begins and 1001 when it
-    # connects, and from then on the five seconds are over but for `left`. The server takes the
-    # request and never answers, so the wait for the answer is the one that is measured.
+def test_each_wait_has_the_sockets_own_limit_too(tmp_path, monkeypatch, wait, left):
+    # The download's clock, stood in for: it reads 1000 while the download begins (and, for the
+    # body, until the answer is there), and from then on the five seconds are over but for
+    # `left`. The timer still has its five real seconds, so it is the socket's limit that ends
+    # the wait for a far side that never answers, or that sends five bytes of the body and stops.
     monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 5)
-    readings = iter([1000.0, 1001.0])
+    readings = iter([1000.0] * (2 if wait == "for the answer" else 4))
     monkeypatch.setattr(cli_builds, "_now", lambda: next(readings, 1005.0 - left))
-    with Local(lambda connection: None) as address:
-        builds, made = real(tmp_path, monkeypatch, address)
+    serve = request_head if wait == "for the answer" else after_the_request(
+        lambda connection, side: connection.sendall(HEAD + b"\r\n" + LISTED[:5]))
+    with Far(serve) as far:
+        builds, _ = real(tmp_path, monkeypatch, far)
         began = time.monotonic()
         assert builds.ensure() == NoBuild(FETCH_FAILED)
         took = time.monotonic() - began
-        assert max(left, 0) <= took < max(left, 0) + 2.0    # not the connection's four seconds again
-        assert made[0][1] == {"timeout": 4.0}           # the connection had what was left then
-        assert lock_is_free(tmp_path) and held(tmp_path) == []
-        wait_for(lambda: address.left == 1, "the download to close its connection", 5.0)
+        assert max(left, 0) <= took < max(left, 0) + 2.0
+        assert lock_is_free(tmp_path) and held(tmp_path) == [] and closed(far.end)
+
+
+def answers_getaddrinfo(monkeypatch, *addresses) -> list:
+    """`socket.getaddrinfo` answers with these addresses; returns what it was asked."""
+    asked = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        asked.append((host, port, args, kwargs))
+        return list(addresses)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return asked
+
+
+def watched_sockets(monkeypatch) -> list:
+    """Every socket a download's limit is told of. Kept referred to, so that one the download
+    does not close stays open."""
+    watched = []
+    watch = cli_builds._Limit.watch
+
+    def watching(limit, sock):
+        watched.append(sock)
+        watch(limit, sock)
+
+    monkeypatch.setattr(cli_builds._Limit, "watch", watching)
+    return watched
+
+
+NOBODY = (socket.AF_UNIX, socket.SOCK_STREAM, 0, "", b"\0cli-builds-standin-nobody-listens-here")
+
+
+def test_the_real_connection_is_tls_to_the_host_named(tmp_path, monkeypatch):
+    # No certificate here, so no TLS session: what is seen is the first thing the download sends,
+    # and that an answer in plain HTTP is not taken. The connection itself is the real one, made
+    # to the address the name lookup is made to give: a Unix-domain socket.
+    context = cli_builds._context()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+    def serve(connection, side) -> None:
+        side.got = connection.recv(65536)
+        connection.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(LISTED)}\r\n\r\n".encode() + LISTED)
+        while more := connection.recv(65536):
+            side.got += more
+
+    watched = watched_sockets(monkeypatch)
+    with Listening(serve) as far:
+        asked = answers_getaddrinfo(monkeypatch, far.address)
+        assert Builds(tmp_path, platform=P).ensure() == NoBuild(FETCH_FAILED)
+        assert asked == [(HOST, 443, (), {"type": socket.SOCK_STREAM})]
+    assert far.got[:1] == b"\x16"                       # a TLS handshake record: the client's hello
+    assert HOST.encode() in far.got and b"http/1.1" in far.got      # for this host, and for HTTP/1.1
+    assert b"GET" not in far.got and b"gwscli" not in far.got       # no request in the clear
+    assert held(tmp_path) == [] and lock_is_free(tmp_path)
+    assert watched and all(closed(sock) for sock in watched)
+
+
+@pytest.mark.parametrize("ended_by", ["both", "the timer", "the socket's own limit"])
+def test_a_handshake_that_trickles_is_given_up_at_the_time_limit(tmp_path, monkeypatch, ended_by):
+    # The far side begins a TLS record of 16,000 bytes and sends a byte of it every 0.05 s. As
+    # with the answer, two things end the wait and each is tried without the other: the timer
+    # has to know the TLS socket before the handshake begins.
+    monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 0.8)
+    if ended_by == "the timer":
+        monkeypatch.setattr(ssl.SSLSocket, "settimeout", lambda self, value: None)
+    if ended_by == "the socket's own limit":
+        monkeypatch.setattr(threading, "Timer", NoTimer)
+
+    def serve(connection, side) -> None:
+        connection.recv(65536)
+        trickles(b"\x16\x03\x03\x3e\x80")(connection, side)
+
+    watched = watched_sockets(monkeypatch)
+    with Listening(serve) as far:
+        answers_getaddrinfo(monkeypatch, far.address)
+        began = time.monotonic()
+        assert Builds(tmp_path, platform=P).ensure() == NoBuild(FETCH_FAILED)
+        assert 0.8 <= time.monotonic() - began < 1.4
+        assert held(tmp_path) == [] and lock_is_free(tmp_path)
+        assert watched and all(closed(sock) for sock in watched)
+
+
+def test_the_handshake_has_what_is_left_of_the_time_and_is_not_begun_without_any(tmp_path, monkeypatch):
+    # The clock stood in for: a second passes at every look. It is looked at once when the limit
+    # is made, once for the connection and once for the handshake.
+    clock = [1000.0]
+
+    def a_second_later():
+        clock[0] += 1.0
+        return clock[0]
+
+    monkeypatch.setattr(cli_builds, "_now", a_second_later)
+    begun = []
+    do_handshake = ssl.SSLSocket.do_handshake
+
+    def handshake(self, *args):
+        begun.append(self.gettimeout())
+        return do_handshake(self, *args)
+
+    monkeypatch.setattr(ssl.SSLSocket, "do_handshake", handshake)
+
+    def serve(connection, side) -> None:
+        side.got = connection.recv(65536)
+        connection.shutdown(socket.SHUT_RDWR)           # the far side hangs up
+
+    for seconds, limits in [(10.0, [8.0]), (1.5, [])]:
+        del begun[:]
+        clock[0] = 1000.0
+        watched = watched_sockets(monkeypatch)
+        with Listening(serve) as far:
+            answers_getaddrinfo(monkeypatch, far.address)
+            limit = cli_builds._Limit(1001.0 + seconds)
+            with pytest.raises(OSError) as raised:
+                cli_builds._connect(HOST, 443, limit)
+            limit.end()
+        assert begun == limits and all(closed(sock) for sock in watched)
+        if not limits:                                  # half a second for the connection, then none:
+            assert raised.type is TimeoutError and far.got == b""       # not a byte was sent
+        else:
+            assert far.got[:1] == b"\x16"
+
+
+def test_the_addresses_are_tried_in_turn_each_with_what_is_left_of_the_time(tmp_path, monkeypatch):
+    # The clock stood in for: a second passes at every look. Two addresses where nobody listens,
+    # then one where somebody does.
+    clock = [1000.0]
+
+    def a_second_later():
+        clock[0] += 1.0
+        return clock[0]
+
+    monkeypatch.setattr(cli_builds, "_now", a_second_later)
+    tries = []
+
+    class Socket(socket.socket):
+        def connect(self, address):
+            tries.append((address, self.gettimeout()))
+            super().connect(address)
+
+    monkeypatch.setattr(socket, "socket", Socket)
+    watched = watched_sockets(monkeypatch)
+    with Listening(lambda connection, side: connection.sendall(b"here")) as far:
+        answers_getaddrinfo(monkeypatch, NOBODY, NOBODY, far.address)
+        limit = cli_builds._Limit(1011.0)               # the clock reads 1001 here: ten seconds
+        try:
+            sock = cli_builds._reach(HOST, 443, limit)
+            assert sock.recv(4) == b"here"
+            assert tries == [(NOBODY[4], 9.0), (NOBODY[4], 8.0), (far.address[4], 7.0)]
+            assert [closed(each) for each in watched] == [True, True, False] and watched[2] is sock
+        finally:
+            limit.end()
+        assert closed(sock)
+
+        # Nobody anywhere: the last failure is the one passed on.
+        answers_getaddrinfo(monkeypatch, NOBODY, NOBODY)
+        del tries[:], watched[:]
+        clock[0] = 1000.0
+        limit = cli_builds._Limit(1011.0)
+        with pytest.raises(ConnectionRefusedError):
+            cli_builds._reach(HOST, 443, limit)
+        limit.end()
+        assert len(tries) == 2 and all(closed(each) for each in watched)
+
+        # The time over after the first try: no address is tried without time left.
+        answers_getaddrinfo(monkeypatch, NOBODY, far.address, far.address)
+        del tries[:], watched[:]
+        clock[0] = 1000.0
+        limit = cli_builds._Limit(1002.5)               # 1.5 s: half a second is left at the first try
+        with pytest.raises(TimeoutError):
+            cli_builds._reach(HOST, 443, limit)
+        limit.end()
+        assert tries == [(NOBODY[4], 0.5)] and all(closed(each) for each in watched)
 
 
 # --- what an interrupted fetch left ------------------------------------------------------------
@@ -792,10 +1083,14 @@ def test_only_a_listed_hash_path_is_ever_ready(tmp_path):
 
 
 def test_a_build_changed_while_executable_is_not_started_again(tmp_path):
-    # Guard 7 where it is observed: at the start. The stand-in builds leave a line when they run.
-    started = tmp_path / "started"
-    listed = f"#!/bin/sh\necho listed >> {started}\n".encode()
-    unlisted = f"#!/bin/sh\necho unlisted >> {started}\n".encode()
+    # Guard 7 where it is observed: at the start. Each stand-in build leaves a line in a file of
+    # its own when it runs. The changed one is everything the listed one is but for its bytes:
+    # the same path, the same length, the same modification time to the nanosecond, still
+    # executable. Only hashing the file again tells them apart.
+    first, second = tmp_path / "ran-1", tmp_path / "ran-2"
+    listed = f"#!/bin/sh\necho ran >> {first}\n".encode()
+    changed = f"#!/bin/sh\necho ran >> {second}\n".encode()
+    assert len(changed) == len(listed)
     builds = make(tmp_path, Source(listed), table={P: {sha(listed): VERSION}})
     build = builds.ensure()
 
@@ -804,20 +1099,23 @@ def test_a_build_changed_while_executable_is_not_started_again(tmp_path):
 
     start()
     builds.note_started(build)
-    assert started.read_text() == "listed\n" and mode(build.path) == 0o700
-    # The bytes change in place: the file is still executable, as the first start left it.
-    build.path.write_bytes(unlisted)
-    assert mode(build.path) == 0o700
+    assert (lines(first), lines(second)) == (1, 0) and mode(build.path) == 0o700
+    before = os.stat(build.path)
+    build.path.write_bytes(changed)                     # in place: the same file, still executable
+    os.utime(build.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(build.path)
+    assert (after.st_size, after.st_mtime_ns, after.st_ino, stat.S_IMODE(after.st_mode)) == (
+        before.st_size, before.st_mtime_ns, before.st_ino, 0o700)
     try:
         start()                                         # the second start, the way every start goes
     except BuildChanged:
         pass
-    assert started.read_text() == "listed\n"            # the changed file did not run
+    assert (lines(first), lines(second)) == (1, 0)      # the changed file did not run
     with pytest.raises(BuildChanged):
         builds.ready(build)
     build.path.write_bytes(listed)
     start()
-    assert started.read_text() == "listed\nlisted\n"
+    assert (lines(first), lines(second)) == (2, 0)
 
 
 def test_a_file_that_cannot_be_hashed_is_not_ready(tmp_path):
