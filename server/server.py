@@ -407,12 +407,15 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
         if offset:
             raise ValueError(OFFSET_NOT_UTF8)
         return await _rendering(facts, False, NoToken.NOT_UTF8, confirm=confirm)
-    if content.is_whole(data, facts.size):
+    complete = content.is_whole(data, facts.size)
+    if complete:
         etag, why_not = (facts.etag, None) if facts.etag else (None, NoToken.NO_ETAG)
     else:
         etag, why_not = None, NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
-    return content.text_result(_marked({"title": facts.title, "link": facts.link}), text=text, offset=offset,
-                               etag=etag, why_not=why_not)
+    # The version the text was taken from, so that parts read one by one can be told to belong together.
+    details = {"title": facts.title, "link": facts.link, "modifiedTime": facts.modified, "size": facts.size}
+    return content.text_result(_marked(details), text=text, offset=offset, complete=complete, etag=etag,
+                               why_not=why_not)
 
 
 async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:

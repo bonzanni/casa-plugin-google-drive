@@ -20,7 +20,7 @@ def check(kind, **expected):
     got = ds.facts(raw)
     assert got == ds.FileFacts(
         id=raw["id"], title=raw["title"], mime_type=raw["mimeType"], etag=raw["etag"], link=raw["viewUrl"],
-        trashed=raw["trashed"], **expected)
+        trashed=raw["trashed"], modified=raw.get("modifiedTime"), **expected)
     return got
 
 

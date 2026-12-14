@@ -31,8 +31,11 @@ OLD_TEXT_ABSENT = ("old_text is in the file 0 times and has to be there exactly 
 OLD_TEXT_REPEATED = ("old_text is in the file {places} times and has to be there exactly once."
                      " Give a longer piece, one that is there only once.")
 ADDITION_EMPTY = "The text to add is empty."
-MORE_TEXT = "The text goes on: read_file_content with offset {offset} gives the next part."
+MORE_TEXT = ("The text goes on: read_file_content with offset {offset} gives the next part. Every part must show the"
+             " same modifiedTime and size; if one differs, the file changed, so read it again from offset 0.")
 PAST_THE_END = "The text has {length} characters, so there is nothing at this offset."
+NOT_THE_END = ("The bytes received do not match the size Drive reports, so the file may go on past this text."
+               " Read it again.")
 
 
 class NoToken(StrEnum):
@@ -111,11 +114,14 @@ def result_with_token(base: dict, *, etag: str | None, why_not: NoToken | None) 
     return _ended(without_tokens(base), etag, why_not)
 
 
-def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None, offset: int = 0) -> str:
+def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None, offset: int = 0,
+                complete: bool = True) -> str:
     """`base` without Google's tokens, the text from `offset` (in characters) and then, last, the token or
     the reason there is none.
 
-    A read from an offset is a part, whatever its length: it carries no token. A result that would be over
+    A read from an offset is a part, whatever its length: it carries no token. A part ends at the end of the
+    file only when the text is `complete` (the bytes matched Drive's size); else where it stops says so. A
+    result that would be over
     WHOLE_TEXT_LIMIT with all of the text from `offset` gets as much of it as fits, no token, and the offset
     to read on from: what the caller holds is then not the file. No result is over the limit: details too
     long to leave room for any text are cut as well."""
@@ -123,12 +129,15 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
         etag, why_not = None, why_not or NoToken.PARTIAL
     rest = text[offset:]
     shown = {**without_tokens(base), "text": rest}
-    if offset and not rest:
+    if offset and not complete:
+        shown["more"] = NOT_THE_END             # what arrived ends here, not necessarily the file
+    elif offset and not rest:
         shown["end"] = PAST_THE_END.format(length=len(text))
     whole = _ended(dict(shown), etag, why_not)
     if _size(whole) <= WHOLE_TEXT_LIMIT:
         return whole
-    part = {**shown, "text": "", "truncated": True, "total_bytes": len(text.encode("utf-8"))}
+    part = {**{key: value for key, value in shown.items() if key != "more"}, "text": "", "truncated": True,
+            "total_bytes": len(text.encode("utf-8"))}
 
     def cut(key: str, value: str) -> dict:
         """The part with `key` set to `value` and, when its text stops short, where the next part starts."""

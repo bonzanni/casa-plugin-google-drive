@@ -38,6 +38,7 @@ class FileFacts:
     trashed: bool
     externality: str | None
     owner: str
+    modified: str | None = None     # modifiedTime, as Google gives it
 
 
 def facts(metadata: dict) -> FileFacts:
@@ -53,6 +54,7 @@ def facts(metadata: dict) -> FileFacts:
         trashed=bool(metadata.get("trashed", False)),
         externality=metadata.get("externalityState"),
         owner=metadata.get("ownerName") or "",
+        modified=metadata.get("modifiedTime"),
     )
 
 

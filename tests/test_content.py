@@ -437,9 +437,26 @@ def test_parts_from_offsets_cover_the_text_once():
     assert "truncated" not in got and got["replaceable"] == REASONS["PARTIAL"]
 
 
+@pytest.mark.parametrize("offset", [2, 6, 9])
+def test_a_part_of_text_that_is_not_all_of_the_file_never_claims_the_end(offset):
+    """Codex r1, S2: the bytes did not match Drive's size, so the end of this text is not the file's."""
+    result = content.text_result(BASE, text="abcdef", offset=offset, etag=TOKEN, why_not=content.NoToken.SHORT,
+                                 complete=False)
+    got = json.loads(result)
+    assert got == {**BASE, "text": "abcdef"[offset:], "more": content.NOT_THE_END, "replaceable": REASONS["SHORT"]}
+    # A cut part names its next offset either way.
+    long = content.text_result(BASE, text="a" * LIMIT, offset=1, etag=None, why_not=content.NoToken.SHORT,
+                               complete=False)
+    assert json.loads(long)["more"] == more(1 + len(json.loads(long)["text"]))
+
+
 def test_the_sentences_of_a_part():
-    assert content.MORE_TEXT == "The text goes on: read_file_content with offset {offset} gives the next part."
+    assert content.MORE_TEXT == ("The text goes on: read_file_content with offset {offset} gives the next part."
+                                 " Every part must show the same modifiedTime and size; if one differs, the file"
+                                 " changed, so read it again from offset 0.")
     assert content.PAST_THE_END == "The text has {length} characters, so there is nothing at this offset."
+    assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, so the file may go on"
+                                   " past this text. Read it again.")
 
 
 # --- edits ---

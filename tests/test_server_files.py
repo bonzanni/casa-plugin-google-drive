@@ -28,6 +28,7 @@ from casa_google_signin import ConfirmationRequired, NotConnected
 
 import casa_handoff
 import cli_run
+import content
 import file_bytes
 import server
 from cli_builds import NO_PLATFORM, NO_START
@@ -198,8 +199,9 @@ def test_a_text_file_comes_back_exact_with_its_token_last(served, fake):
     fake.answers[DL] = bytes_of(NOTES)
     text = served_text("read_file_content", fileId=TEXT["id"])
     assert json.loads(text) == {"content_origin": server.THIRD_PARTY, "title": TEXT["title"], "link": TEXT["viewUrl"],
-                                "text": NOTES.decode(), "etag": TEXT["etag"]}
-    assert list(json.loads(text)) == ["content_origin", "title", "link", "text", "etag"]
+                                "modifiedTime": TEXT["modifiedTime"], "size": 43, "text": NOTES.decode(),
+                                "etag": TEXT["etag"]}
+    assert list(json.loads(text)) == ["content_origin", "title", "link", "modifiedTime", "size", "text", "etag"]
     assert text.endswith(json.dumps({"etag": TEXT["etag"]})[1:])
     assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]
 
@@ -336,6 +338,7 @@ def test_a_text_of_the_whole_limit_less_one_byte_of_room_comes_whole(served, fak
     fake.answers[MD] = details()
     fake.answers[DL] = bytes_of(NOTES)
     room = WHOLE_TEXT_LIMIT - len(served_text("read_file_content", fileId=TEXT["id"]).encode())
+    room -= len(str(len(NOTES) + room)) - len(str(len(NOTES)))     # the size the result reports has more digits
     fits = NOTES + b"a" * room
     fake.answers[MD] = details(fileSize=str(len(fits)))
     fake.answers[DL] = bytes_of(fits)
@@ -349,7 +352,7 @@ def test_a_text_of_the_whole_limit_less_one_byte_of_room_comes_whole(served, fak
 ROWS = "".join(f"2026-{n % 12 + 1:02d}-{n % 28 + 1:02d};Caf\u00e9 \u00dcbersicht {n:04d};\u20ac{n * 7 % 1000},{n % 100:02d}\r\n"
                for n in range(1_556))
 CSV = ROWS.encode("utf-8")
-NEXT = re.compile(r"The text goes on: read_file_content with offset (\d+) gives the next part\.")
+NEXT = re.compile(re.escape(content.MORE_TEXT).replace(re.escape("{offset}"), r"(\d+)"))
 
 
 def test_a_long_csv_is_read_to_its_end_in_parts_and_no_part_carries_the_token(served, fake):
@@ -362,6 +365,7 @@ def test_a_long_csv_is_read_to_its_end_in_parts_and_no_part_carries_the_token(se
         got = json.loads(text)
         assert TEXT["etag"] not in text and "etag" not in got and got["replaceable"] == NoToken.PARTIAL.value
         assert len(text.encode("utf-8")) <= WHOLE_TEXT_LIMIT and list(got)[0] == "content_origin"
+        assert got["modifiedTime"] == TEXT["modifiedTime"] and got["size"] == len(CSV)      # one version, every part
         parts.append(got["text"])
         if "more" not in got:
             break
@@ -382,8 +386,53 @@ def test_a_part_that_reaches_the_end_carries_no_token(served, fake):
     fake.answers[DL] = bytes_of(NOTES)
     text = served_text("read_file_content", fileId=TEXT["id"], offset=1)
     assert json.loads(text) == {"content_origin": server.THIRD_PARTY, "title": TEXT["title"], "link": TEXT["viewUrl"],
-                                "text": NOTES.decode()[1:], "replaceable": NoToken.PARTIAL.value}
+                                "modifiedTime": TEXT["modifiedTime"], "size": 43, "text": NOTES.decode()[1:],
+                                "replaceable": NoToken.PARTIAL.value}
     assert TEXT["etag"] not in text
+
+
+def test_parts_read_across_a_revision_show_different_versions_and_no_token(served, fake):
+    """Codex r1, S1: each read fetches the file anew, so a part read after a revision is of another version. Each
+    part shows the version it was cut from, and the cut sentence says to read again from 0 when they differ."""
+    revised = ("NEW!!\r\n" + ROWS).encode("utf-8")
+    fake.answers[MD] = [details(mimeType="text/csv", fileSize=str(len(CSV))),
+                        details(mimeType="text/csv", fileSize=str(len(revised)), modifiedTime="2026-12-13T09:00:00.000Z",
+                                etag="ETAG-OF-THE-REVISION")]
+    fake.answers[DL] = [bytes_of(CSV), bytes_of(revised)]
+    first_text = served_text("read_file_content", fileId=TEXT["id"])
+    first = json.loads(first_text)
+    assert "modifiedTime and size" in first["more"] and "from offset 0" in first["more"]
+    second_text = served_text("read_file_content", fileId=TEXT["id"], offset=int(NEXT.fullmatch(first["more"])[1]))
+    second = json.loads(second_text)
+    assert first["modifiedTime"] == TEXT["modifiedTime"] and second["modifiedTime"] == "2026-12-13T09:00:00.000Z"
+    assert (first["size"], second["size"]) == (len(CSV), len(revised))
+    for text in (first_text, second_text):
+        assert TEXT["etag"] not in text and "ETAG-OF-THE-REVISION" not in text and "etag" not in json.loads(text)
+
+
+@pytest.mark.parametrize("offset, arrived", [(3, b"abc"), (1, b"abc"), (5, b"abcdefgh")],
+                         ids=["past what arrived", "to the end of what arrived", "more arrived than reported"])
+def test_a_part_of_bytes_that_do_not_match_drives_size_never_claims_the_end(served, fake, offset, arrived):
+    """Codex r1, S2: Drive reports 6 bytes. What arrived is not the file, so its end is not the file's."""
+    fake.answers[MD] = details(fileSize="6")
+    fake.answers[DL] = bytes_of(arrived)
+    text = served_text("read_file_content", fileId=TEXT["id"], offset=offset)
+    got = json.loads(text)
+    assert got["text"] == arrived.decode()[offset:] and "end" not in got and "nothing at this offset" not in text
+    assert got["more"] == content.NOT_THE_END and got["replaceable"] == NoToken.SHORT.value
+    # Drive reporting no size: the same.
+    fake.answers[MD] = details(fileSize=None)
+    got = result_of("read_file_content", fileId=TEXT["id"], offset=offset)
+    assert "end" not in got and got["more"] == content.NOT_THE_END and "size" in got and got["size"] is None
+
+
+def test_a_part_past_the_end_of_bytes_that_match_drives_size_says_so(served, fake):
+    fake.answers[MD] = details(fileSize="6")
+    fake.answers[DL] = bytes_of(b"abcdef")
+    got = result_of("read_file_content", fileId=TEXT["id"], offset=6)
+    assert got["text"] == "" and got["end"] == content.PAST_THE_END.format(length=6) and "more" not in got
+    got = result_of("read_file_content", fileId=TEXT["id"], offset=3)
+    assert got["text"] == "def" and "end" not in got and "more" not in got
 
 
 def test_a_greek_text_of_ten_thousand_bytes_comes_whole_with_its_token(served, fake):
