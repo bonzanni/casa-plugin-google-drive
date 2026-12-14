@@ -8,7 +8,7 @@ import pytest
 
 import casa_google_signin.userinfo
 import drive_config
-from casa_google_signin import GoogleMcp
+from casa_google_signin import GoogleMcp, GoogleUnavailable, GoogleWriteUnconfirmed
 from drive_config import CONFIG, WRITING_TOOLS
 from helpers import run
 from test_served_tools import NOT_SERVED
@@ -70,6 +70,28 @@ def test_a_standing_answer_never_leaves_for_google(google, endpoint):
     assert google.requests == []
     assert grant.asked == []
     assert type(raised) is ValueError
+
+
+@pytest.mark.parametrize("tool", sorted(WRITING_TOOLS))
+def test_a_write_google_did_not_answer_is_unconfirmed(google, endpoint, tool):
+    """A 503 to a writing tool: Google may have made the change, so it is
+    never reported as unavailable (which reads "nothing happened"), and the
+    write is sent once."""
+    client, _grant = _drive_client(google, endpoint)
+    google.fault("tools/call", "status", status=503, body=b"busy")
+    with pytest.raises(GoogleWriteUnconfirmed) as info:
+        run(client.call, tool=tool, arguments={"fileId": "f1"})
+    assert str(info.value).startswith(CONFIG.mcp.unconfirmed_text)
+    assert len(google.calls()) == 1
+
+
+def test_a_read_google_did_not_answer_is_unavailable(google, endpoint):
+    client, _grant = _drive_client(google, endpoint)
+    google.fault("tools/call", "status", status=503, body=b"busy")
+    with pytest.raises(GoogleUnavailable) as info:
+        run(client.call, tool="get_file_metadata", arguments={"fileId": "f1"})
+    assert type(info.value) is GoogleUnavailable
+    assert len(google.calls()) == 1
 
 
 def test_a_one_time_answer_is_what_leaves_for_google(google, endpoint):
