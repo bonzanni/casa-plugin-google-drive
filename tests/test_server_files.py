@@ -20,7 +20,9 @@ import threading
 import zipfile
 from pathlib import Path
 
+import anyio
 import pytest
+from mcp import Client
 from casa_google_signin import ConfirmationRequired, NotConnected
 
 import casa_handoff
@@ -894,8 +896,10 @@ def test_a_pdf_goes_as_it_is(served, fake, rig_of, handoff, casa, route):
     assert without_value(body) == deposited("document", "Report.pdf", caption="For Monday's meeting")
     assert casa.files == [PDF_BYTES] and casa.left() == [Path(body["value"])]
     assert Path(body["value"]).name.startswith("google-drive-") and Path(body["value"]).suffix == ".pdf"
-    # Sent, not handed over: nothing in the handoff folder, and no replacement token in the result.
+    # Sent, not handed over: nothing in the handoff folder, and no replacement token in the result or in
+    # anything that reached Casa.
     assert published(handoff) == [] and "etag" not in text and PDF["etag"] not in text
+    assert PDF["etag"] not in json.dumps(casa.bodies) and not any(PDF["etag"] in p.name for p in casa.left())
     if route == "cli":
         assert fake.calls == [details_call(PDF)] and len(rig.transfers()) == 1
     else:
@@ -1213,3 +1217,29 @@ def test_a_handoff_path_needs_no_sign_in_and_a_file_id_does(served, fake, handof
     with pytest.raises(NotConnected):
         served_text("send_file_to_chat", fileId=PDF["id"])
     assert fake.calls == [] and len(casa.bodies) == 1
+
+
+@pytest.mark.parametrize("title", ["../Re/port\n.pdf", "\x07.hidden/Report.pdf"])
+def test_a_title_that_is_a_path_reaches_casa_cleaned(served, fake, casa, title):
+    """Review Focus 2: the name Casa gets is the one the handoff folder would give the file."""
+    fake.answers[MD] = details(PDF, title=title, fileSize=str(len(PDF_BYTES)))
+    fake.answers[DL] = bytes_of(PDF_BYTES)
+    got = sent(fileId=PDF["id"])
+    name = casa_handoff.clean_filename(title, "file")
+    assert name != title and "/" not in name and "\n" not in name
+    assert got["sent_as"] == name and casa.bodies[0]["filename"] == name and got["kind"] == "document"
+    assert [path.name.startswith("google-drive-") and path.suffix == ".pdf" for path in casa.left()] == [True]
+
+
+def test_the_deposit_names_the_call_being_served(served, fake, casa, handoff):
+    """Through the real server, as Claude Code calls it: the call's id from `_meta` reaches Casa's broker,
+    from the worker thread the deposit is made in."""
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+
+    async def call():
+        async with Client(server.mcp, mode="legacy") as client:
+            return await client.call_tool("send_file_to_chat", {"handoff_path": put["path"]},
+                                          meta={"claudecode/toolUseId": "toolu_send_1"})
+    result = anyio.run(call)
+    assert not result.is_error and json.loads(result.content[0].text)["file"] == casa.references[0]
+    assert [body.get("tool_use_id") for body in casa.bodies] == ["toolu_send_1"]
