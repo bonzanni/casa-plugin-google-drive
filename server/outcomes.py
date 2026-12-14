@@ -116,11 +116,11 @@ def cli_words(run: CliRun) -> str:
     if not run.reached:
         return ""           # the text is then Python's or the launcher's, not the program's
     try:
-        return json.dumps(content.without_tokens(json.loads(run.stderr)))
+        return _written_again(run.stderr, json.loads(run.stderr))
     except RecursionError:
         return ""           # JSON nested too deep to read through cannot be filtered either
     except ValueError:
-        pass                # no JSON: the program's own text
+        pass                # no JSON, or JSON with an escape in it: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
     return _objects_without_tokens(run.stderr)
@@ -130,16 +130,29 @@ def _objects_without_tokens(text: str) -> str:
     """The text with every JSON object in it written again without its tokens.
 
     The CLI prints Google's answer after its own error line and its usage text after that. From
-    an object that cannot be read, nothing is passed on: where it ends is not known."""
+    an object that cannot be read, nothing is passed on: where it ends is not known. Nor from one
+    with an escape in it, nor what follows it."""
     kept, at = [], 0
     while (start := text.find("{", at)) != -1:
         kept.append(text[at:start])
         try:
             answer, at = _JSON.raw_decode(text, start)
-            kept.append(json.dumps(content.without_tokens(answer), indent=2))    # as the CLI prints it
+            kept.append(_written_again(text[start:at], answer, indent=2))        # as the CLI prints it
         except (ValueError, RecursionError):
             return "".join(kept)
     return "".join(kept) + text[at:]
+
+
+def _written_again(source: str, answer, **layout) -> str:
+    """`answer`, which was read from `source`, written again as JSON without its tokens.
+
+    Raises ValueError when the source holds a backslash. Reading turns an escape into the character
+    it stands for, and writing would spell that character out: text the program never printed. The
+    launcher takes the access token out of what was printed, as it was printed, and nothing after
+    it may put one together."""
+    if "\\" in source:
+        raise ValueError("JSON with an escape in it is not written again")
+    return json.dumps(content.without_tokens(answer), **layout)
 
 
 def cli_status(run: CliRun) -> int | None:

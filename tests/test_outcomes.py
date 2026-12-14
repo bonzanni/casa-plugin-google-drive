@@ -667,3 +667,131 @@ def test_a_token_in_the_error_body_of_a_real_run_never_reaches_the_words(tmp_pat
             outcomes.raise_unless_done(written, what="Replacing Notes.md")
         assert secret not in str(raised.value) and SENTINEL not in str(raised.value), name
         assert outcomes.cli_status(run) == 400, name
+
+
+# --- an escape in the error body (the gate on Tasks 8 to 10, round 2) ----------------------------------
+
+MARKER = "cafe receipt"
+DOWNLOAD_LINE = "Error: drive:download_file_content failed (status 404): "
+USAGE = "Usage:\n  gwscli drive [command]\n"
+# A text and the same text with one character written as a JSON escape. Read as JSON and written again, the
+# second would come out as the first: text that was not there when the launcher looked for the access token.
+ESCAPES = {
+    "a letter by its number": ("cafe receipt", "caf\\u0065 receipt"),
+    "the first character": ("cafe receipt", "\\u0063afe receipt"),
+    "the last character": ("cafe receipt", "cafe receip\\u0074"),
+    "a blank": ("cafe receipt", "cafe\\u0020receipt"),
+    "a slash": ("cafe/receipt", "cafe\\/receipt"),
+}
+# Every other way JSON writes a backslash. These come out as they went in, and are left out all the same:
+# the rule is the backslash, not a list of escapes.
+OTHER_ESCAPES = ('cafe \\"receipt\\"', "cafe\\\\receipt", "cafe\\nreceipt", "cafe\\treceipt", "cafe\\rreceipt",
+                 "cafe\\breceipt", "cafe\\freceipt", "cafe \\u00e9 receipt", "cafe \\ud83d\\ude00 receipt")
+
+
+def as_printed(message: str, line: str = ERROR_LINE) -> str:
+    """The reviewer's shape: the program's status line, Google's answer with `message` in it, the usage text."""
+    return line + '{\n  "error": {\n    "code": 400,\n    "message": "' + message + '"\n  }\n}\n' + USAGE
+
+
+def with_one_escape(text: str, at: int) -> str:
+    return f"{text[:at]}\\u{ord(text[at]):04x}{text[at + 1:]}"
+
+
+def test_an_escape_in_the_error_body_of_a_real_run_is_never_written_as_its_character(tmp_path):
+    for name, (plain, spelled) in ESCAPES.items():
+        printed = as_printed(spelled)
+        assert json.loads(printed[len(ERROR_LINE):-len(USAGE)])["error"]["message"] == plain and plain not in printed
+        run = launched(tmp_path / name, [["write", ERR, printed], ["exit", 1]], "upload_file_revision")
+        assert (run.started, run.reached, run.exit_code, run.stderr, run.stderr_cut) == (True, True, 1, printed, False)
+        # The status line is kept; the body, and what follows it, is left out.
+        written = outcomes.of_cli_run("upload_file_revision", run)
+        assert written == not_confirmed(ERROR_LINE, go_on=True, said_by=PROGRAM), name
+        with pytest.raises(NotConfirmed) as raised:
+            outcomes.raise_unless_done(written, what="Replacing Notes.md")
+        assert plain not in str(raised.value) and "(status 400)" in str(raised.value), name
+        assert outcomes.cli_status(run) == 400, name
+
+
+def test_a_token_echoed_with_one_escaped_character_never_reaches_the_words(tmp_path):
+    token = AToken().reveal()
+    assert token == "ya29.a-test-value"
+    for at in range(len(token)):
+        spelled = with_one_escape(token, at)
+        assert json.loads(f'"{spelled}"') == token and token not in spelled
+        for command, line in (("upload_file_revision", ERROR_LINE), ("download_file_content", DOWNLOAD_LINE)):
+            printed = as_printed(f"Invalid credentials: {spelled}", line)
+            run = launched(tmp_path / f"{command}-{at}", [["write", ERR, printed], ["exit", 1]], command)
+            # The launcher takes the token out as it is printed, and this is not how it is printed.
+            assert (run.reached, run.exit_code, run.stderr, run.stderr_cut) == (True, 1, printed, False), at
+            written = outcomes.of_cli_run(command, run)
+            assert written == not_confirmed(line, go_on=True, said_by=PROGRAM), at
+            with pytest.raises(NotConfirmed) as raised:
+                outcomes.raise_unless_done(written, what="Replacing Notes.md", twin_risk=True)
+            assert token not in written.words and token not in str(raised.value), at
+            # The text a failed download is given (`DownloadFailed(outcomes.cli_words(run))` in file_bytes).
+            assert outcomes.cli_words(run) == line and token not in outcomes.cli_words(run), at
+    # Printed as it is, the launcher takes it out, and the body, which has no backslash, is passed on.
+    printed = as_printed(f"Invalid credentials: {token}")
+    run = launched(tmp_path / "as it is", [["write", ERR, printed], ["exit", 1]], "upload_file_revision")
+    assert outcomes.cli_words(run) == as_printed("Invalid credentials: <Google access token>")
+
+
+def test_an_error_body_with_a_backslash_is_left_out_and_the_line_before_it_kept():
+    plain_body = json.dumps({"error": {"message": "refused", "fileEtag": SENTINEL}})
+    filtered = json.dumps({"error": {"message": "refused"}}, indent=2)
+    spellings = [spelled for _, spelled in ESCAPES.values()] + list(OTHER_ESCAPES)
+    for spelled, stderr_cut in itertools.product(spellings, (False, True)):
+        assert "\\" in spelled and isinstance(json.loads(f'"{spelled}"'), str)
+        bodies = {
+            "in a value": '{"error": {"message": "%s", "fileEtag": "%s"}}' % (spelled, SENTINEL),
+            "in a name": '{"error": {"%s": "refused", "fileEtag": "%s"}}' % (spelled, SENTINEL),
+            "in a list, further in": '{"error": {"fileEtag": "%s", "details": [{"n": 1}, ["%s"]]}}' % (SENTINEL, spelled),
+            "in the token itself": '{"error": {"message": "refused", "fileEtag": "%s"}}' % spelled,
+        }
+        for where, body in bodies.items():
+            assert isinstance(json.loads(body), dict), (where, spelled)
+            # After the program's line, with its usage text behind: the line is kept and nothing after it.
+            run = cli(exit_code=1, stderr=ERROR_LINE + body + "\n" + USAGE, stderr_cut=stderr_cut)
+            assert outcomes.cli_words(run) == ERROR_LINE, (where, spelled)
+            assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed(ERROR_LINE, go_on=True,
+                                                                                     said_by=PROGRAM)
+            assert outcomes.cli_status(run) == 400
+            # The whole of what was printed: nothing is left to pass on.
+            for stderr in (body, "\n  " + body + "\n"):
+                run = cli(exit_code=1, stderr=stderr, stderr_cut=stderr_cut)
+                assert outcomes.cli_words(run).strip() == "", (where, spelled)
+                assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed()
+            # A body before it that has none is passed on, with what stands between them.
+            run = cli(exit_code=1, stderr=f"a {plain_body} b {body} c {plain_body}", stderr_cut=stderr_cut)
+            assert outcomes.cli_words(run) == f"a {filtered} b ", (where, spelled)
+            # In a list: what stands before the body is kept, as before an unreadable one.
+            if not stderr_cut:
+                assert outcomes.cli_words(cli(exit_code=1, stderr=f"[{plain_body}, {body}]")) == f"[{filtered}, "
+        # A backslash that is in no object is the program's own text, and nothing reads it: it stays as it came.
+        for stderr, words in ((f"{ERROR_LINE}{plain_body}\nUsage: {spelled}\n", f"{ERROR_LINE}{filtered}\nUsage: {spelled}\n"),
+                              (f"at {spelled}: {plain_body}", f"at {spelled}: {filtered}"),
+                              (f"reading {spelled}\n", f"reading {spelled}\n"),
+                              (f'["{spelled}"]', f'["{spelled}"]'),
+                              (f'"{spelled}"', f'"{spelled}"')):
+            if stderr_cut and stderr.startswith("["):
+                words = ""                      # a cut stream that begins as JSON is passed on not at all, as before
+            assert outcomes.cli_words(cli(exit_code=1, stderr=stderr, stderr_cut=stderr_cut)) == words, (stderr, stderr_cut)
+    # None of the words above ever held what an escape stands for.
+    for plain, spelled in ESCAPES.values():
+        for stderr in (as_printed(spelled), '{"message": "%s"}' % spelled, '[{"message": "%s"}]' % spelled,
+                       f'["{spelled}"]', f'"{spelled}"', f"a {plain_body} b " + '{"m": "%s"}' % spelled):
+            assert plain not in stderr and plain not in outcomes.cli_words(cli(exit_code=1, stderr=stderr)), stderr
+
+
+def test_the_recorded_error_bodies_have_no_backslash_and_are_passed_on_as_recorded():
+    for name, write, status in (("cli_stale_etag", "upload_file_revision", 400),
+                                ("cli_not_found", "download_file_content", 404)):
+        recorded = load(name)["stderr"]
+        assert "\\" not in recorded[recorded.index("{"):recorded.index("Usage:")] and "Usage:" in recorded
+        run = cli(name)
+        assert outcomes.cli_words(run) == recorded and outcomes.cli_status(run) == status
+        assert outcomes.of_cli_run(write, run) == not_confirmed(recorded, go_on=True, said_by=PROGRAM)
+    # JSON that is the whole of what was printed, without a backslash: written again without its tokens.
+    printed = json.dumps({"error": {"message": "No.", "etag": SENTINEL}})
+    assert outcomes.cli_words(cli(exit_code=1, stderr=printed)) == json.dumps({"error": {"message": "No."}})
