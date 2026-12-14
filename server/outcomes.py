@@ -1,0 +1,173 @@
+"""The outcome of a write, decided from the write's own answer and nothing else (design 7.2).
+
+Done only on Google's receipt for that write. Not done only when the write was never taken: the
+rows of the two tables that say so, and no other. Everything else is not confirmed, with whatever
+Google, the library or the CLI said, passed on as it came and never sorted by what it says."""
+import json
+import re
+from dataclasses import dataclass
+from enum import StrEnum
+
+from casa_google_signin import (ConfirmationRequired, GoogleQuotaExceeded, GoogleSignInNeeded, GoogleToolError,
+                                GoogleUnavailable)
+
+import content
+from cli_run import CliRun, Refused
+
+CHECK_LINE = ("If those words say why Google refused, nothing was changed. Otherwise the change may have happened:"
+              " look (read the file or its details, list the folder) before trying again.")
+TWIN_LINE = "For a new file or a copy, not finding it proves nothing yet, and a second attempt may leave two files."
+
+_PROGRAM = "Google's file-transfer program"
+_ASKED = ("Google asked for a confirmation this plugin does not give; nothing was done."
+          " It is the user's to do in Drive.")
+_NOT_STARTED = "Google's file-transfer program was not started."
+
+# What makes an answer that tool's receipt: fields that are non-empty strings, or exactly `{}` (measured).
+_RECEIPT_FIELDS = {
+    "create_file": ("id", "mimeType"),
+    "update_file": ("id", "mimeType"),
+    "copy_file": ("id", "mimeType"),
+    "upload_file_revision": ("fileEtag", "id"),
+    "share_file_by_link": ("shareableLink",),
+    "trash_file": (),
+    "share_file": (),
+}
+
+# The CLI's own error line, the first of its stderr: `Error: ... failed (status N): ...`.
+_STATUS_LINE = re.compile(r"Error: [^\n]*? failed \(status ([0-9]{1,9})\):")
+
+
+class Outcome(StrEnum):
+    DONE = "done"
+    NOT_DONE = "not done"
+    NOT_CONFIRMED = "not confirmed"
+
+
+@dataclass(frozen=True)
+class Written:
+    outcome: Outcome
+    receipt: dict | None    # Google's receipt, when the outcome is done; None otherwise
+    words: str              # what Google or the library said, as it came; "" when nothing usable came
+    go_on: bool             # whether update_files may go on to its next item
+    said_by: str = "Google"  # "" for a sentence the plugin composed itself
+
+
+class NotDone(ValueError):
+    """The write was never taken. The text begins `Not done:`."""
+
+
+class NotConfirmed(ValueError):
+    """Nothing proves the write happened, and nothing proves it did not. The text begins `Not confirmed:`."""
+
+
+def raise_unless_done(w: Written, *, what: str, twin_risk: bool = False) -> dict:
+    """The receipt of a write that is done; anything else is raised, in its fixed words."""
+    if w.outcome is Outcome.DONE:
+        return w.receipt
+    if w.outcome is Outcome.NOT_DONE:
+        raise NotDone(f"Not done: {what}. {w.words}")
+    raise NotConfirmed(
+        f"Not confirmed: {what}."
+        + (f" {w.said_by} said: {w.words}" if w.words and w.said_by
+           else f" {w.words}" if w.words else " Google gave no usable answer.")
+        + " " + CHECK_LINE + (" " + TWIN_LINE if twin_risk else ""))
+
+
+def is_receipt(write: str, result: dict) -> bool:
+    """Whether `result` is the receipt the plugin's tool `write` gets from Google."""
+    fields = _RECEIPT_FIELDS.get(write)
+    if fields is None or not isinstance(result, dict):
+        return False
+    if not fields:
+        return result == {}
+    return all(isinstance(result.get(field), str) and result[field] for field in fields)
+
+
+def sizes_agree(result: dict, sent_bytes: int) -> bool:
+    """Whether the receipt names, as a string of digits, exactly the number of bytes sent. Never raises."""
+    digits = _size_digits(result)
+    # Compared as written, not turned into a number: Python refuses to read a very long one.
+    return digits is not None and (digits.lstrip("0") or "0") == str(sent_bytes)
+
+
+def _size_digits(result) -> str | None:
+    """The receipt's `fileSize` when it is a string of ASCII digits, the recorded shape; None for anything else."""
+    size = result.get("fileSize") if isinstance(result, dict) else None
+    return size if isinstance(size, str) and size.isascii() and size.isdigit() else None
+
+
+def cli_words(run: CliRun) -> str:
+    """What a failed run said, from its standard error alone.
+
+    Standard output is never passed on: it is where the program prints receipts, which hold a
+    file's new token, whole or broken off."""
+    if not run.reached:
+        return ""           # the text is then Python's or the launcher's, not the program's
+    try:
+        return json.dumps(content.without_tokens(json.loads(run.stderr)))
+    except (ValueError, RecursionError):
+        pass
+    if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
+        return ""           # JSON that was cut cannot be filtered
+    return run.stderr
+
+
+def cli_status(run: CliRun) -> int | None:
+    """The status number in the CLI's own error line, None when there is none. Google's sentence is never read."""
+    line = _STATUS_LINE.match(run.stderr) if run.reached else None
+    return int(line.group(1)) if line else None
+
+
+_NOTHING_USABLE = Written(Outcome.NOT_CONFIRMED, None, "", False)
+
+
+def of_tool_call(write: str, *, result: dict | None = None, error: BaseException | None = None,
+                 sent_bytes: int | None = None) -> Written:
+    """The outcome of a write sent as one tool call: what `GoogleMcp.call` returned or raised."""
+    if error is not None:
+        # By the exact class: one the plugin does not know says nothing about whether the write was taken.
+        kind = type(error)
+        if kind is ConfirmationRequired:
+            return Written(Outcome.NOT_DONE, None, _ASKED, True, "")
+        if kind in (GoogleSignInNeeded, GoogleUnavailable):
+            return Written(Outcome.NOT_DONE, None, str(error), False)
+        if kind is GoogleToolError:
+            return Written(Outcome.NOT_CONFIRMED, None, str(error), True)
+        if kind is GoogleQuotaExceeded:
+            return Written(Outcome.NOT_CONFIRMED, None, str(error), False)
+        return _NOTHING_USABLE
+    return _of_answer(write, result, sent_bytes)
+
+
+def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None,
+               sent_bytes: int | None = None) -> Written:
+    """The outcome of a write carried by Google's CLI. The first condition that fits decides."""
+    if refused is not None or not run.started:
+        # Whatever a refusal says, and it can be about the plugin's own state, the words here are these.
+        return Written(Outcome.NOT_DONE, None, _NOT_STARTED, True, "")
+    if run.timed_out or run.exit_code is None or run.exit_code < 0:
+        return _NOTHING_USABLE
+    if run.exit_code == 0:
+        if run.stdout_cut:
+            return _NOTHING_USABLE
+        try:
+            printed = json.loads(run.stdout)
+        except (ValueError, RecursionError):
+            return _NOTHING_USABLE
+        return _of_answer(write, printed, sent_bytes)
+    if run.reached and run.stderr:
+        return Written(Outcome.NOT_CONFIRMED, None, cli_words(run), True, _PROGRAM)
+    return _NOTHING_USABLE
+
+
+def _of_answer(write: str, answer, sent_bytes: int | None) -> Written:
+    """Done on that tool's receipt, at the size sent when a size was sent; not confirmed otherwise."""
+    if not is_receipt(write, answer):
+        return _NOTHING_USABLE
+    if sent_bytes is not None and not sizes_agree(answer, sent_bytes):
+        got = _size_digits(answer)
+        words = (f"The file's size reads {got} bytes and {sent_bytes} were sent." if got is not None
+                 else f"Google's receipt names no readable size; {sent_bytes} bytes were sent.")
+        return Written(Outcome.NOT_CONFIRMED, None, words, True, "")
+    return Written(Outcome.DONE, answer, "", True)
