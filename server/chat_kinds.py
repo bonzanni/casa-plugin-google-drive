@@ -176,6 +176,7 @@ def _zipped(filename: str, data: bytes, reason: str) -> Delivery:
 def choose(filename: str, data: bytes) -> Delivery:
     suffix = PurePath(filename).suffix.lower()
     over_cap = None
+    rejected = False
     for name, kind in KINDS.items():
         if suffix not in kind.extensions:
             continue
@@ -184,8 +185,15 @@ def choose(filename: str, data: bytes) -> Delivery:
             continue
         if kind.accepts(data):
             return Delivery(name, filename, data, False, "")
+        rejected = True
     if over_cap is not None:
         reason = (f"The file is over the {over_cap // _MB} MB limit for its kind, "
+                  "so it is inside a zip.")
+    elif rejected:
+        reason = (f"Casa's chat does not accept this file's content as a {suffix} "
+                  "file, so it is inside a zip.")
+    elif not suffix:
+        reason = ("Casa's chat has no kind for a file without an extension, "
                   "so it is inside a zip.")
     else:
         reason = f"Casa's chat has no kind for {suffix} files, so it is inside a zip."
