@@ -683,13 +683,16 @@ def test_no_failure_path_leaks_the_token(tmp_path, run_dir, caplog):
     assert all(VALUE not in repr(record.__dict__) for record in caplog.records)
 
 
-def test_nothing_runs_on_a_loop_in_debug_mode(tmp_path, run_dir, caplog, spawns):
+@pytest.mark.parametrize("level", [logging.DEBUG, logging.WARNING], ids=["logging at DEBUG", "logging at WARNING"])
+def test_nothing_runs_on_a_loop_in_debug_mode(tmp_path, run_dir, caplog, spawns, level):
     # In debug mode asyncio logs the callbacks it runs with their arguments, and one of them is
     # each piece of output it reads from the child: what the program prints would be in the log
     # before `run` has the text to scrub. Up to thirty characters of an argument are logged whole,
     # so the first token here would be there in one piece and the second one in several. The loop
-    # is set to log every callback, however quick.
-    caplog.set_level(logging.DEBUG)
+    # is set to log every callback, however quick. It does so as warnings, so what the logger is
+    # set to take makes no difference to the refusal: both are tried.
+    caplog.set_level(level)
+    caplog.set_level(level, logger="asyncio")
     started = tmp_path / "started"
 
     async def go(prog, token):
