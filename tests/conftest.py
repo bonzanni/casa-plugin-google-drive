@@ -33,3 +33,24 @@ def world(make_signin_world, fake, monkeypatch):
     signin.require()
     monkeypatch.setattr(signin, "google_mcp", lambda **_: fake)
     return w
+
+
+@pytest.fixture
+def served(world, fake, monkeypatch):
+    """The server module as a process of `world`: its sign-in a new session on the world's data
+    directory, started with the server's own hooks, holding the stored sign-in but not yet in
+    service (the first tool call brings it in); `fake` as Google's MCP server; its builds an empty
+    table (no build for any platform, so nothing is fetched) and its run folders in the data
+    directory. A test that needs builds sets `server._builds` before the first call."""
+    import server
+    from cli_builds import Builds
+    from cli_run import RunDirs
+    world.restart(on_activate=server._on_activate, on_leave=server._on_leave)
+    signin = world.signin()
+    monkeypatch.setattr(signin, "google_mcp", lambda **_: fake)
+    monkeypatch.setattr(server, "_signin", signin)
+    monkeypatch.setattr(server, "_google", None)
+    monkeypatch.setattr(server, "_files", None)
+    monkeypatch.setattr(server, "_builds", Builds(world.dir, table={}))
+    monkeypatch.setattr(server, "_run_dirs", RunDirs(world.dir))
+    return world

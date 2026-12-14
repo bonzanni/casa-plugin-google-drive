@@ -1,0 +1,160 @@
+"""The server's side of the sign-in: its two sign-in tools, the gate in front of every Drive tool,
+the runtime it builds when a sign-in comes into service and drops when it leaves, and what its
+tools are served as.
+
+The sign-in itself is the shared library's and is tested there, in `tests/signin/`. These tests
+run the real library under the server's own wrappers and hooks (the `served` fixture) and check
+what the server adds.
+"""
+import copy
+import inspect
+import json
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+import server
+from casa_google_signin import NotConnected, SignIn
+from drive_config import CONFIG
+from file_bytes import FileBytes
+from helpers import run
+
+T = CONFIG.texts
+FILE_ID = "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3"
+
+# Each Drive tool of this task, with arguments the SDK lets through.
+DRIVE_CALLS = {
+    "search_files": dict(query="title contains 'Report'"),
+    "list_recent_files": dict(),
+    "get_file_metadata": dict(fileId=FILE_ID),
+    "get_file_permissions": dict(fileId=FILE_ID),
+    "list_file_revisions": dict(fileId=FILE_ID),
+    "list_shared_drives": dict(),
+    "get_shared_drive_metadata": dict(sharedDriveId="0AAexampleDrive"),
+    "get_folder_tree": dict(),
+}
+SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect"}
+
+
+def _served() -> set[str]:
+    return {tool.name for tool in run(server.mcp.list_tools)}
+
+
+def _call_tool(name: str, arguments: dict):
+    return run(server.mcp.call_tool, name=name, arguments=arguments)
+
+
+# ── One SignIn, built from the plugin's configuration ──────────────────────────────────────────
+
+def test_the_server_holds_one_sign_in_wired_to_its_two_hooks():
+    signin = server._signin                     # the module's own: no test world replaces it here
+    assert isinstance(signin, SignIn) and signin.config is CONFIG
+    assert signin.auth.on_activate is server._on_activate
+    assert signin.service.on_leave is server._on_leave
+    assert signin.data_dir == server.PLUGIN_DATA and signin.plugin_root == server.PLUGIN_ROOT
+
+
+def test_the_builds_and_the_run_folders_are_the_processs_own_from_its_start():
+    """Made when the module is imported, on the plugin's data folder, and kept whatever the sign-in
+    does: what this process has seen start is remembered by its `Builds` alone."""
+    assert str(server._builds._cli) == f"{server.PLUGIN_DATA}/cli"
+    assert str(server._run_dirs._runs) == f"{server.PLUGIN_DATA}/runs"
+
+
+def test_every_served_tool_is_a_sign_in_tool_or_a_gated_drive_tool():
+    """A tool added without an entry here has no test that it is gated."""
+    assert _served() == SIGN_IN_TOOLS | set(DRIVE_CALLS)
+
+
+def test_setup_is_the_only_tool_that_makes_a_link_and_takes_no_arguments():
+    assert inspect.signature(server.setup_google_drive).parameters == {}
+    assert not hasattr(server, "google_drive_auth_start")
+
+
+# ── The sign-in tools add nothing to the library's answer but the file route ───────────────────
+
+def test_the_sign_in_tools_pass_the_librarys_answer_through(served, monkeypatch):
+    signin = server._signin
+    answers = {"setup": {"auth_url": None, "status": "retry_later", "account": "operator@example.com",
+                         "instructions": "x — y"},
+               "collect": {"status": "ok", "messages": ["one", "two"], "promoted": True}}
+    monkeypatch.setattr(signin, "setup", lambda: copy.deepcopy(answers["setup"]))
+    monkeypatch.setattr(signin, "collect", lambda: copy.deepcopy(answers["collect"]))
+
+    setup = json.loads(run(server.setup_google_drive))
+    assert list(setup) == [*answers["setup"], "file_transfer"]
+    assert {key: setup[key] for key in answers["setup"]} == answers["setup"]
+    assert json.loads(server.google_drive_auth_collect()) == answers["collect"]
+
+
+@pytest.mark.parametrize("tool", list(DRIVE_CALLS))
+def test_with_no_sign_in_every_drive_tool_gives_the_librarys_text_and_asks_google_nothing(
+        served, fake, tool):
+    assert served.erase()["erasure"] == "complete"
+    with pytest.raises(NotConnected) as refused:
+        run(getattr(server, tool), **DRIVE_CALLS[tool])
+    assert str(refused.value) == T.require_not_connected and "setup_google_drive" in str(refused.value)
+    # As the SDK hands it to the agent: the library's sentence, word for word.
+    with pytest.raises(ToolError) as told:
+        _call_tool(tool, DRIVE_CALLS[tool])
+    assert str(told.value) == f"Error executing tool {tool}: {T.require_not_connected}"
+    assert fake.calls == [] and server._google is None and server._files is None
+
+
+@pytest.mark.parametrize("tool", list(DRIVE_CALLS))
+def test_every_drive_tool_asks_the_gate_before_it_asks_google(served, fake, tool, monkeypatch):
+    monkeypatch.setattr(server._signin, "require", lambda: (_ for _ in ()).throw(NotConnected("stop")))
+    with pytest.raises(NotConnected, match="^stop$"):
+        run(getattr(server, tool), **DRIVE_CALLS[tool])
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *SIGN_IN_TOOLS])
+def test_every_tool_refuses_an_argument_it_does_not_declare(served, fake, tool):
+    with pytest.raises(ToolError) as refused:
+        _call_tool(tool, {**DRIVE_CALLS.get(tool, {}), "notAnArgument": "x"})
+    assert "notAnArgument" in str(refused.value) and "Extra inputs are not permitted" in str(refused.value)
+    assert fake.calls == []
+    schema = next(t for t in run(server.mcp.list_tools) if t.name == tool).input_schema
+    assert schema["additionalProperties"] is False
+
+
+def test_googles_tools_carry_googles_descriptions():
+    import google_args
+    tools = {t.name: t for t in run(server.mcp.list_tools)}
+    for name in ("search_files", "list_recent_files", "get_file_metadata", "get_file_permissions",
+                 "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata"):
+        assert tools[name].description.startswith(google_args.DESCRIPTIONS[name])
+        for argument, described in google_args.ARGUMENTS[name].items():
+            assert tools[name].input_schema["properties"][argument]["description"] == described
+
+
+# ── The runtime: built when a sign-in comes into service, dropped when it leaves ───────────────
+
+def test_the_google_client_and_the_file_route_are_built_once_in_service_and_dropped_on_leaving(
+        served, fake):
+    assert server._google is None and server._files is None
+    fake.answers["get_file_permissions"] = {"permissions": []}
+    run(server.get_file_permissions, fileId=FILE_ID)
+    files = server._files
+    assert server._google is fake and isinstance(files, FileBytes)
+    assert (files._signin, files._google, files._builds, files._run_dirs) == (
+        server._signin, fake, server._builds, server._run_dirs)
+    run(server.get_file_permissions, fileId=FILE_ID)
+    assert server._files is files                       # built once
+
+    builds, run_dirs = server._builds, server._run_dirs
+    assert served.erase()["erasure"] == "complete"
+    assert server._google is None and server._files is None
+    assert server._builds is builds and server._run_dirs is run_dirs     # kept, signed in or not
+
+
+def test_the_start_sweeps_what_runs_of_a_session_that_is_gone_left(served, monkeypatch):
+    left = served.dir / "runs" / "left-by-a-session-that-is-gone"
+    left.mkdir(parents=True)
+    (left / "download").write_bytes(b"part")
+    sweeps, real = [], server._run_dirs.sweep
+    monkeypatch.setattr(server._run_dirs, "sweep", lambda: sweeps.append(1) or real())
+    monkeypatch.setattr(server.mcp, "run", lambda *args, **kwargs: None)
+    server.main()
+    assert sweeps == [1] and not left.exists()
