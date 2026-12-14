@@ -89,11 +89,12 @@ async def _start(builds: Builds, build: Build, command: str, flags: dict[str, st
                  stdin: bytes, timeout: float) -> CliRun:
     """One run of the build, hashed directly before it. The only place a run is begun.
 
-    A build the system could not execute is noted for every session; a spawn that failed, a
-    parent that was gone and a file that changed say nothing lasting about the build."""
+    A build whose file changed and one the system could not execute are noted for every
+    session; a spawn that failed and a parent that was gone say nothing about the build."""
     try:
-        program = builds.ready(build)
+        program = await asyncio.to_thread(builds.ready, build)      # it hashes the whole file
     except BuildChanged:
+        builds.note_start_failure(build, "its file is not the build that was chosen")
         return _CHANGED
     run = await cli_run.run(program, command, flags, token=token, run_dir=folder, stdin=stdin, timeout=timeout)
     if run.not_started == "exec":
@@ -106,8 +107,8 @@ async def check_start(builds: Builds, run_dirs: RunDirs, build: Build) -> bool:
 
     True, and remembered, only for a run that ended well. Anything else is forgotten, so the
     next transfer runs `version` again before it takes a token. A note for every session is
-    written only on evidence about the build itself: the system could not execute it (`_start`),
-    or its own `version` ended with an error status."""
+    written only on evidence about the build itself: its file changed or the system could not
+    execute it (`_start`), or its own `version` ended with an error status."""
     run = None
     try:
         with run_dirs.new() as folder:
@@ -254,7 +255,7 @@ class FileBytes:
         the sign-in raises when it gives no token (nothing was started, no folder made),
         `_NotPrepared`, `Refused` (nothing was started either), and for a download that failed
         after a run had started `DownloadFailed`."""
-        token = self._signin.access_token()
+        token = await asyncio.to_thread(self._signin.access_token)      # it may ask Google for a new one
         with ExitStack() as leaving:            # the run folder is removed on every way out
             try:
                 folder = leaving.enter_context(self._run_dirs.new())
@@ -274,7 +275,7 @@ class FileBytes:
             if _refused_the_token(run) and _cleared(carried):
                 # Google answered 401 to the token: once more, with a new one, in the same folder.
                 try:
-                    token = self._signin.access_token(refresh=True)
+                    token = await asyncio.to_thread(self._signin.access_token, refresh=True)
                 except (GoogleSignInNeeded, GoogleUnavailable) as error:
                     raise DownloadFailed(str(error)) from None
                 again = await self._run(build, command, flags, token, folder, stdin)

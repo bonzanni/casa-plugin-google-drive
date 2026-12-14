@@ -584,15 +584,15 @@ def evil(rig: Rig) -> bytes:
     return f"#!{sys.executable}\nopen({str(rig.seen / 'evil')!r}, 'w').write('ran')\n".encode()
 
 
-def test_a_build_that_changed_is_not_started_by_the_check(rig, monkeypatch):
+def test_a_build_that_changed_is_not_started_by_the_check_and_is_noted(rig, monkeypatch):
     events = rig.spy(monkeypatch)
     rig.known()
     rig.program.write_bytes(evil(rig))
     assert checked(rig) is False
     assert events == ["ready"] and not (rig.seen / "evil").exists() and rig.starts() == []
     assert not rig.builds.has_started(rig.build)
-    # By the controller's ruling a changed file gets no note: the next `ensure()` fetches it anew.
-    assert rig.notes() == []
+    # Evidence about the build itself: it is noted, for every session.
+    assert rig.notes() == [f"nostart-{rig.sha}.json"]
 
 
 def test_the_check_without_a_run_is_not_a_start(rig, monkeypatch):
@@ -652,8 +652,10 @@ def test_a_waiting_fetch_does_not_hold_up_a_time_limit(rig_of, monkeypatch):
 
     async def both():
         route = asyncio.ensure_future(fetching.files.route())
-        while not fetching.source.fetches:              # the fetch has begun and waits
+        patience = time.monotonic() + 10
+        while not fetching.source.fetches and time.monotonic() < patience:
             await asyncio.sleep(0.01)
+        assert fetching.source.fetches, "the fetch never began"     # it has begun, and waits
         ended = await under_the_limit()
         return ended, await route
 
@@ -661,6 +663,57 @@ def test_a_waiting_fetch_does_not_hold_up_a_time_limit(rig_of, monkeypatch):
     assert written.outcome is Outcome.NOT_CONFIRMED and 0.6 <= took < 0.6 + 2
     assert waited == [True]                             # the fetch was still waiting when the limit fired
     assert route == (fetching.build, "")
+
+
+@pytest.mark.parametrize("slow", ["the token", "the refreshed token", "the hash"])
+def test_a_slow_token_or_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch, slow):
+    # One transfer is running under its time limit while another waits for its token (a refresh
+    # goes to Google) or for the hash of the build. The limit must fire on time: neither is waited
+    # for on the event loop.
+    running = rig_of()
+    running.known()
+    running.plan(["sleep", 30])
+    limit_fired = threading.Event()
+    began, waited = [], []
+
+    def wait():
+        began.append(1)
+        waited.append(limit_fired.wait(8))
+
+    waiting = rig_of()
+    waiting.known()
+    if slow == "the hash":
+        ready = waiting.builds.ready
+        monkeypatch.setattr(waiting.builds, "ready", lambda build: wait() or ready(build))
+        waiting.plan(*serves(CURRENT))
+    elif slow == "the token":
+        waiting.signin.when_asked = lambda refresh: wait()
+        waiting.plan(*serves(CURRENT))
+    else:
+        waiting.signin.when_asked = lambda refresh: wait() if refresh else None
+        waiting.plan(first_then(waiting, REFUSES_THE_TOKEN, serves(CURRENT)))
+    monkeypatch.setattr(file_bytes, "TRANSFER_SECONDS", 0.6)
+
+    async def under_the_limit():
+        started = time.monotonic()
+        written, _ = await running.files.revise(file_id=FACTS.id, etag=FACTS.etag, mime_type="text/markdown", data=SIX)
+        limit_fired.set()
+        return written, time.monotonic() - started
+
+    async def both():
+        other = asyncio.ensure_future(waiting.files.download(FACTS))
+        patience = time.monotonic() + 10
+        while not began and time.monotonic() < patience:
+            await asyncio.sleep(0.01)
+        assert began, f"the other transfer never came to wait for {slow}"
+        ended = await under_the_limit()
+        monkeypatch.setattr(file_bytes, "TRANSFER_SECONDS", 600.0)
+        return ended, await other
+
+    (written, took), got = run(both)
+    assert written.outcome is Outcome.NOT_CONFIRMED and 0.6 <= took < 0.6 + 2
+    assert waited == [True]                             # it was still waiting when the limit fired
+    assert got == Downloaded(CURRENT, "cli", "")
 
 
 # --- without a build: the tool call, and it says so ---------------------------------------------
@@ -1020,9 +1073,11 @@ def test_an_upload_that_was_not_started_is_not_done_and_goes_nowhere_else(rig, m
     assert written.words == "Google's file-transfer program was not started." and written.said_by == ""
     assert written.go_on is True
     assert "tttt" not in written.words and "eeee" not in written.words
-    # Nothing ran, nothing went by tool call, and nothing is held against the build.
+    # Nothing ran and nothing went by tool call. Only a file that changed is held against the build:
+    # a spawn that failed, a parent that was gone and a value not taken say nothing about it.
     assert rig.starts() == [] and not (rig.seen / "evil").exists() and rig.google.calls == []
-    assert rig.notes() == [] and rig.folders() == [] and rig.signin.asked == [False]
+    assert rig.notes() == ([f"nostart-{rig.sha}.json"] if case == "the build changed since it was chosen" else [])
+    assert rig.folders() == [] and rig.signin.asked == [False]
     if case != "the build changed since it was chosen":
         # The next transfer starts normally.
         rig.signin.when_asked = None
@@ -1239,16 +1294,16 @@ def test_a_first_run_that_did_not_start_falls_to_the_tool_call_except_for_an_old
     with pytest.raises(DownloadFailed) as failed:
         download(rig, revision_id=REVISION)
     assert str(failed.value) == OLD_REVISION_NEEDS_CLI.format(reason=NO_START) and rig.google.calls == []
-    if case == "the system cannot execute the build":
+    if case == "no descriptor for the second pipe":
+        assert rig.notes() == []                        # it says nothing about the build
+    else:
         assert rig.notes() == [f"nostart-{rig.sha}.json"]
         (rig.cli / rig.notes()[0]).unlink()             # so that the next call tries the build again
-    else:
-        assert rig.notes() == []
     # The current version: the tool call carries it, with the export type that was asked for.
     got = download(rig, export_mime="text/plain", confirm="once")
     assert got == Downloaded(NOTES, "tool call", NO_START)
     assert rig.google.calls == [("download_file_content", {"fileId": FACTS.id, "exportMimeType": "text/plain"}, "once")]
-    if case == "the system cannot execute the build":
+    if case != "no descriptor for the second pipe":
         (rig.cli / rig.notes()[0]).unlink()
     with pytest.raises(DownloadFailed) as failed:
         download(rig)
@@ -1402,8 +1457,8 @@ def test_a_repeat_that_does_not_start_fails_the_download_and_goes_nowhere_else(r
     assert not (rig.seen / "evil").exists()
     assert events[:5] == ["token", "ready", ("start", str(rig.program), "drive", "download_file_content"),
                           "refresh", "ready"]
-    # Only a build the system could not execute is noted (a changed file is not, by the controller's ruling).
-    assert rig.notes() == ([f"nostart-{rig.sha}.json"] if case == "the system can no longer execute the build" else [])
+    # A build that changed and one the system could not execute are noted; a spawn that failed is not.
+    assert rig.notes() == ([] if case == "the spawn call fails" else [f"nostart-{rig.sha}.json"])
 
 
 @pytest.mark.parametrize("error", [GoogleSignInNeeded("Sign in again with setup_google_drive."),
@@ -1501,7 +1556,7 @@ def test_a_build_changed_after_it_was_chosen_is_never_started(rig, monkeypatch, 
     # The version run of the unchanged build, the token, the hash that found the change; no start after it.
     assert events == ["ready", ("start", str(rig.program), "version"), "token", "ready"]
     assert rig.starts() == [["version"]] and not (rig.seen / "evil").exists()
-    assert rig.program.read_bytes() == evil(rig) and rig.notes() == []
+    assert rig.program.read_bytes() == evil(rig) and rig.notes() == [f"nostart-{rig.sha}.json"]
 
 
 # --- guard 6: standard input ---------------------------------------------------------------------
