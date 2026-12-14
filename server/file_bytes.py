@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import os
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ FALLBACK_NOTE = ("Moved inside the tool call because {reason}; its limits apply 
 NOT_STAGED = "The file could not be prepared for upload on this machine ({error})."
 NO_RUN_FOLDER = "The folder for this download could not be made on this machine ({error})."
 NO_CONTENT = "Google's answer to the download held no content that could be read."
+SIZE_DIFFERS = "Google's file-transfer program named {named} bytes for this download, and {arrived} arrived."
 
 _ALLOW_ONCE = b"ALLOW_ONCE\n"
 
@@ -288,6 +290,10 @@ class FileBytes:
             data = _arrived(carried) if run.ok else None
             if data is None:
                 raise DownloadFailed(outcomes.cli_words(run))
+            named = _size_named(run)
+            if named is not None and named != len(data):
+                # The run's own receipt against what it left: all an export or an older version can be held to.
+                raise DownloadFailed(SIZE_DIFFERS.format(named=named, arrived=len(data)))
             return data
 
     async def _run(self, build: Build, command: str, flags: dict[str, str], token, folder: Path,
@@ -328,6 +334,16 @@ def _cleared(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def _size_named(run: CliRun) -> int | None:
+    """The `sizeBytes` of the receipt a download printed, when it is a whole number; None for anything else."""
+    try:
+        printed = json.loads(run.stdout)
+    except (ValueError, RecursionError):
+        return None
+    named = printed.get("sizeBytes") if isinstance(printed, dict) else None
+    return named if type(named) is int else None        # `true` is not a number of bytes
 
 
 def _arrived(path: Path) -> bytes | None:

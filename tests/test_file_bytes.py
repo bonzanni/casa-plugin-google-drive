@@ -65,7 +65,8 @@ def standin(interpreter: str = sys.executable) -> bytes:
 BUILD = standin()
 CLI_CREATED = recorded("cli_create.json")["stdout"]         # the CLI's receipt for a create of 6 bytes
 CLI_REVISED = recorded("cli_revision.json")["stdout"]
-CLI_DOWNLOADED = recorded("cli_download.json")["stdout"]
+CLI_DOWNLOADED = recorded("cli_download.json")["stdout"]     # the CLI's receipt for a download of 43 bytes
+CLI_EXPORTED = recorded("cli_export.json")["stdout"]        # and for an export of 36049 bytes
 VERSION = recorded("cli_version.json")["stdout"]
 NOT_FOUND = recorded("cli_not_found.json")["stderr"]
 # Google's 401 through the CLI was not recorded: this is the recorded error line with that number.
@@ -286,9 +287,21 @@ def takes(rig: Rig, receipt: str = CLI_CREATED) -> list:
     return [["copy", "filePath", str(rig.seen / "uploaded")], ["write", OUT, receipt]]
 
 
+def says(size, receipt: str = CLI_DOWNLOADED) -> str:
+    """The CLI's recorded receipt for a download, naming `size` as what it wrote."""
+    printed = json.loads(receipt)
+    assert type(printed["sizeBytes"]) is int and printed["fileSize"] == printed["sizeBytes"]
+    return json.dumps({**printed, "fileSize": size, "sizeBytes": size}, indent=2) + "\n"
+
+
+def arrives(data: bytes, printed: str) -> list:
+    """Steps of a download that ends well: the bytes it writes, and what it prints."""
+    return [["put", "destinationPath", data.hex()], ["write", OUT, printed]]
+
+
 def serves(data: bytes) -> list:
-    """Steps of a download that ends well."""
-    return [["put", "destinationPath", data.hex()], ["write", OUT, CLI_DOWNLOADED]]
+    """Steps of a download that ends well, with a receipt that names the size it wrote."""
+    return arrives(data, says(len(data)))
 
 
 def no_build(rig_of, why: str) -> Rig:
@@ -1387,7 +1400,7 @@ def test_a_run_that_reads_exit_status_0_and_timed_out_is_not_a_download(rig, mon
 def test_a_download_over_the_handoff_limit_is_not_read(rig):
     rig.known()
     limit = casa_handoff.MAX_FILE_BYTES
-    rig.plan(["size", "destinationPath", limit + 1], ["write", OUT, CLI_DOWNLOADED])
+    rig.plan(["size", "destinationPath", limit + 1], ["write", OUT, says(limit + 1)])
     tracemalloc.start()
     try:
         with pytest.raises(DownloadTooBig) as too_big:
@@ -1398,13 +1411,96 @@ def test_a_download_over_the_handoff_limit_is_not_read(rig):
     assert too_big.value.size == limit + 1 == 25_000_001 and isinstance(too_big.value, DownloadFailed)
     assert peak < 5_000_000                             # its 25 MB were never in memory
     # Exactly the limit is read.
-    rig.plan(["size", "destinationPath", limit], ["write", OUT, CLI_DOWNLOADED])
+    rig.plan(["size", "destinationPath", limit], ["write", OUT, says(limit)])
     got = download(rig)
     assert (len(got.data), got.route, got.why_fallback) == (limit, "cli", "") and not got.data.strip(b"\0")
     # An empty file is a download.
     rig.plan(*serves(b""))
     assert download(rig) == Downloaded(b"", "cli", "")
     assert rig.google.calls == []
+
+
+# --- the size the program names, against what arrived ---------------------------------------------
+
+PDF_START = b"%PDF-"
+# name: (what is asked for, the bytes that arrive, what the program prints, the size that names)
+ANOTHER_SIZE = {
+    "an export": ({"export_mime": "application/pdf"}, PDF_START, CLI_EXPORTED, 36049),
+    "the current version": ({}, CURRENT, CLI_DOWNLOADED, 43),
+    "an older version": ({"revision_id": REVISION}, OLD, CLI_DOWNLOADED, 43),
+    "more arrived than it names": ({}, CURRENT, says(len(CURRENT) - 1), 34),
+    "an empty file arrived": ({}, b"", CLI_DOWNLOADED, 43),
+    "it names no bytes at all": ({}, CURRENT, says(0), 0),
+    "it names fewer than none": ({}, CURRENT, says(-1), -1),
+}
+
+
+@pytest.mark.parametrize("case", list(ANOTHER_SIZE))
+def test_a_download_whose_receipt_names_another_size_is_not_passed_on(rig, monkeypatch, case):
+    # The program ended well and a file is there, but its own receipt names another number of bytes:
+    # what arrived is not the download. An export and an older version have nothing else to be held against.
+    asked, arrived, printed, named = ANOTHER_SIZE[case]
+    assert json.loads(printed)["sizeBytes"] == named != len(arrived)
+    rig.known()
+    events = rig.spy(monkeypatch)
+    rig.plan(*arrives(arrived, printed))
+    with pytest.raises(DownloadFailed) as failed:
+        download(rig, **asked)
+    assert str(failed.value) == file_bytes.SIZE_DIFFERS.format(named=named, arrived=len(arrived))
+    assert not isinstance(failed.value, DownloadTooBig)
+    # One start, one token and no refresh; it is not fetched another way; nothing is left.
+    assert kinds(events) == ["token", "ready", "start"] and rig.signin.asked == [False]
+    (arguments,) = rig.transfers()
+    assert flags(arguments).get("exportMimeType", "") == asked.get("export_mime", "")
+    assert flags(arguments).get("revisionId", "") == asked.get("revision_id", "")
+    assert rig.google.calls == [] and rig.notes() == [] and rig.folders() == []
+
+
+def test_a_download_whose_receipt_names_what_arrived_is_the_download(rig):
+    rig.known()
+    assert says(43) == CLI_DOWNLOADED and says(36049, CLI_EXPORTED) == CLI_EXPORTED   # `says` keeps the recorded shape
+    for asked, arrived, printed in (({"export_mime": "application/pdf"}, b"%" * 36049, CLI_EXPORTED),
+                                    ({"export_mime": "application/pdf"}, PDF_START, says(5, CLI_EXPORTED)),
+                                    ({}, b"x" * 43, CLI_DOWNLOADED),
+                                    ({"revision_id": REVISION}, OLD, says(len(OLD))),
+                                    ({}, b"", says(0))):
+        rig.plan(*arrives(arrived, printed))
+        assert download(rig, **asked) == Downloaded(arrived, "cli", "")
+    # After Google's 401 the receipt that counts is the second run's, the one whose bytes these are.
+    rig.plan(first_then(rig, [["write", OUT, says(7)], *REFUSES_THE_TOKEN], serves(CURRENT)))
+    assert download(rig) == Downloaded(CURRENT, "cli", "")
+    assert len(rig.transfers()) == 7 and rig.google.calls == [] and rig.notes() == []
+
+
+# Whatever these print, 35 bytes arrive, and none of them names a whole number of bytes.
+NO_SIZE_NAMED = {
+    "no sizeBytes, and a fileSize of 43": json.dumps({k: v for k, v in json.loads(CLI_DOWNLOADED).items()
+                                                      if k != "sizeBytes"}),
+    "null": says(None),
+    "a string of digits": says("43"),
+    "a number with a fraction": says(43.5),
+    "a whole number written with a fraction": '{"sizeBytes": 43.0}',
+    "true": says(True),
+    "a list": says([43]),
+    "an object": says({"value": 43}),
+    "NaN": '{"sizeBytes": NaN}',
+    "a number too long to read": '{"sizeBytes": ' + "9" * 5000 + "}",
+    "the receipt is a list": json.dumps([{"sizeBytes": 43}]),
+    "the receipt is a number": "43",
+    "the receipt is a string": '"sizeBytes"',
+    "words, not JSON": "Downloaded 43 bytes.\n",
+    "JSON broken off": CLI_DOWNLOADED[:-3],
+    "JSON nested too deep to read": "[" * 5000,
+    "nothing printed": "",
+}
+
+
+@pytest.mark.parametrize("case", list(NO_SIZE_NAMED))
+def test_a_receipt_that_names_no_whole_number_of_bytes_changes_nothing(rig, case):
+    rig.known()
+    rig.plan(*arrives(CURRENT, NO_SIZE_NAMED[case]))
+    assert download(rig) == Downloaded(CURRENT, "cli", "")
+    assert len(rig.transfers()) == 1 and rig.google.calls == [] and rig.notes() == []
 
 
 # --- a download after Google's 401 --------------------------------------------------------------
@@ -1495,10 +1591,11 @@ def test_a_refresh_that_fails_fails_the_download_with_the_librarys_words(rig, mo
 
 
 def test_what_the_first_attempt_left_is_not_the_download(rig):
-    # The first attempt writes bytes and reports 401; the second ends well and writes nothing.
+    # The first attempt writes bytes and reports 401; the second ends well and writes nothing, and the
+    # size it names is the size of what the first one left.
     rig.known()
     left_behind = [["put", "destinationPath", OLD.hex()], *REFUSES_THE_TOKEN]
-    rig.plan(first_then(rig, left_behind, [["write", OUT, CLI_DOWNLOADED]]))
+    rig.plan(first_then(rig, left_behind, [["write", OUT, says(len(OLD))]]))
     with pytest.raises(DownloadFailed) as failed:
         download(rig)
     assert str(failed.value) == "" and len(rig.transfers()) == 2 and rig.google.calls == []
@@ -1510,12 +1607,12 @@ def test_what_the_first_attempt_left_is_not_the_download(rig):
 
 def test_a_leftover_that_cannot_be_removed_is_not_run_again(rig, monkeypatch):
     # The first attempt writes bytes and reports 401, and what it left cannot be removed. A second
-    # attempt that ended well without writing would hand on the first one's bytes as its own:
-    # so there is no second attempt.
+    # attempt that ended well without writing would hand on the first one's bytes as its own, and
+    # here it would even name their size: so there is no second attempt.
     rig.known()
     events = rig.spy(monkeypatch)
     left_behind = [["put", "destinationPath", OLD.hex()], *REFUSES_THE_TOKEN]
-    rig.plan(first_then(rig, left_behind, [["write", OUT, CLI_DOWNLOADED]]))
+    rig.plan(first_then(rig, left_behind, [["write", OUT, says(len(OLD))]]))
     unlink, kept = Path.unlink, []
 
     def stays(path, *args, **kwargs):
