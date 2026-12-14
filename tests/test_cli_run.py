@@ -5,6 +5,7 @@ folder with this interpreter on its first line), or a launcher the test wrote.
 Google's program is never run, and nothing reaches the network.
 """
 import asyncio
+import contextvars
 import dataclasses
 import errno
 import gc
@@ -840,59 +841,193 @@ def test_an_exception_that_holds_the_command_line_is_not_passed_on(tmp_path, run
     assert MARKER not in caplog.text and VALUE not in caplog.text
 
 
-def cut_cases(stream: int) -> list:
-    """(name, token value, plan, time limit, the stream expected, whether it reads as cut, timed out)"""
+def endings(stream: int) -> list:
+    """What a stream can end in: (name, the token's value, what the program writes to the stream,
+    the text returned, whether it reads as cut).
+
+    One table for every way out of `run`. What is returned of a stream does not depend on how the
+    run ended, so every test of an ending reads this table, and each way out is run through all
+    of it."""
     twin = "ya29.Exampley"                      # its first and its last character are the same
     long = "ya29." + "A" * 96 + "yZ"
     fill = lambda count: ["fill", stream, count]                    # noqa: E731
     say = lambda text: ["write", stream, text]                      # noqa: E731
     dots = lambda count: "." * count                                # noqa: E731
-    return [
-        ("the cap cuts through the value, five bytes in", VALUE,
-         [fill(OUTPUT_CAP - 5), say(VALUE), fill(10)], 20.0, dots(OUTPUT_CAP - 5), True, False),
+    table = [
+        # The whole value.
+        ("the whole value at the end of the output", VALUE,
+         [say("words "), say(VALUE)], f"words {PLACEHOLDER}", False),
         ("the value arrives in two flushed halves", VALUE,
-         [say("before "), say(VALUE[:14]), ["sleep", 0.3], say(VALUE[14:]), say(" after")], 20.0,
-         f"before {PLACEHOLDER} after", False, False),
+         [say("before "), say(VALUE[:14]), ["sleep", 0.2], say(VALUE[14:]), say(" after")],
+         f"before {PLACEHOLDER} after", False),
         ("a value that ends as it begins, at the end of the output", twin,
-         [say("words "), say(twin)], 20.0, f"words {PLACEHOLDER}", False, False),
+         [say("words "), say(twin)], f"words {PLACEHOLDER}", False),
+        # Two copies.
+        ("two copies, one right after the other", VALUE, [say(VALUE + VALUE)], PLACEHOLDER * 2, False),
+        ("two copies with words between them", VALUE,
+         [say(VALUE + " and " + VALUE)], f"{PLACEHOLDER} and {PLACEHOLDER}", False),
+        ("two copies of a value that ends as it begins", twin, [say(twin + twin)], PLACEHOLDER * 2, False),
+        ("a whole value and then one without its last character", VALUE,
+         [say(VALUE + " and then " + VALUE[:-1])], f"{PLACEHOLDER} and then ", True),
+        ("a whole value and then its first character", VALUE, [say(VALUE + VALUE[0])], PLACEHOLDER, True),
+        ("a value that ends as it begins and then its first character", twin, [say(twin + twin[0])], PLACEHOLDER, True),
+        # At the cap.
+        ("the whole value, ending exactly at the cap", VALUE,
+         [fill(OUTPUT_CAP - len(VALUE)), say(VALUE)], dots(OUTPUT_CAP - len(VALUE)) + PLACEHOLDER, False),
         ("a value that ends as it begins, ending exactly at the cap", twin,
-         [fill(OUTPUT_CAP - len(twin)), say(twin)], 20.0, dots(OUTPUT_CAP - len(twin)) + PLACEHOLDER, False, False),
+         [fill(OUTPUT_CAP - len(twin)), say(twin)], dots(OUTPUT_CAP - len(twin)) + PLACEHOLDER, False),
         ("the same, with more output behind the cap", twin,
-         [fill(OUTPUT_CAP - len(twin)), say(twin), fill(100)], 20.0,
-         dots(OUTPUT_CAP - len(twin)) + PLACEHOLDER, True, False),
+         [fill(OUTPUT_CAP - len(twin)), say(twin), fill(100)], dots(OUTPUT_CAP - len(twin)) + PLACEHOLDER, True),
+        ("the cap cuts through the value, five bytes in", VALUE,
+         [fill(OUTPUT_CAP - 5), say(VALUE), fill(10)], dots(OUTPUT_CAP - 5), True),
         ("the cap cuts the value before its last character", long,
-         [fill(OUTPUT_CAP - len(long) + 1), say(long)], 20.0, dots(OUTPUT_CAP - len(long) + 1), True, False),
-        ("the time limit ends the run before the value's last character", long,
-         [fill(100), say(long[:-1]), ["sleep", 30]], 0.8, dots(100), True, True),
-        ("the time limit ends the run inside the value", VALUE,
-         [say("so far "), say(VALUE[:9]), ["sleep", 30]], 0.8, "so far ", True, True),
+         [fill(OUTPUT_CAP - len(long) + 1), say(long)], dots(OUTPUT_CAP - len(long) + 1), True),
+        ("a beginning of the value, ending exactly at the cap", VALUE,
+         [fill(OUTPUT_CAP - 9), say(VALUE[:9])], dots(OUTPUT_CAP - 9), True),
+        # A value the program had not finished writing.
+        ("a long value without its last character", long, [fill(100), say(long[:-1])], dots(100), True),
         ("an output that ends in the value's first letter loses it and reads as cut", VALUE,
-         [say(RECEIPT + "y")], 20.0, RECEIPT, True, False),
-        ("an output that ends in something else is whole", VALUE,
-         [say(RECEIPT)], 20.0, RECEIPT, False, False),
+         [say(RECEIPT + "y")], RECEIPT, True),
+        ("an output that ends in something else is whole", VALUE, [say(RECEIPT)], RECEIPT, False),
         ("a part of the value in the middle is not the value", VALUE,
-         [say("ya29. is how a token begins, they say")], 20.0, "ya29. is how a token begins, they sa", True, False),
+         [say("ya29. is how a token begins, they say")], "ya29. is how a token begins, they sa", True),
     ]
+    # Every beginning of the value, from its first character to all but its last.
+    table += [(f"the value's first {length} of {len(VALUE)} characters at the end", VALUE,
+               [say("words "), say(VALUE[:length])], "words ", True) for length in range(1, len(VALUE))]
+    return table
+
+
+# name: (how the program's plan ends, the time limit, the exit status returned, whether it timed out)
+WAYS_OUT = {
+    "the program ends well": ([], 20.0, 0, False),
+    "the program exits 1": ([["exit", 1]], 20.0, 1, False),
+    "the time limit": ([["sleep", 30]], 2.0, -signal.SIGKILL, True),
+    "the plugin's read fails at the end of the output": ([["sleep", 0.3]], 20.0, None, False),
+    "the plugin's read fails while the program runs":
+        ([["sleep", 0.3], ["write", OUT, "later words"], ["sleep", 30]], 20.0, None, False),
+    "the plugin's write fails": ([["sleep", 30]], 20.0, None, False),
+    "the wait is cancelled": ([["sleep", 30]], 20.0, None, False),
+}
+WRITTEN = contextvars.ContextVar("the file the program of this task's run marks once it has written its output")
+
+
+async def read_by_now(marker: Path) -> None:
+    """The program has written all of its output, and the plugin has had the time to read it."""
+    while not marker.exists():
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.3)
+
+
+def through(way: str, folder: Path, monkeypatch, cases: list) -> list:
+    """Run `cases`, each (the token's value, the program's steps), to their ends by one way out of
+    `run`, several at a time. One result per case: the `CliRun`, or the cancellation that was passed on."""
+    tail, limit, _, _ = WAYS_OUT[way]
+    read = asyncio.StreamReader.read
+
+    async def fails_at_the_end(reader, amount=-1):
+        data = await read(reader, amount)
+        if not data:
+            raise OSError("the read failed")
+        return data
+
+    async def fails_on_later_words(reader, amount=-1):
+        data = await read(reader, amount)
+        if data == b"later words":
+            raise OSError("the read failed")
+        return data
+
+    async def fails_once_the_output_is_read(writer):
+        await read_by_now(WRITTEN.get())
+        raise OSError("the write failed")
+
+    async def one(number: int, value: str, steps: list, gate: asyncio.Semaphore):
+        mine = folder / f"case-{number}"
+        (mine / "run").mkdir(parents=True, mode=0o700)
+        written, child = mine / "written", mine / "child.pid"
+        prog = program(mine, [["pid", str(child)], *steps, ["mark", str(written)], *tail])
+        WRITTEN.set(written)                            # this task's own, and that of the tasks `run` starts
+        async with gate:
+            running = asyncio.ensure_future(cli_run.run(prog, "create_file", {}, token=Token(value), run_dir=mine / "run",
+                                                        stdin=b"ALLOW_ONCE\n", timeout=limit))
+            if way == "the wait is cancelled":
+                await read_by_now(written)
+                running.cancel()
+            try:
+                return await running
+            except asyncio.CancelledError as cancelled:
+                return cancelled
+            finally:
+                assert reaped(pid_in(child))
+
+    async def all_of_them():
+        before = open_descriptors()
+        gate = asyncio.Semaphore(12)
+        results = await asyncio.gather(*(one(number, value, steps, gate) for number, (value, steps) in enumerate(cases)))
+        assert open_descriptors() == before             # `run` holds nothing of any of them any more
+        return results
+
+    with monkeypatch.context() as patched:
+        if way == "the plugin's read fails at the end of the output":
+            patched.setattr(asyncio.StreamReader, "read", fails_at_the_end)
+        elif way == "the plugin's read fails while the program runs":
+            patched.setattr(asyncio.StreamReader, "read", fails_on_later_words)
+        elif way == "the plugin's write fails":
+            patched.setattr(asyncio.StreamWriter, "drain", fails_once_the_output_is_read)
+        return run_async(all_of_them)
+
+
+@pytest.mark.parametrize("way", list(WAYS_OUT))
+def test_what_a_stream_ends_in_is_returned_the_same_on_every_way_out(tmp_path, monkeypatch, caplog, way):
+    # Guard 8, in one place: the whole table of endings, on both streams at once, through each way
+    # `run` can be left. The text returned of each stream and whether it reads as cut are exactly
+    # the table's, whichever way it was: whole values replaced, a beginning of the value at the
+    # end dropped and the stream read as cut.
+    caplog.set_level(logging.DEBUG)
+    table = [(name, value, [*steps, *on_err], expected, cut)
+             for (name, value, steps, expected, cut), (_, _, on_err, _, _) in zip(endings(OUT), endings(ERR))]
+    began = time.monotonic()
+    results = through(way, tmp_path, monkeypatch, [(value, steps) for _, value, steps, _, _ in table])
+    assert time.monotonic() - began < 60
+    assert len(results) == len(table) >= 19 + len(VALUE) - 1
+    for (name, value, _, expected, cut), got in zip(table, results):
+        said = f"{way}: {name}"
+        if way == "the wait is cancelled":
+            # Nothing is returned at all, and the cancellation carries no text of the run.
+            assert isinstance(got, asyncio.CancelledError), said
+            assert value not in raised_text(got) and value[:9] not in raised_text(got), said
+            continue
+        assert isinstance(got, CliRun), said
+        assert got.stdout == expected, said
+        assert got.stderr == expected, said
+        assert (got.stdout_cut, got.stderr_cut) == (cut, cut), said
+        assert (got.started, got.reached, got.not_started) == (True, True, ""), said
+        assert (got.exit_code, got.timed_out) == WAYS_OUT[way][2:], said
+        assert got.ok is (way == "the program ends well"), said
+        # No part of the value is left: not the whole, and no beginning of it at the end of a stream.
+        assert value not in everything(got), said
+        assert not any(stream.endswith(value[:length]) for stream in (got.stdout, got.stderr)
+                       for length in range(1, len(value))), said
+    for value in {value for _, value, _, _, _ in table}:
+        assert value not in caplog.text and all(value not in repr(record.__dict__) for record in caplog.records)
 
 
 @pytest.mark.parametrize("stream", [OUT, ERR], ids=["stdout", "stderr"])
-@pytest.mark.parametrize("case", range(11), ids=[case[0] for case in cut_cases(OUT)])
-def test_a_token_cut_by_the_cap_or_split_across_reads_is_not_passed_on(tmp_path, run_dir, stream, case):
-    name, value, plan, limit, expected, cut, timed_out = cut_cases(stream)[case]
-    got = run_cli(program(tmp_path, plan), token=Token(value), run_dir=run_dir, timeout=limit)
-    assert getattr(got, FIELD[stream]) == expected
-    assert getattr(got, CUT[stream]) is cut
-    assert got.timed_out is timed_out
+def test_a_token_cut_by_the_cap_or_split_across_reads_is_not_passed_on(tmp_path, monkeypatch, stream):
+    # The same table, one stream alone, on the program's own good exit: the other stream stays empty.
+    table = endings(stream)
+    results = through("the program ends well", tmp_path, monkeypatch, [(value, steps) for _, value, steps, _, _ in table])
     other = ERR if stream == OUT else OUT
-    assert getattr(got, FIELD[other]) == "" and getattr(got, CUT[other]) is False
-    # No part of the value is left: not the whole, and no beginning of it at the end.
-    text = getattr(got, FIELD[stream])
-    assert value not in text
-    assert not any(text.endswith(value[:length]) for length in range(1, len(value)))
-    # A stream that lost anything is never read as what the program printed.
-    assert got.ok is (not timed_out)
-    if cut:
-        assert expected != "".join(step[2] for step in plan if step[0] == "write")
+    for (name, value, steps, expected, cut), got in zip(table, results):
+        text = getattr(got, FIELD[stream])
+        assert text == expected, name
+        assert getattr(got, CUT[stream]) is cut, name
+        assert getattr(got, FIELD[other]) == "" and getattr(got, CUT[other]) is False, name
+        assert value not in text, name
+        assert not any(text.endswith(value[:length]) for length in range(1, len(value))), name
+        # A stream that lost anything is never what the program printed; the run itself ended well.
+        assert got.ok and not got.timed_out, name
+        assert (expected != "".join(step[2] for step in steps if step[0] == "write")) or not cut, name
 
 
 @pytest.mark.parametrize("stream", [OUT, ERR], ids=["stdout", "stderr"])
