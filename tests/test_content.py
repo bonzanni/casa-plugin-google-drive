@@ -27,6 +27,7 @@ REASONS = {
     "EXPORT": "This is an export; a Google Doc or Sheet cannot be replaced in this version.",
     "OLD_REVISION": "This is an older revision, not the current file.",
     "TOO_LARGE": "The file is larger than this plugin can upload here, so it cannot be replaced.",
+    "NO_ETAG": "Google gave no version token for this file, so this read is not a basis for replacing it.",
 }
 
 

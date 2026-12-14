@@ -23,7 +23,8 @@ from cli_run import RunDirs
 from content import NoToken
 from drive_config import CONFIG
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
-from file_bytes import FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadTooBig, FileBytes, TextTooLarge, check_start
+from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, DownloadTooBig, FileBytes, TextTooLarge,
+                        check_start)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 
 PLUGIN_DATA = os.environ.get("CLAUDE_PLUGIN_DATA", "/tmp/google-drive-plugin-data")
@@ -316,7 +317,7 @@ async def _read_content(fileId: str, includeComments: bool = False, *, confirm: 
     if text is None:
         return await _rendering(facts, False, NoToken.NOT_UTF8, confirm=confirm)
     if content.is_whole(data, facts.size):
-        etag, why_not = facts.etag, None
+        etag, why_not = (facts.etag, None) if facts.etag else (None, NoToken.NO_ETAG)
     else:
         etag, why_not = None, NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
     return content.text_result(_marked({"title": facts.title, "link": facts.link}), text=text, etag=etag,
@@ -342,6 +343,9 @@ UNCHECKED = ("Drive reports no size for an export or an older version, so whethe
              " checked.")
 SHORT_TEXT = "Drive reports {expected} bytes for this file and {received} arrived, so nothing was saved. Try again."
 EXPORT_TYPES = "This kind of file downloads only as an export to one of {types}, so nothing was downloaded."
+NO_SIZE = ("Drive reports no size for this file, so whether it arrived whole cannot be checked and nothing was saved."
+           " Its link: {link}")
+DOWNLOAD_QUIET = "Google's file-transfer program stopped without saying why, so nothing was downloaded. Try again."
 
 
 async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> str:
@@ -355,12 +359,19 @@ async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "",
             raise ValueError(EXPORT_TYPES.format(types=", ".join(EXPORTS[facts.mime_type])))
         extension = EXPORTS[facts.mime_type][export]
     own = not drive_shape.is_google_file(facts.mime_type) and not export and not revisionId
-    if own and facts.size is not None and facts.size > casa_handoff.MAX_FILE_BYTES:
+    # Refused on the details, before anything is downloaded: too large, or no size to check the bytes against (guard 5).
+    if own and facts.size is None:
+        raise ValueError(NO_SIZE.format(link=facts.link))
+    if own and facts.size > casa_handoff.MAX_FILE_BYTES:
         raise ValueError(TOO_BIG.format(size=facts.size, link=facts.link))
     try:
         got = await _files.download(facts, export_mime=export, revision_id=revisionId, confirm=confirm)
     except DownloadTooBig as big:
         raise ValueError(TOO_BIG.format(size=big.size, link=facts.link)) from None
+    except DownloadFailed as failed:
+        if str(failed):
+            raise
+        raise ValueError(DOWNLOAD_QUIET) from None
     # What arrived, before anything is published: no larger than the folder takes, and for the current
     # version in its own format as many bytes as Drive reports (guard 5).
     if len(got.data) > casa_handoff.MAX_FILE_BYTES:
@@ -381,9 +392,11 @@ async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "",
     elif not own:
         why_not = NoToken.EXPORT
     elif not content.is_whole(got.data, facts.size):
-        why_not = NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
+        why_not = NoToken.SHORT
     elif len(got.data) > upload_limit:
         why_not = NoToken.TOO_LARGE
+    elif not facts.etag:
+        why_not = NoToken.NO_ETAG
     else:
         why_not = None
     return content.result_with_token(result, etag=None if why_not else facts.etag, why_not=why_not)

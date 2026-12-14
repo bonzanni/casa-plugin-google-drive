@@ -23,7 +23,7 @@ from content import WHOLE_TEXT_LIMIT, NoToken
 from drive_shape import METADATA_ARGS
 from file_bytes import FALLBACK_NOTE, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed
 from helpers import run
-from test_file_bytes import ALLOW_ONCE, ERR, NOT_FOUND, Rig, flags, serves
+from test_file_bytes import ALLOW_ONCE, CLI_DOWNLOADED, ERR, NOT_FOUND, OUT, Rig, flags, serves
 
 HERE = Path(__file__).parent
 MAX = casa_handoff.MAX_FILE_BYTES
@@ -171,6 +171,12 @@ def test_the_fixed_sentences():
     assert server.SHORT_TEXT == ("Drive reports {expected} bytes for this file and {received} arrived, so nothing"
                                  " was saved. Try again.")
     assert server.PRODUCER == "google-drive"
+    assert server.DOWNLOAD_QUIET == ("Google's file-transfer program stopped without saying why, so nothing was"
+                                     " downloaded. Try again.")
+    assert server.NO_SIZE == ("Drive reports no size for this file, so whether it arrived whole cannot be checked and"
+                              " nothing was saved. Its link: {link}")
+    assert NoToken.NO_ETAG.value == ("Google gave no version token for this file, so this read is not a basis for"
+                                     " replacing it.")
 
 
 # ── A text file's own text ─────────────────────────────────────────────────────────────────────
@@ -286,8 +292,10 @@ NO_TOKEN = {
     "an export": ("download_file", {}, {MD: DOC, DL: bytes_of(b"%PDF-1.4 an export")}, NoToken.EXPORT),
     "an export of a file that is not Google's": ("download_file", {"exportMimeType": PDF_TYPE},
                                                  {MD: TEXT, DL: bytes_of(NOTES)}, NoToken.EXPORT),
-    "a download of unreported size": ("download_file", {}, {MD: details(fileSize=None), DL: bytes_of(NOTES)},
-                                      NoToken.SIZE_UNKNOWN),
+    "a whole read without an etag": ("read_file_content", {}, {MD: details(etag=None), DL: bytes_of(NOTES)},
+                                     NoToken.NO_ETAG),
+    "a whole download without an etag": ("download_file", {}, {MD: details(etag=None), DL: bytes_of(NOTES)},
+                                         NoToken.NO_ETAG),
     "over the upload limit without a build": (
         "download_file", {}, {MD: details(fileSize=str(TOOL_CALL_UPLOAD_LIMIT + 1)),
                               DL: bytes_of(b"a" * (TOOL_CALL_UPLOAD_LIMIT + 1))}, NoToken.TOO_LARGE),
@@ -307,7 +315,8 @@ def test_no_token_for_each_other_case(served, fake, rig_of, case):
     text = served_text(tool, fileId=answers[MD]["id"], **arguments)
     got = json.loads(text)
     assert got["replaceable"] == reason.value and list(got)[-1] == "replaceable" and "etag" not in got
-    assert answers[MD]["etag"] not in text
+    if "etag" in answers[MD]:
+        assert answers[MD]["etag"] not in text
 
 
 def test_a_text_of_the_whole_limit_less_one_byte_of_room_comes_whole(served, fake):
@@ -438,6 +447,37 @@ def test_a_google_file_of_another_kind_is_not_held_to_its_reported_size(served, 
     got = result_of("download_file", fileId=DOC["id"])
     assert got["size"] == len(b"an export of the slides") and got["note"] == f"{FALLBACK} {server.UNCHECKED}"
     assert fake.calls == [details_call(DOC), bytes_call(DOC)] and len(published(handoff)) == 1
+
+
+@routes
+def test_a_download_of_unreported_size_is_refused_before_it_is_made(served, fake, rig_of, handoff, route):
+    """Guard 5: with no size from Drive, bytes that arrived short could not be told apart, so nothing is downloaded."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = details(fileSize=None)
+    gave(route, rig, fake, NOTES)
+    assert refusal("download_file", fileId=TEXT["id"]) == server.NO_SIZE.format(link=TEXT["viewUrl"])
+    assert fake.calls == [details_call(TEXT)] and published(handoff) == [] and list(handoff.iterdir()) == []
+    if rig is not None:
+        assert rig.transfers() == []
+
+
+def test_an_export_or_an_older_revision_needs_no_reported_size(served, fake, rig_of, handoff):
+    """The nearest the refusal lets through: an export and an older revision are judged by what arrived."""
+    rig = cli(rig_of)
+    rig.plan(["on", f"--revisionId={REVISION}", serves(OLD), serves(b"%PDF-1.4 an export")])
+    fake.answers[MD] = [details(fileSize=None), details(DOC, fileSize=None)]
+    assert result_of("download_file", fileId=TEXT["id"], revisionId=REVISION)["note"] == server.UNCHECKED
+    assert result_of("download_file", fileId=DOC["id"])["note"] == server.UNCHECKED
+    assert len(published(handoff)) == 2
+
+
+def test_a_download_that_failed_without_words_says_so(served, fake, rig_of, handoff):
+    """The program ended well and left no file: no words of its own, so the plugin's sentence."""
+    rig = cli(rig_of)
+    rig.plan(["write", OUT, CLI_DOWNLOADED])
+    fake.answers[MD] = details()
+    assert refusal("download_file", fileId=TEXT["id"]) == server.DOWNLOAD_QUIET
+    assert len(rig.transfers()) == 1 and published(handoff) == []
 
 
 def test_an_export_by_tool_call_says_both(served, fake):
