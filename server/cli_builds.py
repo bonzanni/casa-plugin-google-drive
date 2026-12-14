@@ -143,17 +143,20 @@ def _context() -> ssl.SSLContext:
 
 def _reach(host: str, port: int, limit: _Limit) -> socket.socket:
     """A TCP connection to the first of the host's addresses that takes one. Each try has what
-    is left of the time, so all of them together end by the deadline."""
+    is left of the time, so all of them together end by the deadline. An address no socket can
+    be made for (a family this machine does not have) is a failed try like any other."""
     failure: OSError = OSError("the host has no address")
     for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-        sock = socket.socket(family, kind, protocol)
-        limit.watch(sock)
+        sock = None
         try:
+            sock = socket.socket(family, kind, protocol)
+            limit.watch(sock)
             sock.settimeout(limit.left())
             sock.connect(address)
             return sock
         except OSError as error:
-            sock.close()
+            if sock is not None:
+                sock.close()
             failure = error
     raise failure
 
@@ -233,15 +236,22 @@ def _sha256_of(path: Path) -> str | None:
 
 def _declared_length(answer) -> int | None:
     """The body's length as the answer declares it, when there is one way only to read that:
-    one Content-Length, a plain number, and no Transfer-Encoding beside it."""
-    lengths = answer.headers.get_all("Content-Length", [])
-    if answer.headers.get("Transfer-Encoding") is not None or len(lengths) != 1:
+    a head the parser read to its end, one Content-Length, a plain number, and no
+    Transfer-Encoding beside it. And not 0: a build is never empty, and "200, a length of 0" is
+    all a head needs to say before it is cut off to pass for a whole download."""
+    headers = answer.headers
+    if headers.defects or headers.get_payload():
+        # The parser stopped at a line it could not read as a field: the head's lines after it,
+        # a second Content-Length among them, are in no field. Nothing of such a head is used.
         return None
-    value = lengths[0]
+    lengths = headers.get_all("Content-Length", [])
+    if headers.get("Transfer-Encoding") is not None or len(lengths) != 1:
+        return None
+    value = lengths[0].strip(" \t")         # the spaces and tabs HTTP allows around a field's value
     if not (value.isascii() and value.isdigit()):
         return None
     try:
-        return int(value)
+        return int(value) or None
     except ValueError:
         return None             # more digits than Python turns into a number: no usable length
 
@@ -259,7 +269,7 @@ class Builds:
     """The builds in `<data_dir>/cli` as one release sees them: its table, for one platform.
 
     `fetch(url, deadline)` gives a context manager whose value has `.headers`, the
-    answer's header fields as http.client gives them, and `.read1(n)`, one receive;
+    answer's head as http.client parses it, and `.read1(n)`, one receive;
     `deadline` is on `time.monotonic`'s clock. Left out, it is `_Get`, the real
     download. Tests inject a stand-in; nothing else reaches the network.
 
@@ -445,8 +455,7 @@ class Builds:
                         digest.update(chunk)
                         written += len(chunk)
                 # Closed here, before it gets its name: a file open for writing cannot be executed.
-                # The clock once more, for a body with nothing in it too: nothing that was whole
-                # only after the time is kept.
+                # The clock once more: nothing that was whole only after the time is kept.
                 if written == declared and not _now() > deadline:
                     return part, digest.hexdigest()
         except (OSError, http.client.HTTPException):

@@ -5,6 +5,7 @@ builds here are two-line shell scripts; Google's program is never fetched or run
 """
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import http.client
@@ -319,6 +320,11 @@ def test_another_release_finds_the_build_an_older_one_fetched(tmp_path):
     pytest.param(lambda: Source(LISTED, declared="9" * 5000), id="a declared length of five thousand digits"),
     pytest.param(lambda: Source(LISTED, declared=f"+{len(LISTED)}"), id="the right length with a sign"),
     pytest.param(lambda: Source(LISTED, declared="1_7"), id="the right length as Python would write it"),
+    pytest.param(lambda: Source(LISTED, declared="1 7"), id="the right length with a space in it"),
+    pytest.param(lambda: Source(LISTED, declared=f"{len(LISTED)}\v"), id="the right length and a vertical tab"),
+    pytest.param(lambda: Source(LISTED, declared=f"{len(LISTED)}\N{NO-BREAK SPACE}"),
+                 id="the right length and a no-break space"),
+    pytest.param(lambda: Source(b"", declared=0), id="a declared length of nothing"),
     pytest.param(lambda: Source(LISTED, breaks_after=5, error=OSError("connection reset")), id="a failed read"),
     pytest.param(lambda: Source(LISTED, breaks_after=5, error=http.client.IncompleteRead(b"")),
                  id="a read that ended early"),
@@ -509,6 +515,19 @@ CHUNKED = b"3\r\nABC\r\n3\r\nDEF\r\n0\r\n\r\n"
     pytest.param(b"ABCDEF", 6, ["Content-Length: 3"], id="lengths of 6 and of 3"),
     pytest.param(b"ABCDEF", 6, ["Content-Length: 6"], id="the same length twice"),
     pytest.param(b"ABCDEF", 3, ["content-length:6"], id="a second length in small letters"),
+    # A head http.client's parser stops reading before its end: what comes after is in no field.
+    pytest.param(b"ABCDEF", 3, ["a line that is no field", "Content-Length: 6"],
+                 id="a length of 3, a line that is no field, a length of 6"),
+    pytest.param(b"ABCDEF", 6, ["a line that is no field", "Content-Length: 3"],
+                 id="a length of 6, a line that is no field, a length of 3"),
+    pytest.param(b"ABCDEF", 6, ["a line that is no field"], id="one length and a line that is no field"),
+    pytest.param(b"ABCDEF", None, [" X-More: a", "Content-Length: 6"],
+                 id="a first line that continues no field, then one length"),
+    pytest.param(b"ABCDEF", None, [": a", "Content-Length: 6"], id="a field with no name, then one length"),
+    pytest.param(b"ABCDEF", 3, ["X-More: a\r", "Content-Length: 6"],
+                 id="a length of 3, a line ending in two carriage returns, a length of 6"),
+    pytest.param(b"ABCDEF", 3, ["X-More: a\x0cb", "Content-Length: 6"],
+                 id="a length of 3, a form feed in a value, a length of 6"),
 ])
 def test_an_answer_whose_length_can_be_read_two_ways_is_a_failed_download(tmp_path, monkeypatch, body,
                                                                           declared, headers):
@@ -521,6 +540,48 @@ def test_an_answer_whose_length_can_be_read_two_ways_is_a_failed_download(tmp_pa
         assert builds.ensure() == NoBuild(FETCH_FAILED)
         assert names == []                              # given up before a temporary file is named
         assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end)
+
+
+def sends(data: bytes):
+    """A `serve`: reads the request, sends these bytes and hangs up."""
+    def serve(connection, side) -> None:
+        request_head(connection, side)
+        connection.sendall(data)
+        connection.shutdown(socket.SHUT_RDWR)
+    return serve
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", id="a whole answer with a length of 0"),
+    pytest.param(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n", id="a head cut off after a length of 0"),
+    pytest.param(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-More: a", id="a head cut off in the field after it"),
+    pytest.param(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n", id="a head cut off after a length of 17"),
+    pytest.param(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n" + LISTED[:5], id="a body cut off"),
+])
+def test_nothing_is_not_a_download(tmp_path, monkeypatch, answer):
+    # A build is never empty. A head that stops (the far side hangs up before the empty line) reads,
+    # to http.client, as a head that ended there, so "200, a length of 0" is all it takes to look
+    # whole. This table lists the empty file, and the five bytes: keeping either would show.
+    assert len(LISTED) == 17
+    table = {P: {sha(b""): "0", sha(LISTED[:5]): "5", sha(LISTED): VERSION}}
+    with Far(sends(answer)) as far:
+        builds, _ = real(tmp_path, monkeypatch, far, table)
+        assert builds.ensure() == NoBuild(FETCH_FAILED)
+        assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end)     # no file, no note
+    # A fresh session finds nothing to honour, and downloads.
+    fresh = Builds(tmp_path, table=table, platform=P, fetch=Source(LISTED))
+    assert fresh.have() == NoBuild(NOT_FETCHED) and fresh.ensure() == the_build(tmp_path)
+
+
+@pytest.mark.parametrize("field", [f"Content-Length: {len(LISTED)} ", f"Content-Length: {len(LISTED)}\t",
+                                   f"Content-Length:\t {len(LISTED)} \t ", f"Content-Length:{len(LISTED)}"],
+                         ids=["a space after the digits", "a tab after the digits", "spaces and tabs around them",
+                              "nothing around them"])
+def test_spaces_and_tabs_around_the_length_are_not_part_of_it(tmp_path, monkeypatch, field):
+    with Far(answers(200, LISTED, field, declared=None)) as far:
+        builds, _ = real(tmp_path, monkeypatch, far)
+        assert builds.ensure() == the_build(tmp_path)
+        assert build_path(tmp_path, LISTED).read_bytes() == LISTED
 
 
 HEAD = f"HTTP/1.1 200 OK\r\nContent-Length: {len(LISTED)}\r\n".encode()
@@ -560,42 +621,48 @@ def test_a_download_is_given_up_at_the_time_limit_whatever_it_waits_for(tmp_path
 
 @pytest.mark.parametrize("clock", ["the real one", "one that stands still"])
 def test_a_head_cut_off_at_the_time_limit_is_not_an_answer(tmp_path, monkeypatch, clock):
-    # The head so far says 200 and a length of nothing; it is still coming when the time is over.
-    # http.client reads a head that stops as a head that ended, so what came would be a whole,
-    # empty download: a file named by the hash of nothing, and a note that Google serves an
-    # unknown build. With a clock that stands still only the timer knows the time is over.
+    # The head so far says 200 and the build's length; it is still coming when the time is over.
+    # http.client reads a head that stops as a head that ended, so what came would pass for an
+    # answer. Nothing is begun on it: no temporary file is named after the time. With a clock that
+    # stands still only the timer knows the time is over.
     monkeypatch.setattr(cli_builds, "FETCH_SECONDS", 0.6)
     if clock == "one that stands still":
         monkeypatch.setattr(cli_builds, "_now", lambda: 1000.0)
-    with Far(after_the_request(trickles(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-More: "))) as far:
+    names = []
+    monkeypatch.setattr(secrets, "token_hex", lambda count: names.append(count) or "0" * 16)
+    with Far(after_the_request(trickles(HEAD + b"X-More: "))) as far:
         builds, _ = real(tmp_path, monkeypatch, far)
         began = time.monotonic()
         assert builds.ensure() == NoBuild(FETCH_FAILED)
         assert 0.6 <= time.monotonic() - began < 1.2
+        assert names == []
         assert held(tmp_path) == [] and lock_is_free(tmp_path) and closed(far.end)
 
 
 def test_what_is_whole_only_after_the_time_is_not_kept(tmp_path, monkeypatch):
-    # The download's clock, stood in for. The answer's head takes 121 s, and the body is whole the
-    # moment it is there: with nothing in it, or in one receive.
+    # The download's clock, stood in for. The answer's head takes 121 s, and the body is whole in
+    # one receive, the moment it is there.
     clock = [1000.0]
     monkeypatch.setattr(cli_builds, "_now", lambda: clock[0])
 
     def a_slow_head():
         clock[0] += 121.0
 
-    for number, body in enumerate([b"", LISTED]):
-        clock[0] = 1000.0
-        source = Source(body, on_fetch=a_slow_head)
-        builds = Builds(tmp_path / str(number), table={P: {sha(body): VERSION}}, platform=P, fetch=source)
-        assert builds.ensure() == NoBuild(FETCH_FAILED)
-        assert held(tmp_path / str(number)) == [] and source.answers[0].closed
-    # In time, the same two are downloads like any other.
-    for number, body in enumerate([b"", LISTED]):
-        clock[0] = 1000.0
-        builds = Builds(tmp_path / f"in-time-{number}", table={P: {sha(body): VERSION}}, platform=P,
-                        fetch=Source(body))
-        assert isinstance(builds.ensure(), Build)
+    source = Source(LISTED, on_fetch=a_slow_head)
+    builds = make(tmp_path / "late", source)
+    assert builds.ensure() == NoBuild(FETCH_FAILED)
+    assert held(tmp_path / "late") == [] and source.answers[0].closed
+    # In time, it is a download like any other.
+    clock[0] = 1000.0
+    assert make(tmp_path / "in-time", Source(LISTED)).ensure() == the_build(tmp_path / "in-time")
+
+    # The clock is looked at three times here: when the download begins, after the one receive, and
+    # before the file is kept. The last receive came in time; the time is over by the last look.
+    readings = iter([1000.0, 1100.0, 1121.0])
+    monkeypatch.setattr(cli_builds, "_now", lambda: next(readings))
+    builds = make(tmp_path / "just-late", Source(LISTED))
+    assert builds.ensure() == NoBuild(FETCH_FAILED)
+    assert held(tmp_path / "just-late") == [] and list(readings) == []
 
 
 @pytest.mark.parametrize("wait", ["for the answer", "for more of the body"])
@@ -789,6 +856,45 @@ def test_the_addresses_are_tried_in_turn_each_with_what_is_left_of_the_time(tmp_
             cli_builds._reach(HOST, 443, limit)
         limit.end()
         assert tries == [(NOBODY[4], 0.5)] and all(closed(each) for each in watched)
+
+
+def test_an_address_no_socket_can_be_made_for_is_a_failed_try(tmp_path, monkeypatch):
+    # A family this machine does not have (IPv6 off in a container, and the lookup still answers
+    # with such an address): making the socket fails, and the next address is tried. The socket is
+    # never made, so no socket of an Internet family is.
+    no_such_family = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2001:db8::1", 443, 0, 0))
+    made = []
+
+    class Socket(socket.socket):
+        def __init__(self, family=-1, *args, **kwargs):
+            made.append(family)
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+            super().__init__(family, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "socket", Socket)
+    watched = watched_sockets(monkeypatch)
+    with Listening(lambda connection, side: connection.sendall(b"here")) as far:
+        answers_getaddrinfo(monkeypatch, no_such_family, far.address)
+        del made[:]                                     # the listener's own socket
+        limit = cli_builds._Limit(cli_builds._now() + 10)
+        try:
+            sock = cli_builds._reach(HOST, 443, limit)
+            assert made == [socket.AF_INET6, socket.AF_UNIX]
+            assert watched == [sock] and sock.recv(4) == b"here"
+        finally:
+            limit.end()
+        assert closed(sock)
+
+    # No socket for any address: that failure is the download's.
+    answers_getaddrinfo(monkeypatch, no_such_family, no_such_family)
+    limit = cli_builds._Limit(cli_builds._now() + 10)
+    with pytest.raises(OSError) as raised:
+        cli_builds._reach(HOST, 443, limit)
+    limit.end()
+    assert raised.value.errno == errno.EAFNOSUPPORT
+    assert Builds(tmp_path / "none", platform=P).ensure() == NoBuild(FETCH_FAILED)
+    assert held(tmp_path / "none") == [] and lock_is_free(tmp_path / "none")
 
 
 # --- what an interrupted fetch left ------------------------------------------------------------
