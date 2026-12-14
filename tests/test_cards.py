@@ -1,0 +1,47 @@
+"""The summaries Casa's approval cards are written from (the manifest's protectedTools, Task 17), and which
+served tools say they are behind the tap."""
+import string
+
+import server
+from helpers import run
+
+# The protected tools this server serves itself; the two erase tools are the sign-in library's.
+TAPPED = {"share_file", "share_file_by_link", "allow_reading"}
+
+
+def served() -> dict:
+    return {tool.name: tool for tool in run(server.mcp.list_tools)}
+
+
+def placeholders(summary: str) -> set[str]:
+    return {name for _, name, _, _ in string.Formatter().parse(summary) if name is not None}
+
+
+def test_the_summaries_are_the_three_fixed_ones():
+    assert server.CARD_SUMMARIES == {
+        "share_file": 'Share the Drive file "{current_title}" in "{current_folder}" as {role}',
+        "share_file_by_link": 'Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
+                              ' as {role}',
+        "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+    }
+
+
+def test_each_summary_names_only_arguments_the_tool_takes():
+    """Every slot of a card is an argument of that tool which every call gives: a slot naming anything else
+    would stay empty, or show what the call does not do."""
+    tools = served()
+    for name, summary in server.CARD_SUMMARIES.items():
+        schema = tools[name].input_schema
+        assert placeholders(summary), name
+        assert placeholders(summary) <= set(schema["properties"]), name
+        assert placeholders(summary) <= set(schema["required"]), name
+
+
+def test_exactly_the_tapped_tools_say_they_are_protected():
+    """Guard 1 on the server's side: the tools with a card are the tapped ones, each says so, and no other
+    tool claims a tap it does not get."""
+    assert set(server.CARD_SUMMARIES) == TAPPED
+    protected = {name for name, tool in served().items() if "Protected" in tool.description}
+    assert protected == TAPPED
+    for name in TAPPED:
+        assert "Protected: requires the user's tap-approval." in served()[name].description

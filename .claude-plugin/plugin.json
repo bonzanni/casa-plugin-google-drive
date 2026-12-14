@@ -1,0 +1,187 @@
+{
+  "name": "google-drive",
+  "version": "0.1.0",
+  "description": "Google Drive integration for the agent — find, read, file, tidy and share the user's files via per-user OAuth 2.0 through Google's hosted Drive MCP server, with file bytes moved by Google's Workspace CLI. Consent completes through casa's authorization-callback endpoint; the refresh token is persisted in plugin data.",
+  "author": {
+    "name": "Nicola Bonzanni",
+    "url": "https://github.com/bonzanni"
+  },
+  "homepage": "https://github.com/bonzanni/casa-plugin-google-drive",
+  "repository": "https://github.com/bonzanni/casa-plugin-google-drive",
+  "license": "MIT",
+  "keywords": [
+    "casa",
+    "google-drive",
+    "drive",
+    "oauth",
+    "mcp"
+  ],
+  "casa": {
+    "callbacks": [
+      {
+        "name": "oauth"
+      }
+    ],
+    "setupTool": "setup_google_drive",
+    "eraseTool": "erase_google_drive",
+    "eraseDataOnlyTool": "erase_google_drive_data",
+    "provides_tools": [
+      "mcp__plugin_google-drive_google-drive__setup_google_drive",
+      "mcp__plugin_google-drive_google-drive__google_drive_auth_collect",
+      "mcp__plugin_google-drive_google-drive__erase_google_drive",
+      "mcp__plugin_google-drive_google-drive__erase_google_drive_data",
+      "mcp__plugin_google-drive_google-drive__search_files",
+      "mcp__plugin_google-drive_google-drive__list_recent_files",
+      "mcp__plugin_google-drive_google-drive__get_file_metadata",
+      "mcp__plugin_google-drive_google-drive__get_file_permissions",
+      "mcp__plugin_google-drive_google-drive__list_file_revisions",
+      "mcp__plugin_google-drive_google-drive__list_shared_drives",
+      "mcp__plugin_google-drive_google-drive__get_shared_drive_metadata",
+      "mcp__plugin_google-drive_google-drive__get_folder_tree",
+      "mcp__plugin_google-drive_google-drive__read_file_content",
+      "mcp__plugin_google-drive_google-drive__download_file",
+      "mcp__plugin_google-drive_google-drive__send_file_to_chat",
+      "mcp__plugin_google-drive_google-drive__create_file",
+      "mcp__plugin_google-drive_google-drive__upload_file_revision",
+      "mcp__plugin_google-drive_google-drive__edit_text_file",
+      "mcp__plugin_google-drive_google-drive__update_file",
+      "mcp__plugin_google-drive_google-drive__update_files",
+      "mcp__plugin_google-drive_google-drive__copy_file",
+      "mcp__plugin_google-drive_google-drive__trash_file",
+      "mcp__plugin_google-drive_google-drive__share_file",
+      "mcp__plugin_google-drive_google-drive__share_file_by_link",
+      "mcp__plugin_google-drive_google-drive__allow_reading"
+    ],
+    "profiles": {
+      "read": [
+        "search_files",
+        "list_recent_files",
+        "get_file_metadata",
+        "get_file_permissions",
+        "list_file_revisions",
+        "list_shared_drives",
+        "get_shared_drive_metadata",
+        "get_folder_tree",
+        "read_file_content",
+        "download_file",
+        "send_file_to_chat",
+        "allow_reading"
+      ]
+    },
+    "protectedTools": [
+      {
+        "name": "share_file",
+        "summary": "Share the Drive file \"{current_title}\" in \"{current_folder}\" as {role}"
+      },
+      {
+        "name": "share_file_by_link",
+        "summary": "Anyone with the link can open the Drive file \"{current_title}\" in \"{current_folder}\" as {role}"
+      },
+      {
+        "name": "allow_reading",
+        "summary": "Let the assistant read a Drive file from outside your organisation ({tool})"
+      },
+      {
+        "name": "erase_google_drive",
+        "summary": "Deletes the stored sign-in and the plugin's copy of Google's file-transfer program. Does not withdraw Google Drive's access at Google (see the report). Reconnecting needs a new sign-in."
+      },
+      {
+        "name": "erase_google_drive_data",
+        "summary": "Keeps the Google Drive sign-in files and the plugin's copy of Google's file-transfer program. Deletes only what an interrupted transfer left."
+      }
+    ],
+    "resultContract": {
+      "version": 1,
+      "tools": {
+        "setup_google_drive": {
+          "result": "capability",
+          "provides": [
+            "auth_url"
+          ],
+          "delivers": {
+            "auth_url": "operator_link"
+          }
+        },
+        "google_drive_auth_collect": {
+          "result": "safe"
+        },
+        "erase_google_drive": {
+          "result": "safe"
+        },
+        "erase_google_drive_data": {
+          "result": "safe"
+        },
+        "search_files": {
+          "result": "safe"
+        },
+        "list_recent_files": {
+          "result": "safe"
+        },
+        "get_file_metadata": {
+          "result": "safe"
+        },
+        "get_file_permissions": {
+          "result": "safe"
+        },
+        "list_file_revisions": {
+          "result": "safe"
+        },
+        "list_shared_drives": {
+          "result": "safe"
+        },
+        "get_shared_drive_metadata": {
+          "result": "safe"
+        },
+        "get_folder_tree": {
+          "result": "safe"
+        },
+        "read_file_content": {
+          "result": "safe"
+        },
+        "download_file": {
+          "result": "safe"
+        },
+        "send_file_to_chat": {
+          "result": "capability",
+          "provides": [
+            "file"
+          ],
+          "delivers": {
+            "file": "operator_file"
+          },
+          "filename": true
+        },
+        "create_file": {
+          "result": "safe"
+        },
+        "upload_file_revision": {
+          "result": "safe"
+        },
+        "edit_text_file": {
+          "result": "safe"
+        },
+        "update_file": {
+          "result": "safe"
+        },
+        "update_files": {
+          "result": "safe"
+        },
+        "copy_file": {
+          "result": "safe"
+        },
+        "trash_file": {
+          "result": "safe"
+        },
+        "share_file": {
+          "result": "safe"
+        },
+        "share_file_by_link": {
+          "result": "safe"
+        },
+        "allow_reading": {
+          "result": "safe"
+        }
+      }
+    }
+  }
+}

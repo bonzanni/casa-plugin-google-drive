@@ -21,6 +21,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11" # server/vendor is built for CPython 3.11
+      - name: The sign-in library is the release its VERSION names
+        run: |
+          git clone --quiet --depth 1 --branch "v$(cat server/casa_google_signin/VERSION)" \
+            https://github.com/bonzanni/casa-google-signin "$RUNNER_TEMP/casa-google-signin"
+          python "$RUNNER_TEMP/casa-google-signin/tools/vendor.py" check .
       - run: pip install -r server/requirements-dev.txt
       - run: python -m pytest tests -q
 

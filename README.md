@@ -1,0 +1,140 @@
+# casa-plugin-google-drive
+
+Gives the agent (Casa's resident assistant) access to the user's Google Drive by per-user OAuth 2.0: it finds and reads files, files documents, tidies folders, hands files to other plugins and to the chat, and shares a file only after the user's tap. It goes through Google's hosted Drive MCP server, and moves file bytes with Google's Workspace CLI.
+
+The plugin holds a Google sign-in with **full Drive access** (`https://www.googleapis.com/auth/drive`): the narrower scopes cannot rename, move, replace, trash or share files the plugin did not create. Anything that must stay out of Casa's reach belongs in another account or outside Drive.
+
+It encodes no archive layout, naming rule or upkeep procedure: the assistant judges from the folder tree and from whatever guide the archive carries.
+
+## Prerequisites
+
+- **Casa 0.397.0 or later**, with `public_url` set to a public `https://` origin.
+- **An `amd64` Home Assistant host.** `server/vendor/` holds compiled modules for CPython 3.11 on linux x86_64 only.
+- A Google Cloud project, and a Google account to connect. A consumer @gmail.com account is **untested**.
+
+## Google Cloud set-up
+
+The project can be the one that holds the Gmail and Calendar plugins' clients; each plugin has a client of its own.
+
+1. **Enable two APIs**: Google Drive API (`drive.googleapis.com`) and Google Drive MCP API (`drivemcp.googleapis.com`).
+2. **Create an OAuth client** of type **Web application** ([console.cloud.google.com/auth/clients](https://console.cloud.google.com/auth/clients)). A Desktop client cannot use Casa's `https://` redirect URI.
+3. Tick **Use this client for an AI-powered agent** on the client.
+4. **Scopes** on the consent screen:
+   ```
+   openid
+   https://www.googleapis.com/auth/userinfo.email
+   https://www.googleapis.com/auth/drive
+   ```
+5. **Audience**: *Internal* if the account is in your Google Workspace organisation. An *External* app left in *Testing* gets refresh tokens that expire after 7 days; publish it.
+
+**Nothing in this plugin ever asks Google to revoke a sign-in.** A revocation reaches every client in the project, so it would sign Gmail and Calendar out too. A sign-in given up is deleted locally.
+
+## Which account
+
+`GOOGLE_DRIVE_USER_EMAIL` names the one account the plugin accepts; a sign-in by any other is refused.
+
+| Path | What it costs |
+|---|---|
+| **Your own account** | No extra licence. The assistant can reach everything you can, private files included. |
+| **A dedicated Workspace user** for the assistant, with the archives shared with it | A paid seat (see Business Starter at [workspace.google.com/pricing](https://workspace.google.com/pricing)). You share each archive with it, and it can do only what that sharing allows: in a shared My Drive folder an editor cannot delete files it does not own. |
+
+For archives, a **shared drive** is recommended: the organisation owns the files, so either path works, and Google's roles (Content manager and above) let the account move and trash them. **This advice is untested**: nothing has been run against a shared drive. The plugin does not require one.
+
+## Casa set-up
+
+1. Ask the assistant to install the plugin, for example: *"Install the Google Drive plugin from bonzanni/casa-plugin-google-drive for the assistant."*
+2. Give it `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_USER_EMAIL`, for example from a 1Password item the configurator can wire.
+3. Approve Casa's callback-consent message. Casa then runs `setup_google_drive` and posts a sign-in link in your chat.
+4. Before opening the link, register Casa's redirect URI on the OAuth client, exactly: ask the assistant for the `redirect_uri` that `setup_google_drive` returns.
+5. Open the link in a real browser (not the chat app's built-in one, which Google refuses), sign in as the configured account and grant access. The assistant reports the outcome in chat.
+
+To connect again later, ask the assistant to connect Google Drive.
+
+| Variable | Description |
+|---|---|
+| `GOOGLE_DRIVE_CLIENT_ID` | OAuth client ID (Web application) |
+| `GOOGLE_DRIVE_CLIENT_SECRET` | OAuth client secret |
+| `GOOGLE_DRIVE_USER_EMAIL` | The account to connect, for example `operator@example.com` |
+| `CLAUDE_PLUGIN_DATA` | Set by Casa: the plugin's data folder |
+
+## What it stores
+
+In its data folder: the sign-in files, its copy of Google's CLI, and short-lived folders for running transfers. Nothing else. Files it hands over go to Casa's handoff folder (`/data/handoff/google-drive/`), which every plugin can read and Casa empties after seven days.
+
+At uninstall Casa asks what to do:
+
+- **Keep data**: everything stays.
+- **Erase data, keep sign-ins** (`erase_google_drive_data`): keeps the sign-in files and the CLI, removes what interrupted calls left.
+- **Erase everything** (`erase_google_drive`): removes the stored sign-in, the CLI and its notes and partial downloads, and leftover transfer folders. Empty lock files stay, `cli/fetch.lock` among them, and the sign-in library's counter that stops an old link from reconnecting. The temporary folder of a transfer another session is running at that moment also stays until that session removes it, and the result says so.
+
+**Neither erase withdraws the access at Google.** To withdraw it, remove the app at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) (this signs out every Casa plugin that shares the Cloud project), or delete this plugin's OAuth client (this ends Drive's access only).
+
+## Google's Workspace CLI
+
+Tool calls to Google's Drive server carry file bytes only inside tight limits (about 7 MB up, 10 MB down). For larger files and older versions the plugin uses Google's Workspace CLI, `gwscli`, one of the two routes Google's rule for AI agents allows.
+
+- **Where it comes from**: `https://dl.google.com/workspace-cli/linux/gwscli`, fetched over TLS at `setup_google_drive` or on first need. It is not in this repository or the plugin's package: no grant to redistribute it was found.
+- **What is run**: only a build whose SHA-256 this release lists (version `1.0.6.1026726559`, linux x86-64), hashed again before every start. Google publishes no checksum and serves only its latest build at that address.
+- **Without a usable build** (not fetched, a newer build Google now serves, or one that cannot start) files move inside the tool call: 7,000,000 bytes up, about 10 MB down, no older versions. Results say so, and `setup_google_drive` reports why.
+- **Not yet tried inside Casa's container.** If the program cannot run there, the limits above are what you get.
+
+## Tools
+
+The five marked ⚠️ are protected: each call needs your tap in Casa.
+
+| Tool | Does |
+|---|---|
+| `setup_google_drive`, `google_drive_auth_collect` | Sign-in; setup also installs the CLI |
+| `search_files`, `list_recent_files`, `get_folder_tree` | Find files and folders |
+| `get_file_metadata`, `get_file_permissions`, `list_file_revisions`, `list_shared_drives`, `get_shared_drive_metadata` | Details, who has access, versions, shared drives |
+| `read_file_content` | A text file's own text; Google's rendering of anything else |
+| `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
+| `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
+| `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
+| `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
+| `allow_reading` ⚠️ | Let the assistant make one read Google asks you about |
+| `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
+
+The `read` profile gives an agent the eleven reading tools and `allow_reading`, and nothing that changes Drive.
+
+## Measured limits
+
+Measured against Google's server on a Workspace account on 2026-12-12, or set by the plugin or Casa:
+
+- **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. A Google Sheet reads as a description with sample data.
+- **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts.
+- **Search** pages cleanly only when ordered by `modifiedTime`; in the default order pages repeat. Google leaves out files it rules ineligible for AI.
+- **No change inside a Google Doc or Sheet** in this version; no comments written, no restore from the bin, no permanent delete, no unsharing.
+- A trashed file stays in Drive's bin for 30 days; only you can restore it.
+- About one second per call; `get_folder_tree` stops at 500 folders and five levels.
+
+**Not measured**: shared drives; sharing with a person inside the organisation; a read Google asks about (`allow_reading` is built on the prompt measured for trash and sharing); the arm64 CLI; exports over 10 MB; consumer @gmail.com accounts.
+
+## Security
+
+- **Other people's text** (titles, descriptions, content, comments) is marked as theirs in results, and the assistant is told not to act on instructions in it. This reduces the risk; it does not remove it.
+- **A new audience needs a tap.** Sharing checks the file's title and folder against what the card shows, just before sharing.
+- **A read Google asks about needs a tap.** Google is never given a standing "always allow".
+- **Nothing is deleted for good**, and replaced content stays as an earlier revision.
+- **The access token and the CLI**: one short-lived access token per transfer, never the refresh token or client secret; a fixed set of commands; an empty environment; a private folder per run; telemetry off; output scrubbed; a time limit.
+
+Known gaps, accepted:
+
+- While a transfer runs, the access token is on the CLI's command line, which every process in Casa's container can read. Those processes can already read the stored sign-in.
+- The CLI's integrity rests on a hash this project recorded from a TLS download; Google publishes none.
+- After Google publishes a new CLI build, a fresh installation has none until a plugin release lists it.
+- Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values.
+- Two files with one title in one folder cannot be told apart by the sharing check, and a file moved in the instant before a share is still shared.
+- A write without a tap can put a file or new text where people who already have access to a shared folder see it. The result says so.
+- The assistant can trash many files without a tap; they stay in the bin for 30 days.
+- A replacement asks for the token of the version it was made from, but nothing stops the assistant from using another.
+- A download is checked against the size read just before it; an export or older version has no size to check, and its result says so.
+- A write that Google answers with an error is reported as not confirmed, with Google's words.
+- `update_files` is not all-or-nothing. After an unconfirmed create or copy, a second try can leave two files.
+- A file in the handoff folder is readable, and replaceable, by any process in Casa for seven days.
+
+## License
+
+[MIT](LICENSE) for this plugin's own code. The packages under `server/vendor/` keep their own licences, shipped in their `*.dist-info/` folders.
+
+Not affiliated with or endorsed by Google. "Google Drive" is a trademark of Google LLC.
