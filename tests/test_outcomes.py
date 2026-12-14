@@ -30,6 +30,7 @@ REQUIRED = {"create_file": ("id", "mimeType"), "update_file": ("id", "mimeType")
             "upload_file_revision": ("fileEtag", "id")}
 STALE = "The provided etag does not match the item's current etag."
 SENTINEL = "SENTINEL-TOKEN"
+DEEP = "[" * 5_000 + "]" * 5_000     # JSON nested deeper than Python reads
 
 
 def load(name):
@@ -157,7 +158,8 @@ def test_each_row_of_the_cli_table():
     for run in (cli(stdout="Done.\n"), cli(stdout=""), cli(stdout=printed + "Done.\n"),
                 cli(stdout=padded, stdout_cut=True), cli(stdout=printed, stdout_cut=True),
                 cli(stdout=printed[:-2]), cli(stdout="[" + printed + "]"), cli(stdout="{}"), cli(stdout="5"),
-                cli("cli_create")):
+                cli("cli_create"), cli(stdout=DEEP), cli(stdout="[" * 5_000 + printed + "]" * 5_000),
+                cli(stdout='{"id": ' * 5_000 + '"a"' + "}" * 5_000)):
         assert run.ok
         assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed()
     # Exit status 0 and the receipt, from a run nothing says reached the program: that is not Google's receipt.
@@ -315,7 +317,7 @@ def test_not_done_comes_only_from_the_closed_list():
     receipt = load("cli_revision")["stdout"]
     states = itertools.product((True, False), (True, False), (None, -9, -1, 0, 1, 2, 127), (True, False),
                                ("", receipt, receipt[:-2], "Done.\n"), (True, False),
-                               ("", "reading input", '{"error": {"message": "No."'), (True, False))
+                               ("", "reading input", '{"error": {"message": "No."', " \n"), (True, False))
     seen = set()
     for started, timed_out, exit_code, reached, stdout, stdout_cut, stderr, stderr_cut in states:
         run = cli(started=started, timed_out=timed_out, exit_code=exit_code, reached=reached, stdout=stdout,
@@ -327,7 +329,7 @@ def test_not_done_comes_only_from_the_closed_list():
             expected = not_confirmed()
         elif exit_code == 0 and reached:
             expected = done(json.loads(receipt)) if stdout == receipt and not stdout_cut else not_confirmed()
-        elif reached and stderr and not (stderr_cut and stderr.startswith("{")):
+        elif reached and stderr.strip() and not (stderr_cut and stderr.startswith("{")):
             expected = not_confirmed(stderr, go_on=True, said_by=PROGRAM)
         else:
             expected = not_confirmed()
@@ -416,6 +418,26 @@ def test_the_words_of_a_failed_run():
     for broken in (printed[:-2], "\n " + printed[:-2], "[" + printed):
         assert outcomes.cli_words(cli(exit_code=1, stderr=broken, stderr_cut=True)) == ""
     assert outcomes.cli_words(cli(exit_code=1, stderr="", stderr_cut=True)) == ""
+    # Nor JSON nested too deep to read through, cut or not: too deep to read (5,000), or read and too deep to
+    # filter (600). The token inside would go out with it.
+    for depth, stderr_cut in itertools.product((600, 5_000), (False, True)):
+        nested = "[" * depth + json.dumps({"etag": SENTINEL}) + "]" * depth
+        for stderr in (nested, DEEP, "\n " + nested):
+            run = cli(exit_code=1, stderr=stderr, stderr_cut=stderr_cut)
+            assert outcomes.cli_words(run) == ""
+            assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed()
+    # The same token in JSON Python does read through is taken out, and the rest is passed on.
+    shallow = "[" * 50 + json.dumps({"etag": SENTINEL, "message": "No."}) + "]" * 50
+    assert outcomes.cli_words(cli(exit_code=1, stderr=shallow)) == "[" * 50 + '{"message": "No."}' + "]" * 50
+
+
+def test_a_stderr_of_blanks_is_nothing_usable():
+    for stderr, stderr_cut in itertools.product(("\n", " ", "\r\n\t  \n"), (False, True)):
+        run = cli(exit_code=1, stderr=stderr, stderr_cut=stderr_cut)
+        assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed()
+    # Words with blanks around them are passed on as they came.
+    assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr="\n reading input\n")) == (
+        not_confirmed("\n reading input\n", go_on=True, said_by=PROGRAM))
 
 
 def test_standard_output_is_never_passed_on():

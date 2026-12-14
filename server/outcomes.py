@@ -106,8 +106,10 @@ def cli_words(run: CliRun) -> str:
         return ""           # the text is then Python's or the launcher's, not the program's
     try:
         return json.dumps(content.without_tokens(json.loads(run.stderr)))
-    except (ValueError, RecursionError):
-        pass
+    except RecursionError:
+        return ""           # JSON nested too deep to read through cannot be filtered either
+    except ValueError:
+        pass                # no JSON: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
     return run.stderr
@@ -157,9 +159,9 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
             return _NOTHING_USABLE
         return _of_answer(write, printed, sent_bytes)
     words = cli_words(run)
-    if words:
+    if words.strip():
         return Written(Outcome.NOT_CONFIRMED, None, words, True, _PROGRAM)
-    return _NOTHING_USABLE          # nothing that can be passed on, a stderr of cut JSON included
+    return _NOTHING_USABLE          # no words that can be passed on: none, blanks, JSON that cannot be filtered
 
 
 def _of_answer(write: str, answer, sent_bytes: int | None) -> Written:
