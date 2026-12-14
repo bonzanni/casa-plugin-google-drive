@@ -60,7 +60,8 @@ class CliRun:
     stderr_cut: bool
     timed_out: bool
     reached: bool               # the launcher's mark: the program took the process over
-    not_started: str            # "" | "exec" (says something about the build) | "parent" | "launch"
+    not_started: str            # "" | "exec" (says something about the build) | "parent" | "launch"; and
+                                # "changed", which file_bytes gives a build whose file changed: no run was made
 
     @property
     def ok(self) -> bool:

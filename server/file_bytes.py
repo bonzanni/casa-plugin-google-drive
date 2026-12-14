@@ -207,8 +207,9 @@ class FileBytes:
             raise DownloadFailed(OLD_REVISION_NEEDS_CLI.format(reason=reason))
         try:
             return Downloaded(await self._call_download(facts, export_mime, confirm), "tool call", reason)
-        except GoogleToolError as refusal:
-            raise DownloadFailed(f"{refusal} {FALLBACK_NOTE.format(reason=reason)}") from None
+        except (GoogleToolError, DownloadFailed) as said:
+            # Google's refusal, or an answer with no content: either way it went by tool call, and why.
+            raise DownloadFailed(f"{said} {FALLBACK_NOTE.format(reason=reason)}") from None
 
     async def text_bytes(self, facts: FileFacts, *, confirm: str = "none") -> bytes:
         """A text file's bytes, by tool call."""

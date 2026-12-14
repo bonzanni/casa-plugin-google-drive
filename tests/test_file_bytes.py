@@ -841,9 +841,11 @@ def test_an_answer_without_readable_content_is_not_a_download(rig_of):
                    dict(DOWNLOAD_ANSWER, content=5), dict(DOWNLOAD_ANSWER, content="not base64!"),
                    dict(DOWNLOAD_ANSWER, content="IyBO!b3Rl"), dict(DOWNLOAD_ANSWER, content=None)):
         rig.google.answers["download_file_content"] = [answer, answer]
+        # A handoff file that fell to the tool call: the failure says that it did, and why.
         with pytest.raises(DownloadFailed) as failed:
             download(rig)
-        assert str(failed.value) == file_bytes.NO_CONTENT
+        assert str(failed.value) == f"{file_bytes.NO_CONTENT} {FALLBACK_NOTE.format(reason=FETCH_FAILED)}"
+        # A text file always goes by tool call: nothing fell anywhere.
         with pytest.raises(DownloadFailed) as failed:
             run(lambda: rig.files.text_bytes(FACTS))
         assert str(failed.value) == file_bytes.NO_CONTENT
@@ -1504,6 +1506,34 @@ def test_what_the_first_attempt_left_is_not_the_download(rig):
     (rig.seen / "turn").unlink()
     rig.plan(first_then(rig, left_behind, serves(CURRENT)))
     assert download(rig) == Downloaded(CURRENT, "cli", "")
+
+
+def test_a_leftover_that_cannot_be_removed_is_not_run_again(rig, monkeypatch):
+    # The first attempt writes bytes and reports 401, and what it left cannot be removed. A second
+    # attempt that ended well without writing would hand on the first one's bytes as its own:
+    # so there is no second attempt.
+    rig.known()
+    events = rig.spy(monkeypatch)
+    left_behind = [["put", "destinationPath", OLD.hex()], *REFUSES_THE_TOKEN]
+    rig.plan(first_then(rig, left_behind, [["write", OUT, CLI_DOWNLOADED]]))
+    unlink, kept = Path.unlink, []
+
+    def stays(path, *args, **kwargs):
+        if path.name == "download" and rig.data / "runs" in path.parents:
+            kept.append(path.read_bytes())
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(path))
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", stays)
+        with pytest.raises(DownloadFailed) as failed:
+            download(rig)
+    # The first run's words, one start, no refresh, nothing by tool call.
+    assert str(failed.value) == UNAUTHORIZED and not isinstance(failed.value, DownloadTooBig)
+    assert kept == [OLD]                                # the removal was tried, once, and what was there stayed
+    assert kinds(events) == ["token", "ready", "start"] and rig.signin.asked == [False]
+    assert len(rig.transfers()) == 1 and rig.google.calls == []
+    assert rig.notes() == [] and rig.folders() == []
 
 
 @pytest.mark.parametrize("case", ["a 401 error line and then the time limit", "a 401 error line and then a signal",
