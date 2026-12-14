@@ -1447,7 +1447,7 @@ def test_a_run_folder_is_private_and_removed(tmp_path, monkeypatch):
         thread.join(10)
         assert not thread.is_alive() and len(second) == 1 and not second[0].exists()
         # A sweep by this very session leaves its own live folder.
-        assert dirs.sweep() == 1 and folder.is_dir()
+        assert dirs.sweep() == (1, []) and folder.is_dir()
     assert not folder.exists()
     assert sorted(p.name for p in (tmp_path / "runs").iterdir()) == ["common.lock"]
 
@@ -1474,7 +1474,7 @@ def test_a_run_folder_is_private_and_removed(tmp_path, monkeypatch):
         (folder / "download").write_bytes(b"x")
     monkeypatch.setattr(shutil, "rmtree", real)
     assert folder.is_dir()
-    assert dirs.sweep() == 0 and not folder.exists()
+    assert dirs.sweep() == (0, []) and not folder.exists()
 
 
 HOLDER = """
@@ -1523,8 +1523,8 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from pathlib import Path
 import cli_run
-left = cli_run.RunDirs(Path(sys.argv[2])).sweep()
-(Path(sys.argv[3]) / "swept").write_text(str(left))
+left, stuck = cli_run.RunDirs(Path(sys.argv[2])).sweep()
+(Path(sys.argv[3]) / "swept").write_text(f"{left} {stuck}")
 """
 
 
@@ -1549,7 +1549,7 @@ def test_the_sweep_never_meets_a_folder_not_locked_yet(tmp_path, held):
         assert folder.is_dir()
         (flags / "lock").touch()                        # the helper goes on: locks the folder, lets go
         assert sweeper.wait(timeout=20) == 0
-        assert (flags / "swept").read_text() == "1"     # one folder, left: its session holds it
+        assert (flags / "swept").read_text() == "1 []"  # one folder, left: its session holds it
         wait_for((flags / f"{held}.inside").exists, "the helper to be inside its folder")
         assert folder.is_dir()
         (flags / "leave").touch()
@@ -1576,7 +1576,7 @@ def test_the_sweep_leaves_a_live_sessions_folder(tmp_path):
         killed.kill()                                   # its lock goes with it; its folder stays
         killed.wait()
         assert folders(data) == sorted([live, dead])
-        assert RunDirs(data).sweep() == 1               # one left: the live session's
+        assert RunDirs(data).sweep() == (1, [])         # one left: the live session's
         assert folders(data) == [live]
         # Nothing was signalled: the session and its child are still running.
         child = int((flags / "child.pid").read_text())
@@ -1585,10 +1585,78 @@ def test_the_sweep_leaves_a_live_sessions_folder(tmp_path):
         assert alive.wait(timeout=20) == 0
         assert (flags / "child.usable").read_text() == "True"
         assert folders(data) == []
-        assert RunDirs(data).sweep() == 0
+        assert RunDirs(data).sweep() == (0, [])
     finally:
         for process in (alive, killed):
             process.kill()
             process.wait()
     # A data folder with no runs yet: nothing to sweep, and no error.
-    assert RunDirs(tmp_path / "fresh").sweep() == 0
+    assert RunDirs(tmp_path / "fresh").sweep() == (0, [])
+
+
+def test_the_sweep_names_a_folder_nobody_holds_that_will_not_go(tmp_path):
+    """What a session that is gone left and the system will not delete is still on disk after the sweep. It
+    is not a live session's, so it is not counted with those: it is named, with the system's words."""
+    assert os.geteuid() != 0, "a folder's mode does not stop the superuser"
+    dirs = RunDirs(tmp_path)
+    runs = tmp_path / "runs"
+    with dirs.new():
+        pass
+    plain, closed, mixed, unreadable = (runs / name for name in ("a-plain", "b-closed", "c-mixed", "d-unreadable"))
+    for folder in (plain, closed, unreadable):
+        folder.mkdir()
+        (folder / "upload").write_bytes(b"staged")
+    # Two parts, each with something that goes and something that does not. In whatever order the system
+    # lists them, a removal that stopped at its first failure would leave the second part's upload.
+    parts = [mixed / "one", mixed / "two"]
+    for part in parts:
+        (part / "deep").mkdir(parents=True)
+        (part / "deep" / "log").write_text("the program's log")
+        (part / "upload").write_bytes(b"staged")
+    locked = [closed, unreadable, *(part / "deep" for part in parts)]
+    closed.chmod(0o500)                 # nothing in it can be removed
+    for part in parts:
+        (part / "deep").chmod(0o500)    # a part of it cannot
+    unreadable.chmod(0o000)             # it cannot even be opened
+    stuck = ["runs/b-closed (Permission denied)", "runs/c-mixed (Permission denied)",
+             "runs/d-unreadable (Permission denied)"]
+    try:
+        with dirs.new() as live:
+            # In a thread, so that a sweep that had to wait for this session's own folder fails here.
+            swept = []
+            thread = threading.Thread(target=lambda: swept.append(dirs.sweep()), daemon=True)
+            thread.start()
+            thread.join(10)
+            assert swept == [(1, stuck)]
+            assert live.is_dir()
+        # As much as goes has gone; the rest is as it was.
+        assert not plain.exists() and (closed / "upload").read_bytes() == b"staged"
+        assert [(part / "upload").exists() for part in parts] == [False, False]
+        assert all((part / "deep" / "log").exists() for part in parts)
+        assert dirs.sweep() == (0, stuck)               # and it is named at every sweep, for as long as it stays
+        assert str(tmp_path) not in "".join(stuck)      # never a path
+    finally:
+        for folder in locked:
+            folder.chmod(0o700)
+    assert dirs.sweep() == (0, []) and sorted(p.name for p in runs.iterdir()) == ["common.lock"]
+
+
+def test_a_folder_its_session_removed_while_the_sweep_passed_is_not_named(tmp_path, monkeypatch):
+    """A transfer removes its own folder outside the common lock. One that is gone by the time the sweep
+    comes to it was not left behind, and nothing kept it."""
+    dirs = RunDirs(tmp_path)
+    with dirs.new():
+        pass
+    folder = tmp_path / "runs" / "ended-just-now"
+    folder.mkdir()
+    opened = os.open
+
+    def removed_first(path, flags, *more, **given):
+        if Path(path) == folder:
+            folder.rmdir()                              # its session, ending
+        return opened(path, flags, *more, **given)
+
+    monkeypatch.setattr(cli_run.os, "open", removed_first)
+    assert dirs.sweep() == (0, [])
+    monkeypatch.undo()
+    assert not folder.exists()

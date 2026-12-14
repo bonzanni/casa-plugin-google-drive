@@ -7,8 +7,10 @@ in the data folder, the text the erase returns, whether a lock still excludes, a
 erasing session is ended.
 """
 import asyncio
+import errno
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -21,13 +23,13 @@ from casa_google_signin import NotConnected
 import file_bytes
 import server
 from builds_standin import Source, wait_for
-from cli_builds import NOT_FETCHED, Build, Builds, NoBuild
+from cli_builds import FETCH_FAILED, NOT_FETCHED, Build, Builds, NoBuild
 from cli_run import RunDirs
 from drive_config import CONFIG
 from file_bytes import Downloaded, FileBytes
 from helpers import run
 from outcomes import Outcome
-from test_file_bytes import BUILD, FACTS, NOTES, PLATFORM, SIX, SignIn, serves
+from test_file_bytes import BUILD, FACTS, NOTES, OUT, PLATFORM, SIX, VERSION, SignIn, serves
 
 T = CONFIG.texts
 SHA = hashlib.sha256(BUILD).hexdigest()
@@ -183,7 +185,7 @@ def test_after_the_full_erase_the_next_transfer_fetches_and_hashes_anew(data, fa
     program = put_the_cli(data)
     seen = data.parent / "seen"
     seen.mkdir()
-    plan = [["args_add", str(seen / "starts")], *serves(NOTES)]
+    plan = [["args_add", str(seen / "starts")], ["on", "version", [["write", OUT, VERSION]], serves(NOTES)]]
     source = Source(BUILD)
     builds = Builds(data, table={PLATFORM: {SHA: "9.9.9"}}, platform=PLATFORM, fetch=source)
     monkeypatch.setattr(server, "_builds", builds)
@@ -201,10 +203,35 @@ def test_after_the_full_erase_the_next_transfer_fetches_and_hashes_anew(data, fa
     monkeypatch.setattr(builds, "ready", lambda build: hashed.append(build.sha256) or ready(build))
 
     assert run(lambda: files.download(FACTS)) == Downloaded(NOTES, "cli", "")
-    assert source.fetches == 1 and hashed == [SHA]
+    assert source.fetches == 1 and hashed == [SHA, SHA]     # hashed before each of its two starts
     assert program.read_bytes() == BUILD
+    # The process has forgotten that it saw this build start: the fetched build is asked for its version,
+    # with no token, before it carries the transfer.
     starts = [json.loads(line) for line in (seen / "starts").read_text().splitlines()]
-    assert len(starts) == 2
+    assert [arguments[:2] for arguments in starts] == [["drive", "download_file_content"], ["version"],
+                                                       ["drive", "download_file_content"]]
+    assert builds.has_started(Build(program, SHA, "9.9.9"))
+
+
+def test_after_the_full_erase_a_download_that_failed_is_forgotten(data, fake, leak_guard, monkeypatch):
+    """Guard 7's other memory: a process whose own download failed fetches again after a full erase."""
+    program = data / "cli" / f"gwscli-{SHA}"
+    seen = data.parent / "seen"
+    seen.mkdir()
+    plan = [["args_add", str(seen / "starts")], ["on", "version", [["write", OUT, VERSION]], serves(NOTES)]]
+    source = Source(BUILD, declared=len(BUILD) + 1)
+    builds = Builds(data, table={PLATFORM: {SHA: "9.9.9"}}, platform=PLATFORM, fetch=source)
+    monkeypatch.setattr(server, "_builds", builds)
+    files = FileBytes(SignIn(leak_guard), fake, builds, server._run_dirs)
+    assert builds.ensure() == NoBuild(FETCH_FAILED) and builds.ensure() == NoBuild(FETCH_FAILED)
+    assert source.fetches == 1                      # remembered: not fetched again
+
+    assert erased("erase_google_drive")["erasure"] == "complete"
+    assert builds.have() == NoBuild(NOT_FETCHED)
+    source.declared = len(BUILD)
+    Path(f"{program}.plan").write_text(json.dumps(plan))
+    assert run(lambda: files.download(FACTS)) == Downloaded(NOTES, "cli", "")
+    assert source.fetches == 2 and program.read_bytes() == BUILD
 
 
 @pytest.mark.parametrize("tool", ["erase_google_drive", "erase_google_drive_data"])
@@ -250,15 +277,19 @@ def test_an_erase_that_waits_for_the_fetch_lock_holds_up_no_time_limit(data, fak
 
 # ── The data erase ────────────────────────────────────────────────────────────────────────────────
 
-def test_the_data_erase_keeps_the_sign_in_and_the_build(data, sessions):
+def test_the_data_erase_keeps_the_sign_in_and_the_build(data, sessions, leak_guard):
     program = put_the_cli(data)
     run_folder(data, "abandoned")
     live = run_folder(data, "live")
     transfer = sessions(live, "folder")
     transfer.wait_until_it_holds()
     signed_in = (data / "oauth_token.json").read_bytes()
+    # Guard 8: this erase keeps the sign-in, so a token is still there to leak into what it returns.
+    token = server._signin.access_token()
+    leak_guard.remember(token.reveal())
 
     result = erased("erase_google_drive_data")
+    leak_guard.check(json.dumps(result))
     assert result == {"erasure": "complete", "report": result["report"]}
     assert result["report"].startswith(T.erase_data_done)
     assert program.read_bytes() == BUILD             # the build and the notes about builds are kept
@@ -267,6 +298,208 @@ def test_the_data_erase_keeps_the_sign_in_and_the_build(data, sessions):
     assert listing(data / "runs") == {"common.lock", "live"} and listing(live) == {"upload"}
     assert (data / "oauth_token.json").read_bytes() == signed_in
     server._signin.require()                        # still signed in
+
+
+# ── What will not delete makes the erase incomplete, never an error ─────────────────────────────────
+#
+# "complete" is the library's promise that nothing of the kind is left, and Casa removes the plugin on it. The
+# library's walk keeps `cli/` and `runs/` whole, so what is left inside them is the plugin's to say. And the
+# plugin's clean-up runs just before that walk: an error out of it would stop the walk, with the stored
+# sign-in still on disk.
+
+FULL, DATA = "erase_google_drive", "erase_google_drive_data"
+INCOMPLETE = {FULL: T.erase_incomplete, DATA: T.erase_data_incomplete}
+
+
+def signed_in_still(data: Path) -> bool:
+    return (data / "oauth_token.json").exists()
+
+
+def incomplete(tool: str, *items: str) -> dict:
+    return {"erasure": "incomplete", "report": INCOMPLETE[tool].format(items=", ".join(items))}
+
+
+def test_the_sentences_of_an_incomplete_erase():
+    assert T.erase_incomplete.startswith("The erase is not complete: could not delete {items}. Run it again;")
+    assert T.erase_data_incomplete == "The erase is not complete: could not delete {items}. Run it again."
+    assert CONFIG.erase.report_note == ""        # a note would have to follow the plugin's sentence as well
+    assert server.ALSO_LEFT == "Also not deleted: {items}."
+
+
+def test_a_full_erase_that_cannot_delete_something_in_cli_is_incomplete(data, leak_guard):
+    put_the_cli(data)
+    run_folder(data, "abandoned")
+    folder = data / "cli" / "not-the-plugins"       # the plugin makes no folder in cli/, and removes none
+    folder.mkdir()
+    (folder / "file").write_text("kept")
+    leak_guard.remember(server._signin.access_token().reveal())
+
+    result = erased(FULL)                           # an answer, not an error
+    leak_guard.check(json.dumps(result))
+    assert result == incomplete(FULL, "cli/not-the-plugins (Is a directory)")
+    assert str(data) not in result["report"]        # never the data folder's path
+    # Everything else went: the rest of cli/, the run folder, and above all the stored sign-in.
+    assert listing(data / "cli") == {"fetch.lock", "not-the-plugins"}
+    assert listing(data / "runs") == {"common.lock"}
+    assert not signed_in_still(data) and listing(data) <= KEPT
+    with pytest.raises(NotConnected):
+        server._signin.require()
+    # Run again, as the report says, once the folder is out of the way: complete.
+    (folder / "file").unlink()
+    folder.rmdir()
+    again = erased(FULL)
+    assert again["erasure"] == "complete" and again["report"].startswith(T.erase_done)
+    assert listing(data / "cli") == {"fetch.lock"}
+
+
+# What the plugin's own clean-up of `cli/` meets as a whole: (what is arranged, the item the report names).
+def cli_is_a_file(data: Path, monkeypatch) -> None:
+    (data / "cli").write_text("not a folder")
+
+
+def removal_fails_with_a_path(data: Path, monkeypatch) -> None:
+    def fails():
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(data / "cli" / "x"))
+    monkeypatch.setattr(server._builds, "remove_all", fails)
+    monkeypatch.setattr(server._builds, "sweep_partials", fails)
+
+
+def removal_breaks(data: Path, monkeypatch) -> None:
+    def breaks():
+        raise RuntimeError(f"broken at {data}/cli/x")
+    monkeypatch.setattr(server._builds, "remove_all", breaks)
+    monkeypatch.setattr(server._builds, "sweep_partials", breaks)
+
+
+CLI_FAILS = {
+    "cli is not a folder": (cli_is_a_file, "cli (File exists)"),
+    "the removal fails, with a path in its error": (removal_fails_with_a_path, "cli (Permission denied)"),
+    "the removal breaks": (removal_breaks, "cli (RuntimeError)"),
+}
+
+
+@pytest.mark.parametrize("case", list(CLI_FAILS))
+@pytest.mark.parametrize("tool", [FULL, DATA])
+def test_an_erase_whose_clean_up_of_cli_fails_is_incomplete_and_goes_on(data, leak_guard, monkeypatch, tool, case):
+    """The review's probe: with `remove_all` raising, the tool raised, and `oauth_token.json` was still on disk
+    with only the epoch raised."""
+    arrange, item = CLI_FAILS[case]
+    if case != "cli is not a folder":
+        put_the_cli(data)
+    run_folder(data, "abandoned")
+    leak_guard.remember(server._signin.access_token().reveal())
+    arrange(data, monkeypatch)
+
+    result = erased(tool)
+    leak_guard.check(json.dumps(result))
+    assert result == incomplete(tool, item)
+    assert str(data) not in result["report"] and "/cli/x" not in result["report"]
+    # The rest of the erase happened: the run folders were swept and the library's walk ran.
+    assert listing(data / "runs") == {"common.lock"}
+    assert signed_in_still(data) is (tool == DATA) and listing(data) <= KEPT | {"oauth_token.json"}
+    if tool == FULL:
+        with pytest.raises(NotConnected):
+            server._signin.require()
+    else:
+        server._signin.require()
+
+
+@pytest.mark.parametrize("tool", [FULL, DATA])
+def test_an_erase_whose_sweep_of_the_run_folders_fails_is_incomplete_and_goes_on(data, leak_guard, tool):
+    program = put_the_cli(data)
+    (data / "runs").write_text("not a folder")
+    leak_guard.remember(server._signin.access_token().reveal())
+
+    result = erased(tool)
+    leak_guard.check(json.dumps(result))
+    assert result == incomplete(tool, "runs (File exists)") and str(data) not in result["report"]
+    # The rest of the erase happened: the clean-up of cli/ before it, and the library's walk after it.
+    assert not (data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part").exists()
+    assert program.exists() is (tool == DATA) and signed_in_still(data) is (tool == DATA)
+    (data / "runs").unlink()
+    assert erased(tool)["erasure"] == "complete"
+
+
+# A run folder nobody holds that will not delete: (the mode it is left in, what stays in it).
+STUCK = {"nothing in it can be removed": 0o500, "it cannot be opened": 0o000}
+
+
+@pytest.mark.parametrize("case", list(STUCK))
+@pytest.mark.parametrize("tool", [FULL, DATA])
+def test_a_run_folder_nobody_holds_that_will_not_delete_makes_the_erase_incomplete(data, sessions, leak_guard, tool,
+                                                                                 case):
+    """A staged upload still on disk is not "complete", and it is no live transfer's either: nobody will
+    remove it later, so `left` does not say so."""
+    assert os.geteuid() != 0, "a folder's mode does not stop the superuser"
+    program = put_the_cli(data)
+    run_folder(data, "abandoned")
+    stuck = run_folder(data, "stuck")
+    stuck.chmod(STUCK[case])
+    leak_guard.remember(server._signin.access_token().reveal())
+    try:
+        result = erased(tool)
+        leak_guard.check(json.dumps(result))
+        assert result == incomplete(tool, "runs/stuck (Permission denied)")
+        assert "left" not in result and str(data) not in result["report"]
+        assert listing(data / "runs") == {"common.lock", "stuck"}
+        # The rest of the erase happened.
+        assert signed_in_still(data) is (tool == DATA) and program.exists() is (tool == DATA)
+        assert not (data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part").exists()
+
+        # With a transfer of another session running as well: both are said, each for what it is.
+        live = run_folder(data, "live")
+        transfer = sessions(live, "folder")
+        transfer.wait_until_it_holds()
+        both = erased(tool)
+        assert both["erasure"] == "incomplete" and "runs/stuck (Permission denied)" in both["report"]
+        assert "runs/live" not in both["report"] and listing(live) == {"upload"}
+        assert both.get("left") == (server.RUN_LEFT if tool == FULL else None)
+        transfer.release()
+    finally:
+        stuck.chmod(0o700)
+    again = erased(tool)
+    assert again["erasure"] == "complete" and "left" not in again
+    assert listing(data / "runs") == {"common.lock"}
+
+
+def test_a_data_erase_that_cannot_delete_a_partial_download_is_incomplete(data, leak_guard):
+    assert os.geteuid() != 0, "a folder's mode does not stop the superuser"
+    put_the_cli(data)
+    run_folder(data, "abandoned")
+    signed_in = (data / "oauth_token.json").read_bytes()
+    leak_guard.remember(server._signin.access_token().reveal())
+    (data / "cli" / "fetch.lock").touch()
+    (data / "cli").chmod(0o500)                     # nothing can be removed from it
+    try:
+        result = erased(DATA)
+    finally:
+        (data / "cli").chmod(0o700)
+    leak_guard.check(json.dumps(result))
+    assert result == incomplete(DATA, "cli (Permission denied)")
+    assert (data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part").exists()
+    assert listing(data / "runs") == {"common.lock"} and (data / "oauth_token.json").read_bytes() == signed_in
+    server._signin.require()
+    assert erased(DATA)["erasure"] == "complete"
+    assert not (data / "cli" / "fetch-11673751-0a1b2c3d4e5f6a7b.part").exists()
+
+
+def test_what_the_plugin_left_is_added_to_what_the_library_left(data, leak_guard, monkeypatch):
+    """Both could not delete something: the library's report stays as it is, and the plugin's part follows it."""
+    put_the_cli(data)
+    folder = data / "cli" / "not-the-plugins"
+    folder.mkdir()
+    theirs = {"erasure": "incomplete", "report": T.erase_incomplete.format(items="notes (Permission denied)")}
+
+    def library_erase(*, keep_sign_in, before_delete):
+        before_delete()
+        return dict(theirs)
+    monkeypatch.setattr(server._signin, "erase", library_erase)
+    assert erased(FULL) == {"erasure": "incomplete", "report": theirs["report"] + " "
+                            + server.ALSO_LEFT.format(items="cli/not-the-plugins (Is a directory)")}
+    # An erase that changed nothing (the library answered before the plugin's clean-up) is passed on as it is.
+    busy = {"erasure": "incomplete", "report": T.erase_busy}
+    monkeypatch.setattr(server._signin, "erase", lambda *, keep_sign_in, before_delete: dict(busy))
+    assert erased(FULL) == busy and erased(DATA) == busy
 
 
 # ── Neither erase removes the fetch lock ──────────────────────────────────────────────────────────

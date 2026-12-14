@@ -1440,6 +1440,101 @@ def test_setup_tries_again_what_failed_and_only_that(tmp_path):
     assert source.fetches == 5
 
 
+# --- the full erase's part ---------------------------------------------------------------------
+
+def filled(tmp_path) -> tuple[Builds, Build]:
+    """A cli folder as fetches leave it: the listed build, an unlisted one, a note of each kind and a partial
+    download; and the object that fetched the listed build, which has seen it start."""
+    builds = make(tmp_path, Source(LISTED))
+    build = builds.ensure()
+    builds.note_started(build)
+    builds.note_start_failure(build, "exit status 126")
+    put(build_path(tmp_path, OTHER), OTHER)
+    put(unlisted_note(tmp_path), b"{}")
+    leftover(tmp_path, b"the first bytes", 99)
+    return builds, build
+
+
+def test_remove_all_takes_everything_but_the_lock(tmp_path):
+    builds, build = filled(tmp_path)
+    lock = cli(tmp_path) / "fetch.lock"
+    locked = lock.stat().st_ino
+    assert len(held(tmp_path)) == 5
+    assert builds.remove_all() == []
+    assert held(tmp_path) == [] and lock.stat().st_ino == locked
+    assert builds.remove_all() == []                    # nothing to remove is nothing left
+    # A data folder with no cli folder yet: nothing to remove, and no error.
+    assert make(tmp_path / "fresh", Source(LISTED)).remove_all() == []
+
+
+def test_remove_all_forgets_what_this_object_remembered(tmp_path):
+    """After a full erase the next transfer goes through every step anew: the fetch, and the `version` run."""
+    builds, build = filled(tmp_path)
+    assert builds.has_started(build)
+    builds.remove_all()
+    assert not builds.has_started(build) and builds.have() == NoBuild(NOT_FETCHED)
+    # A download of its own that failed.
+    source = Source(LISTED, declared=len(LISTED) + 1)
+    failed = make(tmp_path / "failed", source)
+    assert failed.ensure() == NoBuild(FETCH_FAILED) and failed.ensure() == NoBuild(FETCH_FAILED)
+    assert source.fetches == 1                          # remembered: not fetched again
+    assert failed.remove_all() == []
+    assert failed.have() == NoBuild(NOT_FETCHED)
+    source.declared = len(LISTED)
+    assert failed.ensure() == the_build(tmp_path / "failed") and source.fetches == 2
+
+
+def test_remove_all_names_what_would_not_go_and_takes_the_rest(tmp_path):
+    assert os.geteuid() != 0, "a folder's mode does not stop the superuser"
+    builds, build = filled(tmp_path)
+    folder = cli(tmp_path) / "not-the-plugins"          # the plugin makes no folder here, and removes none
+    folder.mkdir()
+    (folder / "file").write_text("kept")
+    assert builds.remove_all() == ["cli/not-the-plugins (Is a directory)"]
+    assert held(tmp_path) == ["not-the-plugins"] and (folder / "file").read_text() == "kept"
+    assert not builds.has_started(build)                # forgotten all the same
+    (folder / "file").unlink()
+    folder.rmdir()
+    # A folder nothing can be removed from: every entry is named, with the system's words and no path.
+    builds, build = filled(tmp_path)
+    names = held(tmp_path)
+    cli(tmp_path).chmod(0o500)
+    try:
+        left = builds.remove_all()
+    finally:
+        cli(tmp_path).chmod(0o700)
+    assert left == [f"cli/{name} (Permission denied)" for name in names] and len(names) == 5
+    assert held(tmp_path) == names and str(tmp_path) not in "".join(left)
+    assert not builds.has_started(build)
+    assert builds.remove_all() == [] and held(tmp_path) == []
+
+
+def test_remove_all_waits_for_the_lock(tmp_path):
+    builds, _ = filled(tmp_path)
+    with holding_the_lock(tmp_path):
+        thread, box = in_a_thread(builds.remove_all)
+        thread.join(0.5)
+        assert thread.is_alive() and len(held(tmp_path)) == 5       # a fetch is under way: nothing is removed
+    thread.join(10)
+    assert box == [[]] and held(tmp_path) == []
+
+
+def test_no_note_is_written_about_a_build_that_is_no_longer_there(tmp_path):
+    """Design 6.1: a note is written only when the build itself failed. A build an erase removed while a
+    transfer was about to start it did not fail; a note would be held against the same build fetched anew."""
+    builds = make(tmp_path, Source(LISTED))
+    build = builds.ensure()
+    build.path.unlink()
+    builds.note_start_failure(build, "its file is not the build that was chosen")
+    assert held(tmp_path) == []
+    assert builds.ensure() == build and builds.have() == build     # fetched anew, with nothing held against it
+    # A folder where the file should be is something there: that is noted.
+    build.path.unlink()
+    build.path.mkdir()
+    builds.note_start_failure(build, "its file is not the build that was chosen")
+    assert held(tmp_path) == sorted([build.path.name, nostart_note(tmp_path, LISTED).name])
+
+
 def test_no_platform_entry_never_fetches(tmp_path):
     put(build_path(tmp_path / "a", LISTED), LISTED)         # a build another platform's table lists
     source = Source(LISTED)

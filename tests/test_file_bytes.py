@@ -1772,6 +1772,45 @@ def test_a_build_changed_after_it_was_chosen_is_never_started(rig, monkeypatch, 
     assert rig.program.read_bytes() == evil(rig) and rig.notes() == [f"nostart-{rig.sha}.json"]
 
 
+@pytest.mark.parametrize("taken", ["before it is hashed", "between the hash and the start"])
+@pytest.mark.parametrize("transfer", ["create", "revise", "download"])
+def test_a_build_an_erase_took_is_not_started_and_nothing_is_held_against_it(rig, monkeypatch, transfer, taken):
+    """Design 6.1: a note is written only when the build itself failed. A full erase (of this session or
+    another) that removes the build while a transfer is about to start it says nothing about the build: a
+    note written then would outlive the erase and be held against the same build fetched anew."""
+    rig.known()
+    rig.plan(*(takes(rig, UPLOADS[transfer][2]) if transfer in UPLOADS else serves(NOTES)))
+    rig.google.answers["download_file_content"] = [DOWNLOAD_ANSWER]
+    with monkeypatch.context() as patched:
+        if taken == "before it is hashed":
+            rig.signin.when_asked = lambda refresh: rig.program.unlink()
+        else:
+            ready = rig.builds.ready
+
+            def ready_then_taken(build):
+                path = ready(build)
+                path.unlink()
+                return path
+            patched.setattr(rig.builds, "ready", ready_then_taken)
+        if transfer in UPLOADS:
+            written, why = UPLOADS[transfer][0](rig)
+            assert (written.outcome, written.go_on, why) == (Outcome.NOT_DONE, True, "")
+            assert written.words == "Google's file-transfer program was not started." and rig.google.calls == []
+        else:
+            assert download(rig) == Downloaded(NOTES, "tool call", NO_START)
+    rig.signin.when_asked = None
+    assert rig.starts() == [] and not rig.program.exists() and rig.folders() == []
+    assert rig.notes() == []                            # nothing is held against the build
+    # The next two transfers: the build is fetched anew, once, and carries both.
+    for _ in range(2):
+        if transfer in UPLOADS:
+            written, why = UPLOADS[transfer][0](rig)
+            assert (written.outcome, why) == (Outcome.DONE, "")
+        else:
+            assert download(rig) == Downloaded(NOTES, "cli", "")
+    assert rig.source.fetches == 1 and len(rig.transfers()) == 2 and rig.notes() == []
+
+
 # --- guard 6: standard input ---------------------------------------------------------------------
 
 def test_stdin_holds_allow_once_only_where_the_rule_lets_it(rig):

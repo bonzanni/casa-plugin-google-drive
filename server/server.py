@@ -260,34 +260,63 @@ def google_drive_auth_collect() -> str:
 # removes `cli/fetch.lock`, which another session may hold or wait for. Run folders go only by
 # the sweep, which leaves one a live transfer holds. The erase waits for locks (the full one for
 # `cli/fetch.lock`, which a fetch holds for up to two minutes), so it runs in a worker thread.
+#
+# The library's "complete" covers what its walk deletes, and the walk does not look into the two
+# folders. So what the plugin could not delete in them makes the erase incomplete here, in the
+# library's own sentence. The plugin's clean-up never raises into the library: an error there
+# would stop the walk before it, and the stored sign-in would stay on disk.
 
 RUN_LEFT = "A file transfer of another session was still running. Its temporary folder is removed when it ends."
+ALSO_LEFT = "Also not deleted: {items}."
+
+
+def _cleaned(folder: str, clean_up, not_deleted: list[str]):
+    """What one clean-up of the plugin's own returns; None, with the folder and a short reason added to
+    `not_deleted`, when it fails. The reason is the system's words or the error's class, never a path."""
+    try:
+        return clean_up()
+    except Exception as error:
+        why = error.strerror if isinstance(error, OSError) and error.strerror else type(error).__name__
+        not_deleted.append(f"{folder} ({why})")
+        return None
+
+
+async def _erase(*, keep_sign_in: bool, cli_clean_up) -> dict:
+    """The library's erase, with the plugin's clean-up of `cli/` and the sweep of `runs/` just before its
+    walk. Whatever either could not delete makes the result incomplete; a run folder a live transfer
+    holds does not (`left`, which the full erase reports)."""
+    not_deleted: list[str] = []
+    live = 0
+
+    def before_delete() -> None:
+        nonlocal live
+        not_deleted.extend(_cleaned("cli", cli_clean_up, not_deleted) or [])
+        live, stuck = _cleaned("runs", _run_dirs.sweep, not_deleted) or (0, [])
+        not_deleted.extend(stuck)
+
+    result = await asyncio.to_thread(_signin.erase, keep_sign_in=keep_sign_in, before_delete=before_delete)
+    if not_deleted:
+        items = ", ".join(not_deleted)
+        if result.get("erasure") == "complete":
+            text = CONFIG.texts.erase_data_incomplete if keep_sign_in else CONFIG.texts.erase_incomplete
+            result = {"erasure": "incomplete", "report": text.format(items=items)}
+        else:
+            result = {**result, "report": f"{result['report']} {ALSO_LEFT.format(items=items)}"}
+    if live and not keep_sign_in:
+        result = {**result, "left": RUN_LEFT}
+    return result
 
 
 @_tool
 async def erase_google_drive() -> str:
     """Erase everything this plugin holds: deletes the stored sign-in and the plugin's copy of Google's file-transfer program. It does not withdraw Google Drive's access at Google; its report says how. Run by Casa at uninstall; takes no arguments."""
-    left = []
-
-    def before_delete() -> None:
-        _builds.remove_all()
-        left.append(_run_dirs.sweep())
-
-    result = await asyncio.to_thread(_signin.erase, keep_sign_in=False, before_delete=before_delete)
-    if any(left):
-        result = {**result, "left": RUN_LEFT}
-    return _ok(result)
+    return _ok(await _erase(keep_sign_in=False, cli_clean_up=_builds.remove_all))
 
 
 @_tool
 async def erase_google_drive_data() -> str:
     """Erase this plugin's data but keep the Google Drive sign-in files and the plugin's copy of Google's file-transfer program. Run by Casa at uninstall; takes no arguments."""
-
-    def before_delete() -> None:
-        _builds.sweep_partials()
-        _run_dirs.sweep()
-
-    return _ok(await asyncio.to_thread(_signin.erase, keep_sign_in=True, before_delete=before_delete))
+    return _ok(await _erase(keep_sign_in=True, cli_clean_up=_builds.sweep_partials))
 
 
 # ── The reads passed through ───────────────────────────────────────────────

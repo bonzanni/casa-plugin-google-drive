@@ -23,7 +23,6 @@ import os
 import platform as _platform
 import re
 import secrets
-import shutil
 import socket
 import ssl
 import sys
@@ -345,7 +344,13 @@ class Builds:
     # --- whether a build starts on this machine ---
 
     def note_start_failure(self, build: Build, detail: str) -> None:
-        """For every session of a release that lists this build: it did not start here."""
+        """For every session of a release that lists this build: it did not start here.
+
+        Nothing is written about a build that is no longer there. An erase took it while a transfer
+        was about to start it, and that says nothing about the build: a note would outlive the erase
+        and be held against the same build fetched anew."""
+        if not self._path_of(build.sha256).exists():
+            return
         _write_note(self._nostart_note(build.sha256), {"sha256": build.sha256, "detail": detail, "at": _at()})
 
     def note_started(self, build: Build) -> None:
@@ -366,18 +371,28 @@ class Builds:
         with self._locked():
             self._recover_leftovers()
 
-    def remove_all(self) -> None:
+    def remove_all(self) -> list[str]:
         """The full erase's part: every build, note and partial download, under the lock. Blocks.
+        Returns what would not go, each as `cli/<name> (<the system's words>)`; the rest is removed
+        all the same. The plugin makes only files here, so only files are removed.
+
         The lock file stays: another session may hold it or wait for it, and one that locked a file
-        no longer at its path would no longer exclude a session that opens the path anew."""
+        no longer at its path would no longer exclude a session that opens the path anew.
+
+        This object forgets what it remembered, so that the next transfer goes through every step
+        anew: the fetch, and the `version` run of what was fetched."""
+        left = []
         with self._locked():
-            for entry in self._cli.iterdir():
+            for entry in sorted(self._cli.iterdir()):
                 if entry.name == "fetch.lock":
                     continue
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
+                try:
                     entry.unlink()
+                except OSError as error:
+                    left.append(f"{self._cli.name}/{entry.name} ({error.strerror or type(error).__name__})")
+            self._fetch_failed = False
+            self._started.clear()
+        return left
 
     # --- inside ---
 

@@ -288,6 +288,19 @@ def _shown(kept: _Kept, token, secret: str | None) -> tuple[str, bool]:
     return text, kept.cut
 
 
+def _removed(folder: Path) -> str | None:
+    """Remove a folder, as much of it as goes. None once it is gone; else the system's words for
+    what kept the rest of it."""
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        shutil.rmtree(folder)           # for its words only: what is still there did not go a line ago
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return error.strerror or type(error).__name__
+    return None
+
+
 class RunDirs:
     """The private folders of runs, `<data_dir>/runs/<random>/`. Sessions share the data folder;
     a folder belongs to the session that holds its lock, which the system releases when that
@@ -313,27 +326,36 @@ class RunDirs:
             shutil.rmtree(folder, ignore_errors=True)
             os.close(lock)
 
-    def sweep(self) -> int:
+    def sweep(self) -> tuple[int, list[str]]:
         """Remove every folder whose lock can be taken without waiting: what a session that is
-        gone left behind. Returns how many were left, each held by a live session."""
-        left = 0
+        gone left behind. Returns how many were left, each held by a live session, and the folders
+        nobody holds that are still there, each as `runs/<name> (<the system's words>)`."""
+        left, stuck = 0, []
         with self._common_lock():
             for folder in sorted(self._runs.iterdir()):
                 if not folder.is_dir():
                     continue
                 try:
                     lock = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-                except OSError:
+                except FileNotFoundError:
+                    continue                    # its session removed it a moment ago
+                except OSError as error:
+                    stuck.append(self._named(folder, error.strerror or type(error).__name__))
                     continue
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:
                     left += 1
                 else:
-                    shutil.rmtree(folder, ignore_errors=True)
+                    kept_by = _removed(folder)
+                    if kept_by is not None:
+                        stuck.append(self._named(folder, kept_by))
                 finally:
                     os.close(lock)
-        return left
+        return left, stuck
+
+    def _named(self, folder: Path, why: str) -> str:
+        return f"{self._runs.name}/{folder.name} ({why})"
 
     @contextmanager
     def _common_lock(self) -> Iterator[None]:

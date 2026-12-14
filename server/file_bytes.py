@@ -92,7 +92,9 @@ async def _start(builds: Builds, build: Build, command: str, flags: dict[str, st
     """One run of the build, hashed directly before it. The only place a run is begun.
 
     A build whose file changed and one the system could not execute are noted for every
-    session; a spawn that failed and a parent that was gone say nothing about the build."""
+    session; a spawn that failed and a parent that was gone say nothing about the build. Nor
+    does a build an erase took meanwhile: `note_start_failure` writes nothing about a file that
+    is no longer there."""
     try:
         program = await asyncio.to_thread(builds.ready, build)      # it hashes the whole file
     except BuildChanged:
