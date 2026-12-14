@@ -104,8 +104,11 @@ def test_each_passed_read_sends_googles_arguments_and_marks_the_result(served, f
     result = read(tool, **arguments)
     assert fake.calls == [(tool, arguments, "none")]            # Google's arguments as given, never answered
     assert list(result)[0] == "content_origin" and result["content_origin"] == server.THIRD_PARTY
-    shown = {key: value for key, value in result.items() if key not in ("content_origin", "left_out")}
-    assert shown == server.content.without_tokens(answer)       # Google's whole answer, less its tokens
+    shown = {key: value for key, value in result.items() if key not in ("content_origin", "left_out", "more")}
+    expected = server.content.without_tokens(answer)            # Google's whole answer, less its tokens
+    if tool == "list_recent_files":                             # and, there, less its page token
+        expected = {key: value for key, value in expected.items() if key != "nextPageToken"}
+    assert shown == expected
 
 
 @pytest.mark.parametrize("tool", SEARCHES)
@@ -169,9 +172,9 @@ def test_the_mark_comes_first_and_is_the_plugins(served, fake):
 
 # ── Paging ─────────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("tool", SEARCHES)
 @pytest.mark.parametrize("order", ["modifiedTime desc", "modifiedTime", "modifiedTime asc"])
-def test_paging_by_modified_time_passes_the_token_both_ways(served, fake, tool, order):
+def test_paging_by_modified_time_passes_the_token_both_ways(served, fake, order):
+    tool = "search_files"
     fake.answers[tool] = [copy.deepcopy(SEARCH), copy.deepcopy(LAST_PAGE)]
     first = read(tool, orderBy=order)
     assert first["nextPageToken"] == SEARCH["nextPageToken"] and "more" not in first
@@ -181,9 +184,15 @@ def test_paging_by_modified_time_passes_the_token_both_ways(served, fake, tool, 
                           (tool, {"orderBy": order, "pageToken": SEARCH["nextPageToken"]}, "none")]
 
 
-@pytest.mark.parametrize("tool", SEARCHES)
-@pytest.mark.parametrize("order", ["", "viewedByMeTime desc", "createdTime", "modifiedByMeTime desc",
-                                   "modifiedTime desc,title", "modifiedTimeX"])
+NOT_CLEAN = ["", "viewedByMeTime desc", "createdTime", "modifiedByMeTime desc", "modifiedTime desc,title",
+             "modifiedTimeX"]
+# list_recent_files has no order measured clean: Google serves any it does not list (modifiedTime too) as recency.
+RECENT_ORDERS = ["", "modifiedTime desc", "modifiedTime", "modifiedTime asc", "recency", "lastModified",
+                 "lastModifiedByMe"]
+
+
+@pytest.mark.parametrize("tool, order", [*(("search_files", order) for order in NOT_CLEAN),
+                                         *(("list_recent_files", order) for order in RECENT_ORDERS)])
 def test_paging_exists_only_by_modified_time(served, fake, tool, order):
     given = {"orderBy": order} if order else {}
     fake.answers[tool] = copy.deepcopy(SEARCH)
@@ -483,3 +492,12 @@ def test_the_one_way_to_google_answers_nothing_unless_told(served, fake):
     assert run(server._call, tool="get_file_permissions", arguments={"fileId": FILE_ID}) == PERMISSIONS
     run(server._call, tool="get_file_permissions", arguments={"fileId": FILE_ID}, confirm="once")
     assert [confirm for _, _, confirm in fake.calls] == ["none", "once"]
+
+
+def test_facts_that_are_not_data_are_not_used(served, fake):
+    server._signin.require()
+    fake.answers["get_file_metadata"] = {"text": "not JSON " + METADATA["etag"]}
+    with pytest.raises(ValueError) as refused:
+        run(server._facts, fileId=FILE_ID)
+    assert str(refused.value) == server.UNREADABLE.format(tool="get_file_metadata")
+    assert METADATA["etag"] not in str(refused.value) and len(fake.calls) == 1

@@ -200,7 +200,10 @@ async def _read(tool: str, arguments: dict, *, confirm: str = "none") -> dict:
 
 async def _facts(fileId: str, *, confirm: str = "none") -> FileFacts:
     """A file's details as the plugin uses them: one get_file_metadata with METADATA_ARGS."""
-    return drive_shape.facts(await _call("get_file_metadata", {"fileId": fileId, **METADATA_ARGS}, confirm=confirm))
+    answer = await _call("get_file_metadata", {"fileId": fileId, **METADATA_ARGS}, confirm=confirm)
+    if list(answer) == ["text"]:
+        raise ValueError(UNREADABLE.format(tool="get_file_metadata"))
+    return drive_shape.facts(answer)
 
 
 # ── Set-up and collect ─────────────────────────────────────────────────────
@@ -239,8 +242,10 @@ def _pages_cleanly(order_by: str) -> bool:
 
 
 async def _search(tool: str, arguments: dict) -> str:
-    """search_files or list_recent_files: paged only by modifiedTime, saying what Google leaves out."""
-    pages = _pages_cleanly(arguments.get("orderBy", ""))
+    """search_files or list_recent_files, saying what Google leaves out. Only search_files pages, and only
+    by modifiedTime: list_recent_files takes no such order (Google serves any order it does not list as
+    recency), so it has no order measured clean and gives its first page alone."""
+    pages = tool == "search_files" and _pages_cleanly(arguments.get("orderBy", ""))
     if arguments.get("pageToken") and not pages:
         raise ValueError(MORE_RESULTS)
     _signin.require()
@@ -265,7 +270,7 @@ async def search_files(query: str = "", orderBy: str = "", pageSize: int | None 
 async def list_recent_files(orderBy: str = "", pageSize: int | None = None, pageToken: str = "",
                             excludeContentSnippets: bool | None = None, includeExternalityState: bool | None = None,
                             snippetVerbosity: str = "") -> str:
-    """Only an orderBy on modifiedTime ("modifiedTime desc" or "modifiedTime") pages: in any other order the result is Google's first page, without nextPageToken, and a pageToken is refused."""
+    """This plugin gives only the first page here, without nextPageToken, and refuses a pageToken: to go through all files, use search_files with orderBy "modifiedTime desc"."""
     return await _search("list_recent_files", _given(locals()))
 
 
