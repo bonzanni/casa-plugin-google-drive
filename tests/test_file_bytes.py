@@ -665,11 +665,9 @@ def test_a_waiting_fetch_does_not_hold_up_a_time_limit(rig_of, monkeypatch):
     assert route == (fetching.build, "")
 
 
-@pytest.mark.parametrize("slow", ["the token", "the refreshed token", "the hash"])
-def test_a_slow_token_or_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch, slow):
-    # One transfer is running under its time limit while another waits for its token (a refresh
-    # goes to Google) or for the hash of the build. The limit must fire on time: neither is waited
-    # for on the event loop.
+def test_a_slow_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch):
+    # One transfer is running under its time limit while another waits for the hash of its build.
+    # The limit must fire on time: the hash is not waited for on the event loop.
     running = rig_of()
     running.known()
     running.plan(["sleep", 30])
@@ -682,16 +680,9 @@ def test_a_slow_token_or_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch,
 
     waiting = rig_of()
     waiting.known()
-    if slow == "the hash":
-        ready = waiting.builds.ready
-        monkeypatch.setattr(waiting.builds, "ready", lambda build: wait() or ready(build))
-        waiting.plan(*serves(CURRENT))
-    elif slow == "the token":
-        waiting.signin.when_asked = lambda refresh: wait()
-        waiting.plan(*serves(CURRENT))
-    else:
-        waiting.signin.when_asked = lambda refresh: wait() if refresh else None
-        waiting.plan(first_then(waiting, REFUSES_THE_TOKEN, serves(CURRENT)))
+    ready = waiting.builds.ready
+    monkeypatch.setattr(waiting.builds, "ready", lambda build: wait() or ready(build))
+    waiting.plan(*serves(CURRENT))
     monkeypatch.setattr(file_bytes, "TRANSFER_SECONDS", 0.6)
 
     async def under_the_limit():
@@ -701,11 +692,11 @@ def test_a_slow_token_or_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch,
         return written, time.monotonic() - started
 
     async def both():
-        other = asyncio.ensure_future(waiting.files.download(FACTS))
+        other = asyncio.ensure_future(waiting.files.download(FACTS))       # it waits for its hash
         patience = time.monotonic() + 10
         while not began and time.monotonic() < patience:
             await asyncio.sleep(0.01)
-        assert began, f"the other transfer never came to wait for {slow}"
+        assert began, "the other transfer never came to its hash"
         ended = await under_the_limit()
         monkeypatch.setattr(file_bytes, "TRANSFER_SECONDS", 600.0)
         return ended, await other
@@ -714,6 +705,31 @@ def test_a_slow_token_or_hash_does_not_hold_up_a_time_limit(rig_of, monkeypatch,
     assert written.outcome is Outcome.NOT_CONFIRMED and 0.6 <= took < 0.6 + 2
     assert waited == [True]                             # it was still waiting when the limit fired
     assert got == Downloaded(CURRENT, "cli", "")
+
+
+def test_the_token_is_taken_on_the_event_loop_and_the_hash_is_not(rig, monkeypatch):
+    # The library's own calls to Google take the token on the event loop, and a refresh changes one
+    # object they share, with no lock: a token taken in a worker thread could race them. So the
+    # token and its refresh are asked for on the loop's thread. The hash of the build is the
+    # plugin's own, and is taken in a worker thread.
+    rig.known()
+    rig.plan(["on", "create_file", takes(rig), [first_then(rig, REFUSES_THE_TOKEN, serves(CURRENT))]])
+    loop, asked, hashed = [], [], []
+    rig.signin.when_asked = lambda refresh: asked.append((refresh, threading.get_ident()))
+    ready = rig.builds.ready
+    monkeypatch.setattr(rig.builds, "ready", lambda build: hashed.append(threading.get_ident()) or ready(build))
+
+    async def both():
+        loop.append(threading.get_ident())
+        got = await rig.files.download(FACTS)           # a 401, a refresh, and once more
+        written, _ = await rig.files.create(title="Upload.bin", parent_id=PARENT, mime_type="application/octet-stream",
+                                            convert=False, data=SIX)
+        return got, written
+
+    got, written = run(both)
+    assert got == Downloaded(CURRENT, "cli", "") and written.outcome is Outcome.DONE
+    assert asked == [(False, loop[0]), (True, loop[0]), (False, loop[0])]
+    assert len(hashed) == 3 and loop[0] not in hashed
 
 
 # --- without a build: the tool call, and it says so ---------------------------------------------

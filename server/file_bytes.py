@@ -255,7 +255,9 @@ class FileBytes:
         the sign-in raises when it gives no token (nothing was started, no folder made),
         `_NotPrepared`, `Refused` (nothing was started either), and for a download that failed
         after a run had started `DownloadFailed`."""
-        token = await asyncio.to_thread(self._signin.access_token)      # it may ask Google for a new one
+        # On the event loop, as the library's own calls to Google take it: a refresh changes one
+        # object they share, with no lock, so it is never asked for from a second thread.
+        token = self._signin.access_token()
         with ExitStack() as leaving:            # the run folder is removed on every way out
             try:
                 folder = leaving.enter_context(self._run_dirs.new())
@@ -275,7 +277,7 @@ class FileBytes:
             if _refused_the_token(run) and _cleared(carried):
                 # Google answered 401 to the token: once more, with a new one, in the same folder.
                 try:
-                    token = await asyncio.to_thread(self._signin.access_token, refresh=True)
+                    token = self._signin.access_token(refresh=True)         # on the loop too
                 except (GoogleSignInNeeded, GoogleUnavailable) as error:
                     raise DownloadFailed(str(error)) from None
                 again = await self._run(build, command, flags, token, folder, stdin)
