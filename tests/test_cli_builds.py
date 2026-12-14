@@ -370,6 +370,33 @@ def test_a_download_slower_than_the_time_limit_is_a_failed_download(tmp_path, mo
     assert held(tmp_path / "b") == []
 
 
+def test_a_trickling_download_is_given_up_at_the_time_limit(tmp_path, monkeypatch):
+    # A link that hands over three bytes a second: every wait is far below the socket's own limit,
+    # so only the fetch's clock can end it, and it has to be looked at between two receives. Asking
+    # for a megabyte and waiting until it is all there would look at the clock 567 s in.
+    clock = [1000.0]
+    monkeypatch.setattr(cli_builds, "_now", lambda: clock[0])
+
+    def a_second():
+        clock[0] += 1.0
+
+    long = LISTED * 100                                 # 1,700 bytes: 567 receives
+    source = Source(long, piece=3, on_read=a_second)
+    builds = Builds(tmp_path / "a", table={P: {sha(long): VERSION}}, platform=P, fetch=source)
+    assert builds.ensure() == NoBuild(FETCH_FAILED)
+    assert clock[0] - 1000.0 == 121.0                   # given up at the first look past 120 s
+    assert held(tmp_path / "a") == [] and source.answers[0].closed
+
+    # The same link is no failure in itself: a body it delivers in time is the build.
+    clock[0] = 1000.0
+    short = LISTED * 20                                 # 340 bytes: 114 receives
+    source = Source(short, piece=3, on_read=a_second)
+    builds = Builds(tmp_path / "b", table={P: {sha(short): VERSION}}, platform=P, fetch=source)
+    got = builds.ensure()
+    assert isinstance(got, Build) and got.path.read_bytes() == short
+    assert clock[0] - 1000.0 == 114.0
+
+
 # --- what an interrupted fetch left ------------------------------------------------------------
 
 def test_a_whole_leftover_is_kept_and_a_partial_one_deleted(tmp_path):
@@ -576,6 +603,40 @@ def test_ready_makes_the_listed_build_executable_and_gives_its_path(tmp_path):
     other_session = make(tmp_path, Source(OTHER))
     assert other_session.ready(other_session.have()) == path
     assert mode(path) == 0o700
+
+
+def test_a_file_is_hashed_to_its_end(tmp_path, monkeypatch):
+    # Google's program is eleven megabytes and is read a megabyte at a time; the builds here are
+    # seventeen bytes. With seven bytes to a read they are three reads long too.
+    monkeypatch.setattr(cli_builds, "_CHUNK", 7)
+    assert len(LISTED) > 2 * 7
+    source = Source(OTHER)
+    builds = make(tmp_path, source)
+    path = put(build_path(tmp_path, LISTED), LISTED)
+    got = builds.have()
+    assert got == the_build(tmp_path)                   # found: the whole file hashes to its name
+    assert_listed(got, tmp_path)
+    assert builds.ready(got) == path and mode(path) == 0o700
+
+    # One byte changed after the first read, in the second and in the last: not that build any more.
+    for at in (7, 13, len(LISTED) - 1):
+        changed = bytearray(LISTED)
+        changed[at] ^= 1
+        assert bytes(changed)[:7] == LISTED[:7]
+        put(path, bytes(changed))
+        with pytest.raises(BuildChanged):
+            builds.ready(got)
+        assert mode(path) == 0o600                      # and not made executable
+        assert builds.have() == NoBuild(NOT_FETCHED)
+    assert source.fetches == 0
+    path.unlink()
+
+    # What an interrupted fetch left is named by the hash of all of it, and so is a download.
+    leftover(tmp_path, LISTED, len(LISTED))
+    assert builds.ensure() == the_build(tmp_path) and source.fetches == 0
+    assert held(tmp_path) == [f"gwscli-{sha(LISTED)}"]
+    assert make(tmp_path / "fresh", Source(LISTED)).ensure() == the_build(tmp_path / "fresh")
+    assert build_path(tmp_path / "fresh", LISTED).read_bytes() == LISTED
 
 
 def test_only_a_listed_hash_path_is_ever_ready(tmp_path):

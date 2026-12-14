@@ -75,7 +75,7 @@ _now = time.monotonic
 
 
 def _urlopen(url: str):
-    # The time limit is the socket's, for the connection and for each read; _download_whole
+    # The time limit is the socket's, for the connection and for each receive; _download_whole
     # gives the body up once FETCH_SECONDS have passed in all.
     return urllib.request.urlopen(url, timeout=FETCH_SECONDS)
 
@@ -112,7 +112,7 @@ class Builds:
     """The builds in `<data_dir>/cli` as one release sees them: its table, for one platform.
 
     `fetch(url)` gives what `urllib.request.urlopen` gives: a context manager whose
-    value has `.headers.get("Content-Length")` and `.read(n)`. Tests inject a
+    value has `.headers.get("Content-Length")` and `.read1(n)`. Tests inject a
     stand-in; nothing else reaches the network.
 
     The object lives as long as the server's process. It remembers two things that
@@ -283,7 +283,9 @@ class Builds:
                 written = 0
                 with open(fd, "wb") as out:
                     while written < declared:
-                        chunk = answer.read(min(_CHUNK, declared - written))
+                        # One receive at most, so the clock is looked at between any two:
+                        # `read(n)` waits until all n bytes are there, however slowly they come.
+                        chunk = answer.read1(min(_CHUNK, declared - written))
                         if not chunk or _now() > deadline:
                             break
                         out.write(chunk)

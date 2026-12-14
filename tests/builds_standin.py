@@ -19,7 +19,12 @@ SAME = object()
 
 
 class Answer:
-    """What the address answers: its headers, then a body that is read in pieces."""
+    """What the address answers: its headers, then a body that arrives in pieces.
+
+    `read1` is one receive: at most `piece` bytes, after `on_read` (the wait for them).
+    `read` is as http.client's: receive after receive until it has all it was asked for,
+    or the body ended, however long that takes.
+    """
 
     def __init__(self, body: bytes, declared, *, piece=None, breaks_after=None, error=None, on_read=None):
         self.headers = email.message.Message()
@@ -34,6 +39,16 @@ class Answer:
         self.closed = False
 
     def read(self, amount: int) -> bytes:
+        assert amount > 0, "the reader asks for a number of bytes, never for the rest"
+        data = b""
+        while len(data) < amount:
+            more = self.read1(amount - len(data))
+            if not more:
+                break
+            data += more
+        return data
+
+    def read1(self, amount: int) -> bytes:
         assert amount > 0, "the reader asks for a number of bytes, never for the rest"
         if self._on_read is not None:
             self._on_read()
