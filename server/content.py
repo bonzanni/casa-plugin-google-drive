@@ -1,0 +1,146 @@
+"""When a read may be the basis for replacing a file, and text edits: pure functions.
+
+A replacement token is a file's `etag`. It leaves the plugin in a result only through
+`text_result` and `result_with_token`, which write it last and only when the caller gives no
+reason against it; `without_tokens` takes it out of everything else (section 7.6 of the design)."""
+import json
+from enum import StrEnum
+
+WHOLE_TEXT_LIMIT = 40_000  # bytes of the complete serialised result
+
+_TOKEN_KEYS = ("etag", "fileEtag")
+
+OLD_TEXT_EMPTY = "old_text is empty. Give the piece of text to replace, copied exactly from the file."
+OLD_TEXT_ABSENT = ("old_text is in the file 0 times and has to be there exactly once."
+                   " Read the file again and copy the piece to replace exactly.")
+OLD_TEXT_REPEATED = ("old_text is in the file {places} times and has to be there exactly once."
+                     " Give a longer piece, one that is there only once.")
+ADDITION_EMPTY = "The text to add is empty."
+
+
+class NoToken(StrEnum):
+    """Why a result carries no replacement token: the one line it gives instead."""
+    PARTIAL = "Only part of the text is shown, so this read cannot be the basis for replacing the file."
+    NOT_UTF8 = "This file's text is not valid UTF-8, so it cannot be edited as text."
+    SIZE_UNKNOWN = "Drive did not report this file's size, so the read cannot be proven whole."
+    # Either way: a file that grew between the two reads arrives longer, not shorter.
+    SHORT = ("The number of bytes received differs from the size Drive reported, so this read cannot be the basis"
+             " for replacing the file.")
+    RENDERING = "This is Google's rendering of the file, not its content."
+    EXPORT = "This is an export; a Google Doc or Sheet cannot be replaced in this version."
+    OLD_REVISION = "This is an older revision, not the current file."
+    TOO_LARGE = "The file is larger than this plugin can upload here, so it cannot be replaced."
+
+
+def is_whole(data: bytes, reported_size: int | None) -> bool:
+    """Read whole is established, not assumed: as many bytes as Drive reports for the file."""
+    return reported_size is not None and len(data) == reported_size
+
+
+def exact_text(data: bytes) -> str | None:
+    """These bytes as text that encodes back to them, or None when they are not UTF-8.
+
+    Line endings are not translated and a byte-order mark stays, as its character."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def as_data(answer: dict) -> dict:
+    """An answer that came as text only, `{"text": <a JSON object>}`, as that object; any other unchanged."""
+    if isinstance(answer, dict) and list(answer) == ["text"] and isinstance(answer["text"], str):
+        try:
+            parsed = json.loads(answer["text"])
+        except (ValueError, RecursionError):
+            return answer
+        if isinstance(parsed, dict):
+            return parsed
+    return answer
+
+
+def without_tokens(obj):
+    """A copy of a JSON value without its `etag` and `fileEtag` keys, at any depth. For results only."""
+    if isinstance(obj, dict):
+        return {key: without_tokens(value) for key, value in obj.items() if key not in _TOKEN_KEYS}
+    if isinstance(obj, (list, tuple)):  # json writes a tuple as a list
+        return [without_tokens(item) for item in obj]
+    return obj
+
+
+def _ended(result: dict, etag: str | None, why_not: NoToken | None) -> str:
+    """The one place a token is written into a result: last, and never beside a reason."""
+    if why_not is not None:
+        result["replaceable"] = why_not.value
+    elif etag:
+        result["etag"] = etag
+    return json.dumps(result)
+
+
+def result_with_token(base: dict, *, etag: str | None, why_not: NoToken | None) -> str:
+    """`base` without Google's tokens and then, last, the token or the reason there is none."""
+    return _ended(without_tokens(base), etag, why_not)
+
+
+def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None) -> str:
+    """`base` without Google's tokens, the text and then, last, the token or the reason there is none.
+
+    A result that would be over WHOLE_TEXT_LIMIT with the whole text gets as much of it as fits
+    and no token: what the caller holds is then not the file."""
+    shown = {**without_tokens(base), "text": text}
+    whole = _ended(dict(shown), etag, why_not)
+    if _size(whole) <= WHOLE_TEXT_LIMIT:
+        return whole
+    total = len(text.encode("utf-8"))
+
+    def cut(length: int) -> str:
+        part = {**shown, "text": text[:length], "truncated": True, "total_bytes": total}
+        return _ended(part, None, NoToken.PARTIAL)
+
+    # The longest cut that fits. A str is cut between characters, and the whole text is no cut.
+    fits, too_long = 0, len(text)
+    while too_long - fits > 1:
+        middle = (fits + too_long) // 2
+        if _size(cut(middle)) <= WHOLE_TEXT_LIMIT:
+            fits = middle
+        else:
+            too_long = middle
+    return cut(fits)
+
+
+def _size(serialised: str) -> int:
+    return len(serialised.encode("utf-8"))
+
+
+class EditRefused(ValueError):
+    """No edit was built; the text says why."""
+
+
+def edited(text: str, *, old_text: str, new_text: str) -> str:
+    """`text` with the one place `old_text` is at replaced by `new_text`, nothing else touched."""
+    if not old_text:
+        raise EditRefused(OLD_TEXT_EMPTY)
+    places = _places(text, old_text)
+    if not places:
+        raise EditRefused(OLD_TEXT_ABSENT)
+    if len(places) > 1:
+        raise EditRefused(OLD_TEXT_REPEATED.format(places=len(places)))
+    at = places[0]
+    return text[:at] + new_text + text[at + len(old_text):]
+
+
+def _places(text: str, piece: str) -> list[int]:
+    """Every position at which `piece` starts in `text`, overlapping ones included: "aa" is in "aaa" twice."""
+    places = []
+    at = text.find(piece)
+    while at != -1:
+        places.append(at)
+        at = text.find(piece, at + 1)
+    return places
+
+
+def appended(text: str, addition: str) -> str:
+    """`text` with `addition` at its end, nothing put between."""
+    if not addition:
+        raise EditRefused(ADDITION_EMPTY)
+    return text + addition
