@@ -33,6 +33,8 @@ OWNED_OUTSIDE = recorded("get_file_metadata_owned_outside.json")    # owned outs
 SHARED_PERSON = recorded("share_file_person.json")                  # {}
 SHARED_LINK = recorded("share_file_link.json")                      # {shareableLink}
 TOP = PROJECTS["parentId"]                                          # the ID of the top of My Drive
+# A folder with an ID of Drive's older kind, which begins "0B": a folder, not a top.
+OLD_FOLDER = {**SHARED_FOLDER, "id": "0BwExampleOlderFolderId0123", "title": "Old folder"}
 
 assert TEXT["parentId"] == PROJECTS["id"] and SHARED_FOLDER["parentId"] == PROJECTS["id"]
 assert TOP.startswith("0A") and "parentId" not in OWNED_OUTSIDE and SHARED_PERSON == {}
@@ -51,7 +53,7 @@ RECEIPTS = {"share_file": SHARED_PERSON, "share_file_by_link": SHARED_LINK}
 def fake():
     """Google's Drive, holding Notes.md, the folders around it and a file owned outside."""
     drive = Drive()
-    for held in (TEXT, PROJECTS, SHARED_FOLDER, OWNED_OUTSIDE):
+    for held in (TEXT, PROJECTS, SHARED_FOLDER, OLD_FOLDER, OWNED_OUTSIDE):
         drive.files[held["id"]] = copy.deepcopy(held)
         drive.people[held["id"]] = PERSON
     return drive
@@ -89,6 +91,11 @@ CHANGES = {
     "moved since": ({"parentId": SHARED_FOLDER["id"]}, {}, ("Notes.md", "Shared folder")),
     "moved to the top since": ({"parentId": TOP}, {}, ("Notes.md", "My Drive")),
     "in the bin": ({"trashed": True}, {}, ("Notes.md", "Projects")),
+    # The plugin's own names for a top match no file in a folder: the folder is read and compared.
+    "in a folder, said to be in My Drive": ({}, dict(current_folder="My Drive"), ("Notes.md", "Projects")),
+    "in a folder, said to be in Shared with me": ({}, dict(current_folder="Shared with me"), ("Notes.md", "Projects")),
+    "in an older folder, said to be in My Drive": ({"parentId": OLD_FOLDER["id"]}, dict(current_folder="My Drive"),
+                                                   ("Notes.md", "Old folder")),
 }
 
 # A read the check needs, failing: (the file that cannot be read, what Google's client gives, the text after
@@ -138,6 +145,16 @@ def test_the_file_as_approved_is_shared_once_after_the_two_reads(served, fake, t
     # The file, its folder, the share (Google's prompt answered once: the tap was the consent), the look after.
     assert fake.calls == [details_call(TEXT["id"]), details_call(PROJECTS["id"]), ("share_file", SENT[tool], "once"),
                           details_call(TEXT["id"])]
+
+
+@pytest.mark.parametrize("tool", SHARES)
+def test_a_file_in_an_older_folder_is_in_that_folder(served, fake, tool):
+    """A parent ID beginning "0B" is a folder: read, and matched by its title."""
+    fake.files[TEXT["id"]]["parentId"] = OLD_FOLDER["id"]
+    fake.answers["share_file"] = RECEIPTS[tool]
+    done(tool, **{**CALLS[tool], "current_folder": "Old folder"})
+    assert fake.calls[:3] == [details_call(TEXT["id"]), details_call(OLD_FOLDER["id"]),
+                              ("share_file", SENT[tool], "once")]
 
 
 @pytest.mark.parametrize("tool", SHARES)
@@ -274,13 +291,16 @@ def test_a_share_asks_the_gate_before_it_reads(served, fake, tool, monkeypatch):
 
 # ── Guard 3: done only on the share's receipt, sent once ───────────────────────────────────────
 
+@pytest.mark.parametrize("role", ["commenter", "writer"])
 @pytest.mark.parametrize("tool", SHARES)
-def test_a_share_says_at_least_that_role(served, fake, tool):
+def test_a_share_says_at_least_that_role(served, fake, tool, role):
     fake.answers["share_file"] = RECEIPTS[tool]
-    got = done(tool, **{**CALLS[tool], "role": "commenter"})
-    assert got == as_done(RECEIPTS[tool], note=at_least("commenter"))
+    got = done(tool, **{**CALLS[tool], "role": role})
+    # Google is sent the role the card shows, and no other.
+    assert shared(fake) == [("share_file", {**SENT[tool], "role": role}, "once")]
+    assert got == as_done(RECEIPTS[tool], note=at_least(role))
     assert got["note"] == ("Google never lowers access someone already has: this person or link now has at least"
-                           " the commenter role. get_file_permissions shows the role in force.")
+                           f" the {role} role. get_file_permissions shows the role in force.")
     assert (tool == "share_file_by_link") == ("shareableLink" in got)
     assert got.get("shareableLink", SHARED_LINK["shareableLink"]) == SHARED_LINK["shareableLink"]
 
