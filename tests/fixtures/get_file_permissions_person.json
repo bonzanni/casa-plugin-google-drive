@@ -1,0 +1,18 @@
+{
+  "permissions": [
+    {
+      "displayName": "jo",
+      "emailAddress": "jo@example.org",
+      "id": "17227522152980250959",
+      "role": "reader",
+      "type": "user"
+    },
+    {
+      "displayName": "operator",
+      "emailAddress": "operator@example.com",
+      "id": "15356816976325522948",
+      "role": "owner",
+      "type": "user"
+    }
+  ]
+}

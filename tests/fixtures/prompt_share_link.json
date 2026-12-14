@@ -1,0 +1,9 @@
+{
+  "message": "**Warning:** **Anyone with the link** is outside your organization.\n\nYou're about to share **\"Draft.md\"** with **Anyone with the link** as **a Viewer**.",
+  "field": "approval_choice",
+  "choices": [
+    "ALLOW_ONCE",
+    "ALLOW_TOOL_ALWAYS",
+    "DENY_ONCE"
+  ]
+}

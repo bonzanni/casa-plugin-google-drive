@@ -1,0 +1,31 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:00:20.291Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowOS4wMDBa",
+  "externalityState": "SHARED_EXTERNALLY",
+  "fileExtension": "md",
+  "fileSize": "72",
+  "id": "1eeG8t7kYRLrU3mL3tqTe3eTEWUqgQV7b",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "text/markdown",
+  "modifiedTime": "2026-12-12T07:00:20.291Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "12sq-zcqvkSnuC0VXmY2jQpoDgrHMauvT",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1eeG8t7kYRLrU3mL3tqTe3eTEWUqgQV7b",
+  "starred": false,
+  "title": "Shared note.md",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/1eeG8t7kYRLrU3mL3tqTe3eTEWUqgQV7b/view?usp=drivesdk",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

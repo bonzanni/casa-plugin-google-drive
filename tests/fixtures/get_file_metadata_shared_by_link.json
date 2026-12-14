@@ -1,0 +1,32 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "contentSnippet": "\\# Link note  \n  \nAn example file shared with anyone who has the link.  ",
+  "createdTime": "2026-12-12T07:00:22.023Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDoxMC4wMDBa",
+  "externalityState": "SHARED_EXTERNALLY",
+  "fileExtension": "md",
+  "fileSize": "89",
+  "id": "1BSwBfCF1G_Z06526KX9tKVPmt0epDOoN",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "text/markdown",
+  "modifiedTime": "2026-12-12T07:00:22.023Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1BSwBfCF1G_Z06526KX9tKVPmt0epDOoN",
+  "starred": false,
+  "title": "Link note.md",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/1BSwBfCF1G_Z06526KX9tKVPmt0epDOoN/view?usp=drivesdk",
+  "visibility": "UNLISTED",
+  "writersCanShare": true
+}

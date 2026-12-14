@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "Entity not found.",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

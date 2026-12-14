@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout": "{\n  \"exportMimeType\": \"text/markdown\",\n  \"filePath\": \"/tmp/example/run/dl-long-form.bin\",\n  \"fileSize\": 43,\n  \"name\": \"\",\n  \"sizeBytes\": 43,\n  \"title\": \"\"\n}\n",
+  "stderr": ""
+}

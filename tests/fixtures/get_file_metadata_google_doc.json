@@ -1,0 +1,31 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:11:26.139Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowNi4wMDBa",
+  "externalityState": "NOT_EXTERNAL",
+  "fileSize": "1230",
+  "id": "1dNSeEqU98yhPzSZYGjzPtIJ-l6Kn5sgOqoF6NCxWxPf",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "application/vnd.google-apps.document",
+  "modifiedTime": "2026-12-12T07:11:27.785Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "1wov_PwY4cOt48PqoBgx7GCra30AAmRLQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1dNSeEqU98yhPzSZYGjzPtIJ-l6Kn5sgOqoF6NCxWxPf",
+  "starred": false,
+  "title": "Meeting notes",
+  "trashed": false,
+  "viewUrl": "https://docs.google.com/document/d/1dNSeEqU98yhPzSZYGjzPtIJ-l6Kn5sgOqoF6NCxWxPf/edit?usp=drivesdk&ouid=137530073060581477603",
+  "viewedByMeTime": "2026-12-12T07:11:27.785Z",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "folderColorRgb must be an RGB hex string in the format #RRGGBB.",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

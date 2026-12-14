@@ -1,0 +1,29 @@
+{
+  "capabilities": {
+    "canAddChildren": true,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T06:59:27.065Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDoxMS4wMDBa",
+  "externalityState": "NOT_EXTERNAL",
+  "id": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "application/vnd.google-apps.folder",
+  "modifiedTime": "2026-12-12T06:59:27.065Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "0ABlJ5EWkEHzBGr1OLA",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "starred": false,
+  "title": "Projects",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/drive/folders/1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

@@ -1,0 +1,29 @@
+{
+  "capabilities": {
+    "canAddChildren": true,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:00:10.001Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowOC4wMDBa",
+  "externalityState": "NOT_EXTERNAL",
+  "id": "12sq-zcqvkSnuC0VXmY2jQpoDgrHMauvT",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "application/vnd.google-apps.folder",
+  "modifiedTime": "2026-12-12T07:00:10.001Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/12sq-zcqvkSnuC0VXmY2jQpoDgrHMauvT",
+  "starred": false,
+  "title": "Shared folder",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/drive/folders/12sq-zcqvkSnuC0VXmY2jQpoDgrHMauvT",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

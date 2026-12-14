@@ -1,0 +1,26 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:01:33.401Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDoxMy4wMDBa",
+  "fileExtension": "md",
+  "fileSize": "35",
+  "id": "1qp7FOI92L9ZiV__7Au_D963sZoZTuax9",
+  "inheritedPermissionsDisabled": false,
+  "mimeType": "text/markdown",
+  "modifiedTime": "2026-12-12T07:01:33.401Z",
+  "owner": "operator@example.com",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1qp7FOI92L9ZiV__7Au_D963sZoZTuax9",
+  "starred": false,
+  "title": "Draft.md",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/1qp7FOI92L9ZiV__7Au_D963sZoZTuax9/view?usp=drivesdk",
+  "writersCanShare": true
+}

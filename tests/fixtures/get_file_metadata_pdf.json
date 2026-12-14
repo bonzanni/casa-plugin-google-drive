@@ -1,0 +1,31 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:00:00.731Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowNS4wMDBa",
+  "externalityState": "NOT_EXTERNAL",
+  "fileExtension": "pdf",
+  "fileSize": "20751",
+  "id": "16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "application/pdf",
+  "modifiedTime": "2026-12-12T07:00:00.731Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr",
+  "starred": false,
+  "title": "Report.pdf",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/16EM8OIU4GZCFJcYFkNC8R4Mo0ctnhgQr/view?usp=drivesdk",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout": "{\n  \"id\": \"15tHZt6vNnL76gEf0HpcpBC-FX2Wtrhls\",\n  \"title\": \"Upload.bin\",\n  \"mimeType\": \"application/octet-stream\",\n  \"fileSize\": \"6\",\n  \"fileExtension\": \"bin\",\n  \"parentId\": \"1wov_PwY4cOt48PqoBgx7GCra30AAmRLQ\",\n  \"viewUrl\": \"https://drive.google.com/file/d/15tHZt6vNnL76gEf0HpcpBC-FX2Wtrhls/view?usp=drivesdk\",\n  \"createdTime\": \"2026-12-12T10:12:59.048Z\",\n  \"modifiedTime\": \"2026-12-12T10:12:59.048Z\",\n  \"owner\": \"operator@example.com\",\n  \"resourceUri\": \"googledrive://file/15tHZt6vNnL76gEf0HpcpBC-FX2Wtrhls\",\n  \"trashed\": false,\n  \"readOnly\": false,\n  \"inheritedPermissionsDisabled\": false,\n  \"starred\": false,\n  \"writersCanShare\": true,\n  \"downloadRestriction\": {},\n  \"capabilities\": {\n    \"canEdit\": true,\n    \"canMoveItemWithinDrive\": true,\n    \"canAddChildren\": false,\n    \"canTrash\": true\n  },\n  \"etag\": \"MjAzMC0wMS0wMVQwMDowMDoxOC4wMDBa\"\n}\n",
+  "stderr": ""
+}

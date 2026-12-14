@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "File too large for download, over limit of 10 MB. For downloading larger files, use the standard Google Drive API. See https://developers.google.com/workspace/drive/api/guides/manage-downloads#curl",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

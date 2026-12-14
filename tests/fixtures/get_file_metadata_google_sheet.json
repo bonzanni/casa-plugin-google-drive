@@ -1,0 +1,29 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": false,
+    "canMoveItemWithinDrive": false,
+    "canTrash": false
+  },
+  "createdTime": "2023-03-15T00:15:49.345Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowNy4wMDBa",
+  "externalityState": "OWNED_EXTERNALLY",
+  "fileSize": "8844",
+  "id": "1YKYykOysRHUPjyEclvk1L_ozUCuhlHd4p1okNbTbEh8",
+  "inheritedPermissionsDisabled": false,
+  "mimeType": "application/vnd.google-apps.spreadsheet",
+  "modifiedTime": "2026-10-08T18:41:26.761Z",
+  "owner": "sam@example.net",
+  "ownerName": "sam",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1YKYykOysRHUPjyEclvk1L_ozUCuhlHd4p1okNbTbEh8",
+  "sharedWithMeTime": "2026-10-05T02:13:08.276Z",
+  "starred": false,
+  "title": "Trip plan",
+  "trashed": false,
+  "viewUrl": "https://docs.google.com/spreadsheets/d/1YKYykOysRHUPjyEclvk1L_ozUCuhlHd4p1okNbTbEh8/edit?usp=drivesdk&ouid=137530073060581477603",
+  "viewedByMeTime": "2026-10-11T12:16:35.108Z",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

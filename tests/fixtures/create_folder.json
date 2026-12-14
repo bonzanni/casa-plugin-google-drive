@@ -1,0 +1,24 @@
+{
+  "capabilities": {
+    "canAddChildren": true,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:01:01.740Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDoxNC4wMDBa",
+  "id": "1wov_PwY4cOt48PqoBgx7GCra30AAmRLQ",
+  "inheritedPermissionsDisabled": false,
+  "mimeType": "application/vnd.google-apps.folder",
+  "modifiedTime": "2026-12-12T07:01:01.740Z",
+  "owner": "operator@example.com",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1wov_PwY4cOt48PqoBgx7GCra30AAmRLQ",
+  "starred": false,
+  "title": "Archive",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/drive/folders/1wov_PwY4cOt48PqoBgx7GCra30AAmRLQ",
+  "writersCanShare": true
+}

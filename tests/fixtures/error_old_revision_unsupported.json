@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "Attempting to download a file at a given revision is not yet supported. Coming soon!",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

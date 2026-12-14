@@ -1,0 +1,8 @@
+{
+  "message": "You're about to move **\"Renamed.md\"** to the trash.",
+  "field": "approval_choice",
+  "choices": [
+    "ALLOW_ONCE",
+    "DENY_ONCE"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "contentSnippet": "\\# Notes text  \n  \nExample line 1.  \n  \n\\- one  \n\\- two  ",
+  "createdTime": "2026-12-12T06:59:54.258Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDowNC4wMDBa",
+  "externalityState": "NOT_EXTERNAL",
+  "fileExtension": "md",
+  "fileSize": "43",
+  "id": "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3",
+  "inheritedPermissionsDisabled": false,
+  "lastModifyingUserEmail": "operator@example.com",
+  "lastModifyingUserName": "Operator Example",
+  "mimeType": "text/markdown",
+  "modifiedTime": "2026-12-12T06:59:54.258Z",
+  "owner": "operator@example.com",
+  "ownerName": "Operator Example",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3",
+  "starred": false,
+  "title": "Notes.md",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3/view?usp=drivesdk",
+  "visibility": "PRIVATE",
+  "writersCanShare": true
+}

@@ -1,0 +1,56 @@
+{
+  "files": [
+    {
+      "capabilities": {
+        "canAddChildren": false,
+        "canEdit": true,
+        "canMoveItemWithinDrive": true,
+        "canTrash": true
+      },
+      "createdTime": "2026-12-12T06:59:55.926Z",
+      "downloadRestriction": {},
+      "etag": "MjAzMC0wMS0wMVQwMDowMDowMy4wMDBa",
+      "fileExtension": "json",
+      "fileSize": "57",
+      "id": "1fmKlSnI6riR5h2Wz9d0j--5zIwFtBM9_",
+      "inheritedPermissionsDisabled": false,
+      "mimeType": "application/json",
+      "modifiedTime": "2026-12-12T06:59:55.926Z",
+      "owner": "operator@example.com",
+      "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+      "readOnly": false,
+      "resourceUri": "googledrive://file/1fmKlSnI6riR5h2Wz9d0j--5zIwFtBM9_",
+      "starred": false,
+      "title": "Data.json",
+      "trashed": false,
+      "viewUrl": "https://drive.google.com/file/d/1fmKlSnI6riR5h2Wz9d0j--5zIwFtBM9_/view?usp=drivesdk",
+      "writersCanShare": true
+    },
+    {
+      "capabilities": {
+        "canAddChildren": false,
+        "canEdit": true,
+        "canMoveItemWithinDrive": true,
+        "canTrash": true
+      },
+      "createdTime": "2026-12-12T06:59:54.258Z",
+      "downloadRestriction": {},
+      "etag": "MjAzMC0wMS0wMVQwMDowMDowNC4wMDBa",
+      "fileExtension": "md",
+      "fileSize": "43",
+      "id": "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3",
+      "inheritedPermissionsDisabled": false,
+      "mimeType": "text/markdown",
+      "modifiedTime": "2026-12-12T06:59:54.258Z",
+      "owner": "operator@example.com",
+      "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+      "readOnly": false,
+      "resourceUri": "googledrive://file/1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3",
+      "starred": false,
+      "title": "Notes.md",
+      "trashed": false,
+      "viewUrl": "https://drive.google.com/file/d/1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3/view?usp=drivesdk",
+      "writersCanShare": true
+    }
+  ]
+}

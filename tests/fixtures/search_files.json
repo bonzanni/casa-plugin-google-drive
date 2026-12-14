@@ -1,0 +1,57 @@
+{
+  "files": [
+    {
+      "capabilities": {
+        "canAddChildren": false,
+        "canEdit": true,
+        "canMoveItemWithinDrive": true,
+        "canTrash": true
+      },
+      "createdTime": "2026-12-12T07:01:33.401Z",
+      "downloadRestriction": {},
+      "etag": "MjAzMC0wMS0wMVQwMDowMDowMS4wMDBa",
+      "fileExtension": "md",
+      "fileSize": "35",
+      "id": "1qp7FOI92L9ZiV__7Au_D963sZoZTuax9",
+      "inheritedPermissionsDisabled": false,
+      "mimeType": "text/markdown",
+      "modifiedTime": "2026-12-12T07:03:41.840Z",
+      "owner": "operator@example.com",
+      "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+      "readOnly": false,
+      "resourceUri": "googledrive://file/1qp7FOI92L9ZiV__7Au_D963sZoZTuax9",
+      "starred": false,
+      "title": "Draft.md",
+      "trashed": false,
+      "viewUrl": "https://drive.google.com/file/d/1qp7FOI92L9ZiV__7Au_D963sZoZTuax9/view?usp=drivesdk",
+      "writersCanShare": true
+    },
+    {
+      "capabilities": {
+        "canAddChildren": false,
+        "canEdit": true,
+        "canMoveItemWithinDrive": true,
+        "canTrash": true
+      },
+      "createdTime": "2026-12-12T07:02:13.040Z",
+      "downloadRestriction": {},
+      "etag": "MjAzMC0wMS0wMVQwMDowMDowMi4wMDBa",
+      "fileExtension": "md",
+      "fileSize": "37",
+      "id": "1MJS-dR-icSyvNegiGrzK2B1a9fAlVevr",
+      "inheritedPermissionsDisabled": false,
+      "mimeType": "text/markdown",
+      "modifiedTime": "2026-12-12T07:02:13.040Z",
+      "owner": "operator@example.com",
+      "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+      "readOnly": false,
+      "resourceUri": "googledrive://file/1MJS-dR-icSyvNegiGrzK2B1a9fAlVevr",
+      "starred": false,
+      "title": "Ideas.md",
+      "trashed": false,
+      "viewUrl": "https://drive.google.com/file/d/1MJS-dR-icSyvNegiGrzK2B1a9fAlVevr/view?usp=drivesdk",
+      "writersCanShare": true
+    }
+  ],
+  "nextPageToken": "~!!~XAue3USsJK4kNoJ380J9eaNk-hoqL30YjVVae_vNNCRDI_ivWYNYMtVBdZo3Tuf8FLyNeiAQ9sXt1CAUfH1g5VU5_zNtDVCiQ0CqjV-_zROqrSffN_p1XMR5q9_SqIrGZOLLegGSo9sVjwnqjG3sivao0TvHfNv3iNf1uq7jnCECWdTjOLt7JPSBusE9vyRSPq0gQWuJzfwByxPI_ZuE9YG9vR1WGETcF9uKxNhiNzpXRw208wQNZ-Au9AFvg5uqEzV4q6wfHWm866jhmGHKNLJlmal8D9EeBnFeES0tDQR9V4C3hOHNTWEbRGTl3BJvy3B_jP-Vnjvds1HxmCKp7vpjaLIf6d_JMm6CeV0GL8mlILLjPuPb6V9dF6R7-nyqn80ivJbG5nas"
+}

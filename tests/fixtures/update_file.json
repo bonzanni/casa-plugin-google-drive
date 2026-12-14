@@ -1,0 +1,26 @@
+{
+  "capabilities": {
+    "canAddChildren": false,
+    "canEdit": true,
+    "canMoveItemWithinDrive": true,
+    "canTrash": true
+  },
+  "createdTime": "2026-12-12T07:00:23.536Z",
+  "downloadRestriction": {},
+  "etag": "MjAzMC0wMS0wMVQwMDowMDoxNi4wMDBa",
+  "fileExtension": "md",
+  "fileSize": "95",
+  "id": "104nqqdOMaDhNUe0IhH_1jk1Uqt5CIhzn",
+  "inheritedPermissionsDisabled": false,
+  "mimeType": "text/markdown",
+  "modifiedTime": "2026-12-12T07:00:57.877Z",
+  "owner": "operator@example.com",
+  "parentId": "1k9yoKdqmuvHieT76ED-MPgha9zVViIAQ",
+  "readOnly": false,
+  "resourceUri": "googledrive://file/104nqqdOMaDhNUe0IhH_1jk1Uqt5CIhzn",
+  "starred": false,
+  "title": "Renamed.md",
+  "trashed": false,
+  "viewUrl": "https://drive.google.com/file/d/104nqqdOMaDhNUe0IhH_1jk1Uqt5CIhzn/view?usp=drivesdk",
+  "writersCanShare": true
+}

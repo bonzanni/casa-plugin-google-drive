@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stdout": "{\n  \"exportMimeType\": \"application/pdf\",\n  \"filePath\": \"/tmp/example/run/doc.pdf\",\n  \"fileSize\": 36049,\n  \"name\": \"\",\n  \"sizeBytes\": 36049,\n  \"title\": \"\"\n}\n",
+  "stderr": ""
+}

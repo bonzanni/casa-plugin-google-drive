@@ -1,0 +1,5 @@
+{
+  "fileContent": "Context Type: corpus_document\n## Table Context\n### File Name: Budget\n### Sheet Name: Untitled\n### Table Range: A1:C3\n### Table Sample Data:\n|       |        |        |\n| :---: | :----: | :----: |\n| item  | amount | double |\n| alpha | 10     | 20     |\n| beta  | 20     | 40     |\n\n### Table Columns:\n- \n  - range: A1:A3\n  - sample data: item, alpha, beta\n- \n  - range: B1:B3\n  - sample data: amount, 10, 20\n- \n  - range: C1:C3\n  - sample data: double, 20, 40",
+  "title": "Budget",
+  "viewUrl": "https://docs.google.com/spreadsheets/d/1lPu0TmWxi0HywmWS_Md46hyDp4-zcfdjileT1cvbJpN/edit?usp=drivesdk&ouid=137530073060581477603"
+}

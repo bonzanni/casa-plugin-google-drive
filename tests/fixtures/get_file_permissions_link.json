@@ -1,0 +1,16 @@
+{
+  "permissions": [
+    {
+      "id": "anyoneWithLink",
+      "role": "reader",
+      "type": "anyone"
+    },
+    {
+      "displayName": "operator",
+      "emailAddress": "operator@example.com",
+      "id": "15356816976325522948",
+      "role": "owner",
+      "type": "user"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "The provided etag does not match the item's current etag.",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

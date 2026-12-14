@@ -1,0 +1,10 @@
+{
+  "content": [
+    {
+      "text": "The caller does not have permission to upload a revision to the file.",
+      "type": "text"
+    }
+  ],
+  "isError": true,
+  "resultType": "complete"
+}

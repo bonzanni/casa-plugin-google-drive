@@ -1,0 +1,10 @@
+{
+  "message": "**Warning:** **jo@example.org** is outside your organization.\n\nYou're about to share **\"Notes.md\"** with **jo@example.org** as **a Viewer**.",
+  "field": "approval_choice",
+  "choices": [
+    "ALLOW_ONCE",
+    "ALLOW_AUDIENCE_ALWAYS",
+    "ALLOW_TOOL_ALWAYS",
+    "DENY_ONCE"
+  ]
+}
