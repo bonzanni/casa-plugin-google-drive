@@ -33,9 +33,9 @@ said about the connection. An update does not by itself end a sign-in.
   (`edit_text_file`). Both take the `etag` that came with the content you worked from. A long text
   comes in parts, none with an `etag`: each cut result names the `offset` to read the next part from,
   so read on to the end before you say what is or is not in it. Parts belong together only when they
-  show the same `modifiedTime` and `size`; if one differs, the file changed, so read again from offset 0.
-  `download_file` puts the whole file
-  in the handoff folder with its `etag`. A move changes the `etag` too, so read again after one.
+  show the same `modifiedTime` and `size`; if one differs, or a part says the file changed while it was
+  read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
+  `etag`. A move changes the `etag` too, so read again after one.
 - **No change inside a Google Doc or Sheet, yet.** A second file is not a "change": say what cannot
   be done and let the user choose.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond

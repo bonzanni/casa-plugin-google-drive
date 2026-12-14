@@ -36,6 +36,10 @@ MORE_TEXT = ("The text goes on: read_file_content with offset {offset} gives the
 PAST_THE_END = "The text has {length} characters, so there is nothing at this offset."
 NOT_THE_END = ("The bytes received do not match the size Drive reports, so the file may go on past this text."
                " Read it again.")
+CHANGED_DURING = ("The file changed while this part was read (its modifiedTime or size changed), so the part may"
+                  " mix two versions. Read it again from offset 0.")
+UNCONFIRMED = ("Which version of the file this part comes from could not be checked after it was read. Read it"
+               " again with the same offset.")
 
 
 class NoToken(StrEnum):
@@ -114,22 +118,30 @@ def result_with_token(base: dict, *, etag: str | None, why_not: NoToken | None) 
     return _ended(without_tokens(base), etag, why_not)
 
 
+def is_cut(base: dict, *, text: str, etag: str | None, why_not: NoToken | None) -> bool:
+    """Whether `text_result` would cut this read from the start: the whole of it is over the limit."""
+    return _size(_ended({**without_tokens(base), "text": text}, etag, why_not)) > WHOLE_TEXT_LIMIT
+
+
 def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | None, offset: int = 0,
-                complete: bool = True) -> str:
+                complete: bool = True, again: str | None = None) -> str:
     """`base` without Google's tokens, the text from `offset` (in characters) and then, last, the token or
     the reason there is none.
 
     A read from an offset is a part, whatever its length: it carries no token. A part ends at the end of the
-    file only when the text is `complete` (the bytes matched Drive's size); else where it stops says so. A
+    file only when the text is `complete` (the bytes matched Drive's size); else where it stops says so.
+    `again` is a part's doubt about its version: it then says that, and neither where to go on nor the end. A
     result that would be over
     WHOLE_TEXT_LIMIT with all of the text from `offset` gets as much of it as fits, no token, and the offset
     to read on from: what the caller holds is then not the file. No result is over the limit: details too
     long to leave room for any text are cut as well."""
-    if offset:
+    if offset or again:
         etag, why_not = None, why_not or NoToken.PARTIAL
     rest = text[offset:]
     shown = {**without_tokens(base), "text": rest}
-    if offset and not complete:
+    if again:
+        shown["more"] = again
+    elif offset and not complete:
         shown["more"] = NOT_THE_END             # what arrived ends here, not necessarily the file
     elif offset and not rest:
         shown["end"] = PAST_THE_END.format(length=len(text))
@@ -142,7 +154,9 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
     def cut(key: str, value: str) -> dict:
         """The part with `key` set to `value` and, when its text stops short, where the next part starts."""
         candidate = {**part, key: value}
-        if len(candidate["text"]) < len(rest):
+        if again:
+            candidate["more"] = again
+        elif len(candidate["text"]) < len(rest):
             candidate["more"] = MORE_TEXT.format(offset=offset + len(candidate["text"]))
         return candidate
 

@@ -413,9 +413,21 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
     else:
         etag, why_not = None, NoToken.SIZE_UNKNOWN if facts.size is None else NoToken.SHORT
     # The version the text was taken from, so that parts read one by one can be told to belong together.
-    details = {"title": facts.title, "link": facts.link, "modifiedTime": facts.modified, "size": facts.size}
-    return content.text_result(_marked(details), text=text, offset=offset, complete=complete, etag=etag,
-                               why_not=why_not)
+    before = {"modifiedTime": facts.modified, "size": facts.size}
+    shown = {"title": facts.title, "link": facts.link}
+    if not offset and not content.is_cut(_marked({**shown, **before}), text=text, etag=etag, why_not=why_not):
+        # Whole: its token is the one read before the bytes, and Google refuses a write with it if the file changed.
+        return content.text_result(_marked({**shown, **before}), text=text, complete=complete, etag=etag,
+                                   why_not=why_not)
+    # A part: its version is the one read after its bytes, compared with the one read before them.
+    try:
+        after = await _facts(fileId, confirm=confirm)
+        label = {"modifiedTime": after.modified, "size": after.size}
+        again = content.CHANGED_DURING if label != before else None
+    except Exception:
+        label, again = {"modifiedTime": None, "size": None}, content.UNCONFIRMED
+    return content.text_result(_marked({**shown, **label}), text=text, offset=offset, complete=complete, etag=etag,
+                               why_not=why_not, again=again)
 
 
 async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:

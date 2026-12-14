@@ -450,6 +450,24 @@ def test_a_part_of_text_that_is_not_all_of_the_file_never_claims_the_end(offset)
     assert json.loads(long)["more"] == more(1 + len(json.loads(long)["text"]))
 
 
+@pytest.mark.parametrize("again", ["CHANGED_DURING", "UNCONFIRMED"])
+@pytest.mark.parametrize("text, offset", [("abcdef", 2), ("abcdef", 6), ("a" * LIMIT, 0), ("a" * LIMIT, 5)],
+                         ids=["a part", "past the end", "cut from the start", "cut from an offset"])
+def test_a_part_whose_version_is_in_doubt_names_no_next_offset_and_claims_no_end(again, text, offset):
+    sentence = getattr(content, again)
+    result = content.text_result(BASE, text=text, offset=offset, etag=TOKEN, why_not=None, again=sentence)
+    got = json.loads(result)
+    assert got["more"] == sentence and "end" not in got and TOKEN not in result
+    assert text[offset:].startswith(got["text"]) and len(result.encode("utf-8")) <= LIMIT
+    assert got["replaceable"] == REASONS["PARTIAL"]
+
+
+def test_whether_a_read_from_the_start_is_cut():
+    fits = text_filling(LIMIT, etag=TOKEN, why_not=None)
+    assert not content.is_cut(BASE, text=fits, etag=TOKEN, why_not=None)
+    assert content.is_cut(BASE, text=fits + "a", etag=TOKEN, why_not=None)
+
+
 def test_the_sentences_of_a_part():
     assert content.MORE_TEXT == ("The text goes on: read_file_content with offset {offset} gives the next part."
                                  " Every part must show the same modifiedTime and size; if one differs, the file"
@@ -457,6 +475,10 @@ def test_the_sentences_of_a_part():
     assert content.PAST_THE_END == "The text has {length} characters, so there is nothing at this offset."
     assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, so the file may go on"
                                    " past this text. Read it again.")
+    assert content.CHANGED_DURING == ("The file changed while this part was read (its modifiedTime or size changed),"
+                                      " so the part may mix two versions. Read it again from offset 0.")
+    assert content.UNCONFIRMED == ("Which version of the file this part comes from could not be checked after it was"
+                                   " read. Read it again with the same offset.")
 
 
 # --- edits ---

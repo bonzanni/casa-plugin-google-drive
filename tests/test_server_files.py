@@ -24,7 +24,7 @@ import anyio
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
-from casa_google_signin import ConfirmationRequired, NotConnected
+from casa_google_signin import ConfirmationRequired, GoogleUnavailable, NotConnected
 
 import casa_handoff
 import cli_run
@@ -373,7 +373,8 @@ def test_a_long_csv_is_read_to_its_end_in_parts_and_no_part_carries_the_token(se
         assert said and int(said[1]) == offset + len(got["text"]) and got["text"]
         offset = int(said[1])
     assert "".join(parts) == ROWS and len(parts) >= 3                # no gap, no overlap, to the end
-    assert fake.calls == [details_call(TEXT), bytes_call(TEXT)] * len(parts)
+    # Each part: the details, the bytes, and the details again, whose version the part reports.
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT), details_call(TEXT)] * len(parts)
     # Past the end: an empty text, and the result says so.
     got = result_of("read_file_content", fileId=TEXT["id"], offset=len(ROWS) + 5)
     assert got["text"] == "" and got["end"] == f"The text has {len(ROWS)} characters, so there is nothing at this offset."
@@ -395,9 +396,9 @@ def test_parts_read_across_a_revision_show_different_versions_and_no_token(serve
     """Codex r1, S1: each read fetches the file anew, so a part read after a revision is of another version. Each
     part shows the version it was cut from, and the cut sentence says to read again from 0 when they differ."""
     revised = ("NEW!!\r\n" + ROWS).encode("utf-8")
-    fake.answers[MD] = [details(mimeType="text/csv", fileSize=str(len(CSV))),
-                        details(mimeType="text/csv", fileSize=str(len(revised)), modifiedTime="2026-12-13T09:00:00.000Z",
-                                etag="ETAG-OF-THE-REVISION")]
+    after = details(mimeType="text/csv", fileSize=str(len(revised)), modifiedTime="2026-12-13T09:00:00.000Z",
+                    etag="ETAG-OF-THE-REVISION")
+    fake.answers[MD] = [details(mimeType="text/csv", fileSize=str(len(CSV)))] * 2 + [after] * 2
     fake.answers[DL] = [bytes_of(CSV), bytes_of(revised)]
     first_text = served_text("read_file_content", fileId=TEXT["id"])
     first = json.loads(first_text)
@@ -408,6 +409,68 @@ def test_parts_read_across_a_revision_show_different_versions_and_no_token(serve
     assert (first["size"], second["size"]) == (len(CSV), len(revised))
     for text in (first_text, second_text):
         assert TEXT["etag"] not in text and "ETAG-OF-THE-REVISION" not in text and "etag" not in json.loads(text)
+
+
+# ── Codex r2: a part's version is the one read after its bytes ─────────────────────────────────
+
+LATER = "2026-12-13T09:00:00.000Z"
+
+
+@pytest.mark.parametrize("offset", [3, 0], ids=["a part from an offset", "a read that is cut"])
+def test_a_same_size_revision_during_a_part_is_reported_with_the_new_label(served, fake, offset):
+    """Astra's case: the file is revised, at the same size, between the details read and the download. The part
+    reports the version read after its bytes, says the file changed, names no next offset and claims no end."""
+    data = b"abcdef" if offset else CSV
+    fake.answers[MD] = [details(fileSize=str(len(data))), details(fileSize=str(len(data)), modifiedTime=LATER)]
+    fake.answers[DL] = bytes_of(data)
+    text = served_text("read_file_content", fileId=TEXT["id"], **({"offset": offset} if offset else {}))
+    got = json.loads(text)
+    assert got["modifiedTime"] == LATER and got["size"] == len(data)
+    assert got["more"] == content.CHANGED_DURING and "end" not in got and NEXT.search(text) is None
+    assert data.decode().startswith(got["text"]) or got["text"] == data.decode()[offset:]
+    assert "etag" not in got and TEXT["etag"] not in text and got["replaceable"] == NoToken.PARTIAL.value
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT), details_call(TEXT)]
+
+
+def test_a_size_change_during_a_part_is_reported_too(served, fake):
+    fake.answers[MD] = [details(fileSize="6"), details(fileSize="7")]
+    fake.answers[DL] = bytes_of(b"abcdef")
+    got = result_of("read_file_content", fileId=TEXT["id"], offset=6)
+    assert got["size"] == 7 and got["more"] == content.CHANGED_DURING and "end" not in got
+
+
+def test_a_part_of_an_unchanged_file_reports_the_label_read_after_it(served, fake):
+    fake.answers[MD] = [details(fileSize="6"), details(fileSize="6", title="Notes renamed.md")]
+    fake.answers[DL] = bytes_of(b"abcdef")
+    got = result_of("read_file_content", fileId=TEXT["id"], offset=6)
+    assert (got["modifiedTime"], got["size"]) == (TEXT["modifiedTime"], 6)
+    assert got["end"] == content.PAST_THE_END.format(length=6) and "more" not in got
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT), details_call(TEXT)]
+
+
+@pytest.mark.parametrize("fails", [GoogleUnavailable("Google did not answer."), "asks", "another file"])
+def test_a_part_whose_version_cannot_be_read_afterwards_says_so_and_never_raises(served, fake, fails):
+    if fails == "asks":
+        fails = asks(MD, {})
+    elif fails == "another file":
+        fails = details(id="another-file-id")
+    fake.answers[MD] = [details(fileSize="6"), fails]
+    fake.answers[DL] = bytes_of(b"abcdef")
+    text = served_text("read_file_content", fileId=TEXT["id"], offset=2)
+    got = json.loads(text)
+    assert got["text"] == "cdef" and got["more"] == content.UNCONFIRMED and "end" not in got
+    assert got["modifiedTime"] is None and got["size"] is None          # never the label read before the bytes
+    assert TEXT["modifiedTime"] not in text and "etag" not in got
+
+
+def test_a_whole_read_makes_no_second_details_call(served, fake):
+    """A whole, uncut read keeps its token from the details read before the bytes: Google refuses a write made
+    with it if the file changed since. It asks for nothing more."""
+    fake.answers[MD] = [details()]
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("read_file_content", fileId=TEXT["id"])
+    assert got["etag"] == TEXT["etag"] and got["modifiedTime"] == TEXT["modifiedTime"]
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]
 
 
 @pytest.mark.parametrize("offset, arrived", [(3, b"abc"), (1, b"abc"), (5, b"abcdefgh")],
@@ -493,7 +556,7 @@ def test_a_part_google_asks_about_is_relayed_with_its_offset(served, fake):
     assert relayed["status"] == "needs_permission" and relayed["arguments"]["offset"] == 10
     text = allowed(relayed["tool"], relayed["arguments"])
     assert json.loads(text)["text"] == NOTES.decode()[10:] and TEXT["etag"] not in text
-    assert fake.calls[-2:] == [details_call(TEXT, "once"), bytes_call(TEXT, "once")]
+    assert fake.calls[-3:] == [details_call(TEXT, "once"), bytes_call(TEXT, "once"), details_call(TEXT, "once")]
 
 
 # ── Google's rendering ─────────────────────────────────────────────────────────────────────────
@@ -573,7 +636,7 @@ def test_a_text_file_at_the_tool_calls_limit_is_read(served, fake):
     fake.answers[MD] = details(fileSize=str(TOOL_CALL_TEXT_DOWNLOAD_LIMIT))
     fake.answers[DL] = bytes_of(b"a" * TOOL_CALL_TEXT_DOWNLOAD_LIMIT)
     assert result_of("read_file_content", fileId=TEXT["id"])["replaceable"] == NoToken.PARTIAL.value
-    assert [call[0] for call in fake.calls] == [MD, DL]
+    assert [call[0] for call in fake.calls] == [MD, DL, MD]     # cut: its version is read again after the bytes
 
 
 # ── Downloads ──────────────────────────────────────────────────────────────────────────────────
