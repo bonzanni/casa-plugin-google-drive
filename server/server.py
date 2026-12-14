@@ -1017,6 +1017,105 @@ async def trash_file(fileId: str) -> str:
                          target_id=fileId, more={"note": TRASHED_TEXT})
 
 
+# ── Sharing, behind a tap ──────────────────────────────────────────────────────────────────────
+#
+# The two tools that give someone new access. Each is one of Casa's protected tools: the user's tap on a card
+# written from the call's arguments is the consent, so Google's prompt is answered once (design 7.3, 7.4). The
+# arguments are the whole of what the call does: share_file takes no permissionId and the link tool's is fixed.
+# The title and the folder on the card are checked against the file just before the share (guard 4), and the
+# share is done only on its own receipt (guard 3).
+
+CHANGED_TEXT = ('the file is now "{title}" in "{folder}", not what was approved, so nothing was shared.'
+                " Read it again and ask again.")
+AT_LEAST = ("Google never lowers access someone already has: this person or link now has at least the {role} role."
+            " get_file_permissions shows the role in force.")
+ONE_RECIPIENT = "Give exactly one recipient: emailAddress or chatSpaceId."
+ADDRESS_LIMIT = 100
+ADDRESS_TOO_LONG = ("emailAddress takes at most 100 characters, so that the approval card shows it whole;"
+                    " nothing was shared.")
+# What the approval card says, filled from the call's arguments (the manifest's protectedTools).
+CARD_SUMMARIES = {
+    "share_file": 'Share the Drive file "{current_title}" in "{current_folder}" as {role}',
+    "share_file_by_link": ('Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
+                           ' as {role}'),
+    "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+}
+# The place of a file in no folder, or at the top of My Drive.
+MY_DRIVE = "My Drive"
+SHARED_WITH_ME = "Shared with me"
+# The top of My Drive is a folder ID beginning "0A" (measured: live checks, the parent field). A shared drive's
+# top is one too; it is named when R3 is measured.
+_TOP_ID_START = "0A"
+
+D_SHARE_FILE_ID = "The ID of the file or folder to share."
+D_ROLE = GOOGLE_ARGUMENTS["share_file"]["role"]
+D_CURRENT_TITLE = ("The file's title, exactly as get_file_metadata gave it. The approval card shows it, and nothing is"
+                   " shared if the file's title is now another.")
+D_CURRENT_FOLDER = ("The title of the folder the file is in, exactly as read (get_file_metadata of the file's"
+                    " parentId). For a file at the top of My Drive or in no folder: \"My Drive\", or \"Shared with"
+                    " me\" when someone outside the organisation owns it. The approval card shows it, and nothing is"
+                    " shared if the file is now somewhere else.")
+D_EXPIRY = GOOGLE_ARGUMENTS["share_file"]["expirationTime"]
+
+
+async def _checked(fileId: str, current_title: str, current_folder: str) -> FileFacts:
+    """The file as the card names it, read now: its details, then the title of the folder it is in. A file in
+    no folder or at the top of My Drive is in "My Drive", or "Shared with me" when it is owned outside. Refused
+    when the title or the folder, compared exactly, is another, or the file is in the bin."""
+    facts = await _facts(fileId)
+    if not facts.parent_id or facts.parent_id.startswith(_TOP_ID_START):
+        folder = SHARED_WITH_ME if facts.externality == "OWNED_EXTERNALLY" else MY_DRIVE
+    else:
+        folder = (await _facts(facts.parent_id)).title
+    if facts.trashed or facts.title != current_title or folder != current_folder:
+        _refuse(CHANGED_TEXT.format(title=facts.title, folder=folder))
+    return facts
+
+
+@_tool
+async def share_file(
+        fileId: Annotated[str, Field(description=D_SHARE_FILE_ID)],
+        role: Annotated[str, Field(description=D_ROLE)],
+        current_title: Annotated[str, Field(description=D_CURRENT_TITLE)],
+        current_folder: Annotated[str, Field(description=D_CURRENT_FOLDER)],
+        emailAddress: Annotated[str, Field(description=(
+            "The address of the person or group to share with, at most 100 characters. Or give chatSpaceId."))] = "",
+        chatSpaceId: Annotated[str, Field(description=(
+            "The Google Chat space to share with, as spaces/{space}. Or give emailAddress."))] = "",
+        expirationTime: Annotated[str, Field(description=D_EXPIRY)] = "") -> str:
+    """Share a Drive file or folder with one person or group (emailAddress) or one Google Chat space (chatSpaceId), as role. Protected: requires the user's tap-approval. Give the user the file's link in your message before asking. To let anyone with the link open it, use share_file_by_link. Nothing is shared unless the file still has current_title, is still in current_folder and is not in the bin. Google never lowers access someone already has, so done means at least that role; get_file_permissions shows the role in force. outside says who can open the file when people outside the organisation can. An error that begins "Not done:" shared nothing. One that begins "Not confirmed:" may have shared it: look at get_file_permissions before trying again."""
+    with _nothing_sent():
+        if bool(emailAddress) == bool(chatSpaceId):
+            _refuse(ONE_RECIPIENT)
+        if len(emailAddress) > ADDRESS_LIMIT:
+            _refuse(ADDRESS_TOO_LONG)
+        _signin.require()
+        await _checked(fileId, current_title, current_folder)
+    arguments = {"fileId": fileId, "role": role,
+                 **_given({"emailAddress": emailAddress, "chatSpaceId": chatSpaceId, "expirationTime": expirationTime})}
+    return await _finish(await _call_write("share_file", arguments), what="Sharing the file", target_id=fileId,
+                         more={"note": AT_LEAST.format(role=role)})
+
+
+@_tool
+async def share_file_by_link(
+        fileId: Annotated[str, Field(description=D_SHARE_FILE_ID)],
+        role: Annotated[str, Field(description=D_ROLE)],
+        current_title: Annotated[str, Field(description=D_CURRENT_TITLE)],
+        current_folder: Annotated[str, Field(description=D_CURRENT_FOLDER)],
+        expirationTime: Annotated[str, Field(description=D_EXPIRY)] = "") -> str:
+    """Let anyone who has the link open a Drive file or folder, as role; the result carries shareableLink. Protected: requires the user's tap-approval. Give the user the file's link in your message before asking. For one person, group or Chat space, use share_file. Nothing is shared unless the file still has current_title, is still in current_folder and is not in the bin. Google never lowers access someone already has, so done means at least that role; get_file_permissions shows the role in force. outside says who can open the file when people outside the organisation can. An error that begins "Not done:" shared nothing. One that begins "Not confirmed:" may have shared it: look at get_file_permissions before trying again."""
+    with _nothing_sent():
+        _signin.require()
+        await _checked(fileId, current_title, current_folder)
+    arguments = {"fileId": fileId, "role": role, "permissionId": drive_shape.ANYONE_WITH_LINK,
+                 **_given({"expirationTime": expirationTime})}
+    # Google's share_file; its receipt is the link tool's, which names the link.
+    written = await _call_write("share_file", arguments, write="share_file_by_link")
+    return await _finish(written, what="Sharing the file by link", target_id=fileId,
+                         more={"note": AT_LEAST.format(role=role)})
+
+
 def main() -> None:
     # Settings only: the stored sign-in comes into service when a tool first
     # needs it, so listing the tools never waits on Google or on a lock. What

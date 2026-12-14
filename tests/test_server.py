@@ -49,6 +49,12 @@ WRITE_CALLS = {
     "copy_file": dict(fileId=FILE_ID),
     "trash_file": dict(fileId=FILE_ID),
 }
+# The two sharing tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_server_sharing.py.
+SHARE_CALLS = {
+    "share_file": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects",
+                       emailAddress="jo@example.org"),
+    "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
+}
 
 
 def _served() -> set[str]:
@@ -78,7 +84,7 @@ def test_the_builds_and_the_run_folders_are_the_processs_own_from_its_start():
 
 def test_every_served_tool_is_a_sign_in_tool_or_a_gated_drive_tool():
     """A tool added without an entry here has no test that it is gated."""
-    assert _served() == SIGN_IN_TOOLS | set(DRIVE_CALLS) | set(WRITE_CALLS)
+    assert _served() == SIGN_IN_TOOLS | set(DRIVE_CALLS) | set(WRITE_CALLS) | set(SHARE_CALLS)
 
 
 def test_setup_is_the_only_tool_that_makes_a_link_and_takes_no_arguments():
@@ -124,10 +130,10 @@ def test_every_drive_tool_asks_the_gate_before_it_asks_google(served, fake, tool
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SIGN_IN_TOOLS])
+@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SHARE_CALLS, *SIGN_IN_TOOLS])
 def test_every_tool_refuses_an_argument_it_does_not_declare(served, fake, tool):
     with pytest.raises(ToolError) as refused:
-        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS}.get(tool, {}), "notAnArgument": "x"})
+        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS, **SHARE_CALLS}.get(tool, {}), "notAnArgument": "x"})
     assert "notAnArgument" in str(refused.value) and "Extra inputs are not permitted" in str(refused.value)
     assert fake.calls == []
     schema = next(t for t in run(server.mcp.list_tools) if t.name == tool).input_schema
