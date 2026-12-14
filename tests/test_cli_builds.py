@@ -437,8 +437,13 @@ def closed(sock) -> bool:
 
 
 def timers() -> list:
-    """The timers still waiting to go off in this process."""
-    return [thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)]
+    """The timers still waiting to go off in this process.
+
+    A cancelled timer's thread can still be alive for a moment after `cancel()`; its `finished`
+    event is already set then, so only a timer whose event is not set is still waiting.
+    """
+    return [thread for thread in threading.enumerate()
+            if isinstance(thread, threading.Timer) and not thread.finished.is_set()]
 
 
 def trickles(first: bytes, seconds: float = 3.0):
