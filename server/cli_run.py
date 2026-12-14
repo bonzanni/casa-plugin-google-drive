@@ -96,6 +96,7 @@ async def run(program: Path, command: str, flags: dict[str, str], *, token, run_
     mine: list[int] = []                            # this side's descriptors that are still open
     process = None
     watched: list[asyncio.Future] = []
+    ending = None
     failed = timed_out = False
     try:
         try:
@@ -134,13 +135,16 @@ async def run(program: Path, command: str, flags: dict[str, str], *, token, run_
         except Exception:
             failed, timed_out = True, False         # the plugin's own reading or writing
         if failed or timed_out:
-            await _end(process, watched)
+            ending = asyncio.ensure_future(_end(process, watched))
+            await _through(ending)
         # The child is gone, whichever way: its end of the note is closed, so this is all of it.
         started, reached, not_started = _note_says(_all_of(note_r))
     except BaseException:
         # A cancellation, most of all: the child does not go on after the plugin stopped waiting.
         if process is not None:
-            await _end(process, watched)
+            ending = ending or asyncio.ensure_future(_end(process, watched))
+            with suppress(asyncio.CancelledError):
+                await _through(ending)              # what is raised is what came first
         raise
     finally:
         for fd in mine:
@@ -232,6 +236,23 @@ async def _end(process: asyncio.subprocess.Process, watched: list[asyncio.Future
     if transport is not None:
         transport.close()
         await asyncio.sleep(0)                      # let the pipes' descriptors be closed now
+
+
+async def _through(ending: asyncio.Future) -> None:
+    """Wait for the ending to its end, then pass on the first cancellation that came meanwhile.
+
+    The ending is a task of its own, started once for a run, because a cancel scope (anyio's, which
+    the MCP SDK ends a request with) cancels its task again at every wait until the scope is left:
+    awaited directly, the ending would stop at its first wait, with the child not yet reaped and
+    the pipes still open."""
+    first = None
+    while not ending.done():
+        try:
+            await asyncio.shield(ending)
+        except asyncio.CancelledError as cancelled:
+            first = first or cancelled
+    if first is not None:
+        raise first
 
 
 def _note_says(note: bytes) -> tuple[bool, bool, str]:

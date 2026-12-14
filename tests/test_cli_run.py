@@ -23,6 +23,7 @@ import traceback
 import warnings
 from pathlib import Path
 
+import anyio
 import pytest
 
 import cli_run
@@ -985,28 +986,90 @@ def test_nothing_after_the_spawn_becomes_a_refusal(tmp_path, run_dir, monkeypatc
     assert reaped(pid_in(child))
 
 
-def test_cancelling_the_wait_ends_the_child(tmp_path, run_dir):
+async def noted_run(came_out, child, prog, run_dir, timeout):
+    """`run`, with a note of what came out of it and of what was true at that very moment: whether
+    the child was ended and collected, and how many descriptors of the run were still held."""
+    before = open_descriptors()
+    try:
+        await cli_run.run(prog, "create_file", {}, token=Token(), run_dir=run_dir, timeout=timeout)
+    except BaseException as error:
+        came_out.append((type(error), error.args, reaped(pid_in(child)), open_descriptors() - before))
+        raise
+    came_out.append("returned")
+
+
+@pytest.mark.parametrize("how", ["a task cancelled once", "a cancel scope"])
+def test_cancelling_the_wait_ends_the_child(tmp_path, run_dir, how):
+    # asyncio's own cancel arrives once. A cancel scope (anyio's, which the MCP SDK ends a request
+    # with) cancels again at every wait for as long as the scope is not left: the way out has to
+    # get to its end all the same.
     child, started, later = tmp_path / "child.pid", tmp_path / "started", tmp_path / "later"
     plan = [["pid", str(child)], ["mark", str(started)], ["sleep", 1.0], ["mark", str(later)], ["sleep", 30]]
     prog = program(tmp_path, plan)
+    came_out = []
 
-    async def go():
-        before = open_descriptors()
-        waiting = asyncio.ensure_future(
-            cli_run.run(prog, "create_file", {}, token=Token(), run_dir=run_dir, timeout=60))
+    async def once():
+        waiting = asyncio.ensure_future(noted_run(came_out, child, prog, run_dir, 60))
         while not started.exists() and not waiting.done():
             await asyncio.sleep(0.01)
-        assert not waiting.done()
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiting
         assert waiting.cancelled()                      # the cancellation reached the caller
-        assert reaped(pid_in(child))                    # and by then the child is ended and collected,
-        assert open_descriptors() == before             # and nothing of the run is held any more
 
-    run_async(go)
+    async def scope():
+        async def cancel_when_started(scope):
+            while not started.exists():
+                await anyio.sleep(0.01)
+            scope.cancel()
+
+        async with anyio.create_task_group() as group:
+            with anyio.CancelScope() as scope:
+                group.start_soon(cancel_when_started, scope)
+                await noted_run(came_out, child, prog, run_dir, 60)
+        assert scope.cancelled_caught                   # the cancellation reached the scope
+
+    run_async(once if how == "a task cancelled once" else scope)
+    assert [(kind, *then) for kind, _, *then in came_out] == [(asyncio.CancelledError, True, 0)]
     time.sleep(1.2)
     assert marks(started) == 1 and marks(later) == 0
+
+
+@pytest.mark.parametrize("first", ["the time limit", "a cancellation"])
+def test_a_cancellation_while_the_child_is_being_ended(tmp_path, run_dir, monkeypatch, first):
+    # The ending is made to last, so that a cancellation arrives in the middle of it. It is still
+    # done once and to its end, and the first cancellation is the one that comes out of `run`.
+    child, started = tmp_path / "child.pid", tmp_path / "started"
+    prog = program(tmp_path, [["pid", str(child)], ["mark", str(started)], ["sleep", 30]])
+    ends, came_out = [], []
+    end = cli_run._end
+
+    async def a_long_ending(process, watched):
+        ends.append("begun")
+        await end(process, watched)
+        await asyncio.sleep(0.3)
+        ends.append("done")
+
+    monkeypatch.setattr(cli_run, "_end", a_long_ending)
+
+    async def go():
+        limit = 1.0 if first == "the time limit" else 60
+        waiting = asyncio.ensure_future(noted_run(came_out, child, prog, run_dir, limit))
+        while not started.exists() and not waiting.done():
+            await asyncio.sleep(0.01)
+        if first == "a cancellation":
+            waiting.cancel("the first")
+        while not ends and not waiting.done():
+            await asyncio.sleep(0.01)
+        assert ends == ["begun"]
+        waiting.cancel("during the ending")
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+    run_async(go)
+    assert ends == ["begun", "done"]
+    said = ("the first",) if first == "a cancellation" else ("during the ending",)
+    assert came_out == [(asyncio.CancelledError, said, True, 0)]
 
 
 PARENT = """
