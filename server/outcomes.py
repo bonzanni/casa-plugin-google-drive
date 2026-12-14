@@ -34,6 +34,11 @@ _RECEIPT_FIELDS = {
     "share_file": (),
 }
 
+# A Drive file ID, the one thing a receipt's `id` can be. What the launcher leaves for a byte it could not
+# decode is not in it.
+_DRIVE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_JSON = json.JSONDecoder()
+
 # The CLI's own error line, the first of its stderr: `Error: ... failed (status N): ...`.
 _STATUS_LINE = re.compile(r"Error: [^\n]*? failed \(status ([0-9]{1,9})\):")
 
@@ -81,7 +86,13 @@ def is_receipt(write: str, result: dict) -> bool:
         return False
     if not fields:
         return result == {}
+    if "id" in fields and not _is_drive_id(result.get("id")):
+        return False
     return all(isinstance(result.get(field), str) and result[field] for field in fields)
+
+
+def _is_drive_id(value) -> bool:
+    return isinstance(value, str) and _DRIVE_ID.fullmatch(value) is not None
 
 
 def sizes_agree(result: dict, sent_bytes: int) -> bool:
@@ -112,13 +123,34 @@ def cli_words(run: CliRun) -> str:
         pass                # no JSON: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
-    return run.stderr
+    return _objects_without_tokens(run.stderr)
+
+
+def _objects_without_tokens(text: str) -> str:
+    """The text with every JSON object in it written again without its tokens.
+
+    The CLI prints Google's answer after its own error line and its usage text after that. From
+    an object that cannot be read, nothing is passed on: where it ends is not known."""
+    kept, at = [], 0
+    while (start := text.find("{", at)) != -1:
+        kept.append(text[at:start])
+        try:
+            answer, at = _JSON.raw_decode(text, start)
+            kept.append(json.dumps(content.without_tokens(answer), indent=2))    # as the CLI prints it
+        except (ValueError, RecursionError):
+            return "".join(kept)
+    return "".join(kept) + text[at:]
 
 
 def cli_status(run: CliRun) -> int | None:
     """The status number in the CLI's own error line, None when there is none. Google's sentence is never read."""
     line = _STATUS_LINE.match(run.stderr) if run.reached else None
     return int(line.group(1)) if line else None
+
+
+def _no_json(constant: str):
+    """NaN, Infinity and -Infinity: Python reads them, JSON has no such thing."""
+    raise ValueError(f"{constant} is not JSON")
 
 
 _NOTHING_USABLE = Written(Outcome.NOT_CONFIRMED, None, "", False)
@@ -154,7 +186,7 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
         if run.stdout_cut:
             return _NOTHING_USABLE
         try:
-            printed = json.loads(run.stdout)
+            printed = json.loads(run.stdout, parse_constant=_no_json)
         except (ValueError, RecursionError):
             return _NOTHING_USABLE
         return _of_answer(write, printed, sent_bytes)

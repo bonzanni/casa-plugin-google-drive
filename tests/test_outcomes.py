@@ -3,6 +3,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ import cli_run
 import outcomes
 from cli_run import CliRun, Refused
 from drive_config import CONFIG
+from helpers import run as run_async
 from outcomes import NotConfirmed, NotDone, Outcome, Written
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -31,6 +33,10 @@ REQUIRED = {"create_file": ("id", "mimeType"), "update_file": ("id", "mimeType")
 STALE = "The provided etag does not match the item's current etag."
 SENTINEL = "SENTINEL-TOKEN"
 DEEP = "[" * 5_000 + "]" * 5_000     # JSON nested deeper than Python reads
+UNREADABLE = chr(0xFFFD)             # what the launcher's decoding leaves for a byte that is no UTF-8
+STANDIN = (Path(__file__).parent / "cli_standin.py").read_text().split("\n", 1)[1]    # without its first line
+ERROR_LINE = "Error: drive:upload_file_revision failed (status 400): "
+OUT, ERR = 1, 2
 
 
 def load(name):
@@ -43,6 +49,28 @@ def cli(name=None, **changes) -> CliRun:
     run = CliRun(started=True, exit_code=recorded["exit"], stdout=recorded["stdout"], stderr=recorded["stderr"],
                  stdout_cut=False, stderr_cut=False, timed_out=False, reached=True, not_started="")
     return dataclasses.replace(run, **changes)
+
+
+class AToken:
+    """The library's access token as far as the launcher uses it."""
+
+    def reveal(self) -> str:
+        return "ya29.a-test-value"
+
+    def scrub(self, text: str) -> str:
+        return text.replace("ya29.a-test-value", "<Google access token>")
+
+
+def launched(folder: Path, plan: list, command: str) -> CliRun:
+    """A real run: the plugin's launcher starts the CLI's stand-in (never the CLI), which carries out `plan`."""
+    folder.mkdir()
+    program = folder / "gwscli"
+    program.write_text(f"#!{sys.executable}\n" + STANDIN)
+    program.chmod(0o700)
+    Path(f"{program}.plan").write_text(json.dumps(plan))
+    (folder / "run").mkdir(mode=0o700)
+    return run_async(cli_run.run, program=program, command=command, flags={}, token=AToken(),
+                     run_dir=folder / "run", timeout=20.0)
 
 
 def done(receipt):
@@ -185,9 +213,9 @@ def test_each_row_of_the_cli_table():
     for stderr in (cut_json, "\n  " + cut_json, "[" + cut_json):
         assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=stderr, stderr_cut=True)) == (
             not_confirmed())
-    # The same text not cut is the program's own, and is passed on.
-    assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=cut_json)) == not_confirmed(
-        cut_json, go_on=True, said_by=PROGRAM)
+    # The same when the stream does not read as cut: an object that cannot be read is left out.
+    for stderr in (cut_json, "\n  " + cut_json):
+        assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=stderr)) == not_confirmed()
     # Another exit status and nothing on stderr, or a program that was not reached.
     for run in (cli(exit_code=1), cli(exit_code=1, stdout=printed), cli(exit_code=1, stdout=printed[:-2]),
                 cli(exit_code=2, stdout="Done.\n"), cli(exit_code=1, stderr="Traceback", reached=False)):
@@ -329,7 +357,7 @@ def test_not_done_comes_only_from_the_closed_list():
             expected = not_confirmed()
         elif exit_code == 0 and reached:
             expected = done(json.loads(receipt)) if stdout == receipt and not stdout_cut else not_confirmed()
-        elif reached and stderr.strip() and not (stderr_cut and stderr.startswith("{")):
+        elif reached and stderr.strip() and not stderr.startswith("{"):
             expected = not_confirmed(stderr, go_on=True, said_by=PROGRAM)
         else:
             expected = not_confirmed()
@@ -489,3 +517,153 @@ def test_only_done_returns_and_the_rest_is_raised_in_its_fixed_words():
         with pytest.raises(ValueError) as raised:
             outcomes.raise_unless_done(written, what="Creating Draft.md", twin_risk=twin_risk)
         assert type(raised.value) is kind and str(raised.value) == text
+
+
+# --- the gate on Tasks 8 to 10, round 1 ---
+
+def test_output_python_reads_and_json_does_not_is_no_receipt():
+    created = json.loads(load("cli_create")["stdout"])
+    whole = json.dumps(created)
+    for constant in ("NaN", "Infinity", "-Infinity"):
+        for printed in (f'{whole[:-1]}, "progress": {constant}}}',
+                        f'{whole[:-1]}, "progress": {{"parts": [1, {constant}]}}}}',
+                        f'{{"progress": {constant}, {whole[1:]}',
+                        f'{{"id":"f","mimeType":"text/plain","fileSize":"6","progress":{constant}}}'):
+            assert outcomes.is_receipt("create_file", json.loads(printed))      # Python reads it, as a receipt
+            assert outcomes.of_cli_run("create_file", cli(stdout=printed)) == not_confirmed()
+            assert outcomes.of_cli_run("create_file", cli(stdout=printed), sent_bytes=6) == not_confirmed()
+    # A number JSON has, and those words as text, take nothing from a receipt.
+    for printed in (f'{whole[:-1]}, "progress": 1.5e3}}', f'{whole[:-1]}, "note": "NaN", "Infinity": "-Infinity"}}'):
+        assert outcomes.of_cli_run("create_file", cli(stdout=printed), sent_bytes=6) == done(json.loads(printed))
+
+
+def test_done_needs_an_id_that_is_a_drive_id():
+    not_ids = (UNREADABLE, "1Ab" + UNREADABLE + "cd", "a b", " a", "a ", "a\n", "\na", "a\t", "a/b", "../a", "a.b",
+               "a+b", "a=b", "a%2Fb", "a?b", "a:b", "a,b", '"a"', chr(0xE9), "a" + chr(0xE9), chr(0xFF11), chr(0x0661),
+               "a" + chr(0), "a" + chr(0x200B), chr(0x430))
+    for write in REQUIRED:
+        receipt = load(write)
+        assert both_routes(write, receipt) == [done(receipt)] * 2
+        for an_id in ("a", "0", "_", "-", "A-b_9", "Zz09_-" * 40):
+            assert both_routes(write, {**receipt, "id": an_id}) == [done({**receipt, "id": an_id})] * 2
+        for no_id in not_ids:
+            assert both_routes(write, {**receipt, "id": no_id}) == [not_confirmed()] * 2
+            assert outcomes.is_receipt(write, {**receipt, "id": no_id}) is False
+    # With the size sent as well: what is no receipt is not asked for its size.
+    created = load("create_file")
+    assert both_routes("create_file", {**created, "id": UNREADABLE}, sent_bytes=35) == [not_confirmed()] * 2
+    # A receipt that has no id to give is not asked for one.
+    assert outcomes.of_tool_call("share_file_by_link", result=load("share_file_link")) == done(load("share_file_link"))
+    assert outcomes.of_tool_call("trash_file", result={}) == done({})
+
+
+def test_an_id_the_launcher_could_not_decode_is_not_done(tmp_path):
+    def printed(an_id: bytes) -> list:
+        receipt = b'{"id":"' + an_id + b'","mimeType":"text/plain","fileSize":"6"}\n'
+        return [["write_hex", OUT, receipt.hex()], ["exit", 0]]
+
+    for number, an_id in enumerate((b"\xff", b"1Ab\xffcd", b"1Ab\xc3", b"\xed\xa0\x80")):
+        run = launched(tmp_path / str(number), printed(an_id), "create_file")
+        assert run.ok and not run.stdout_cut and UNREADABLE in run.stdout
+        assert json.loads(run.stdout)["mimeType"] == "text/plain"       # it reads as JSON, with every field
+        assert outcomes.of_cli_run("create_file", run, sent_bytes=6) == not_confirmed()
+        assert outcomes.of_cli_run("create_file", run) == not_confirmed()
+    # The same run with an id that came whole is done.
+    run = launched(tmp_path / "whole", printed(b"1Ab-cd_9"), "create_file")
+    assert outcomes.of_cli_run("create_file", run, sent_bytes=6) == done(
+        {"id": "1Ab-cd_9", "mimeType": "text/plain", "fileSize": "6"})
+
+
+def with_tokens_in_its_body(stderr: str) -> str:
+    """The recorded error with a token at the top of Google's answer and one further in."""
+    for before, after in (('    "code": 400,\n', f'    "code": 400,\n    "etag": "{SENTINEL}-1",\n'),
+                          ('        "reason": "CONDITION_NOT_MET",\n',
+                           f'        "reason": "CONDITION_NOT_MET",\n        "fileEtag": "{SENTINEL}-2",\n')):
+        assert stderr.count(before) == 1
+        stderr = stderr.replace(before, after)
+    return stderr
+
+
+def test_a_token_in_the_programs_error_body_never_reaches_the_words():
+    recorded = load("cli_stale_etag")["stderr"]
+    stderr = with_tokens_in_its_body(recorded)
+    assert stderr.count(SENTINEL) == 2 and json.loads(stderr[stderr.index("{"):stderr.index("Usage:")])
+    run = cli(exit_code=1, stderr=stderr)
+    # The status line, Google's answer without the two tokens, and the program's usage text: as recorded.
+    assert outcomes.cli_words(run) == recorded
+    written = outcomes.of_cli_run("upload_file_revision", run)
+    assert written == not_confirmed(recorded, go_on=True, said_by=PROGRAM)
+    with pytest.raises(NotConfirmed) as raised:
+        outcomes.raise_unless_done(written, what="Replacing Notes.md", twin_risk=True)
+    assert SENTINEL not in str(raised.value) and STALE in str(raised.value)
+    assert outcomes.cli_status(run) == 400
+
+    # On one line, as the program may print it too.
+    one_line = ERROR_LINE + json.dumps({"error": {"fileEtag": SENTINEL, "message": "refused"}}, separators=(",", ":"))
+    assert outcomes.cli_words(cli(exit_code=1, stderr=one_line + "\n")) == (
+        ERROR_LINE + json.dumps({"error": {"message": "refused"}}, indent=2) + "\n")
+    # Every object in the text, wherever it stands, and whatever stands around it.
+    tokens = json.dumps({"etag": SENTINEL, "fileEtag": SENTINEL, "kept": [{"etag": SENTINEL, "n": 1}]})
+    kept = json.dumps({"kept": [{"n": 1}]}, indent=2)
+    for stderr, words in ((f"a {tokens} b {tokens} c", f"a {kept} b {kept} c"),
+                          (f"a [{tokens}, {tokens}] c", f"a [{kept}, {kept}] c"),
+                          (f"{tokens}{tokens}", f"{kept}{kept}"),
+                          (f"x{tokens}", f"x{kept}"),
+                          ("reading input {} [command] {}\n", "reading input {} [command] {}\n"),
+                          ("reading input\n", "reading input\n")):
+        assert outcomes.cli_words(cli(exit_code=1, stderr=stderr)) == words
+        # A cut stream that begins as JSON is passed on not at all, as before.
+        assert outcomes.cli_words(cli(exit_code=1, stderr=stderr, stderr_cut=True)) == (
+            "" if stderr.startswith("{") else words)
+        assert outcomes.cli_words(cli(exit_code=1, stderr=stderr, reached=False)) == ""
+
+
+def test_an_error_body_that_cannot_be_read_is_left_out_and_the_line_before_it_kept():
+    whole = json.dumps({"error": {"fileEtag": SENTINEL, "message": "refused"}})
+    recorded = with_tokens_in_its_body(load("cli_stale_etag")["stderr"])
+    first_line = recorded[:recorded.index("{")]
+    assert first_line == "Error: drive:upload_file_revision Drive MCP upload failed (status 400): "
+    for stderr_cut in (True, False):
+        # Broken off anywhere inside the body.
+        for end in range(1, len(whole)):
+            run = cli(exit_code=1, stderr=ERROR_LINE + whole[:end], stderr_cut=stderr_cut)
+            assert outcomes.cli_words(run) == ERROR_LINE
+            assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed(ERROR_LINE, go_on=True,
+                                                                                     said_by=PROGRAM)
+            assert outcomes.cli_status(run) == 400
+        for end in (recorded.index(SENTINEL) + len(SENTINEL) + 2, recorded.index("Usage:") - 2):
+            assert outcomes.cli_words(cli(exit_code=1, stderr=recorded[:end], stderr_cut=stderr_cut)) == first_line
+        # Nested too deep to read, or read and too deep to filter.
+        for depth in (600, 5_000):
+            deep = ERROR_LINE + '{"a":' * depth + whole + "}" * depth + "\nUsage:\n"
+            assert outcomes.cli_words(cli(exit_code=1, stderr=deep, stderr_cut=stderr_cut)) == ERROR_LINE
+        # Text that is no JSON after the brace, and what follows it: where it ends is not known.
+        assert outcomes.cli_words(cli(exit_code=1, stderr=ERROR_LINE + "{etag: " + SENTINEL + "}\nUsage:\n",
+                                      stderr_cut=stderr_cut)) == ERROR_LINE
+        # A body that was read is kept, with what stands between it and the one that was not.
+        assert outcomes.cli_words(cli(exit_code=1, stderr=f"a {whole} b {whole[:-2]}", stderr_cut=stderr_cut)) == (
+            "a " + json.dumps({"error": {"message": "refused"}}, indent=2) + " b ")
+
+
+def test_a_token_in_the_error_body_of_a_real_run_never_reaches_the_words(tmp_path):
+    secret = "replacement-secret"
+    body = '{"error":{"fileEtag":"' + secret + '","message":"refused"}}'
+    filtered = json.dumps({"error": {"message": "refused"}}, indent=2)
+    recorded = load("cli_stale_etag")["stderr"]
+    runs = {
+        "one line": ([["write", ERR, ERROR_LINE + body + "\n"], ["exit", 1]], False, ERROR_LINE + filtered + "\n"),
+        "recorded": ([["write", ERR, with_tokens_in_its_body(recorded)], ["exit", 1]], False, recorded),
+        "broken off": ([["write", ERR, ERROR_LINE + body[:-9]], ["exit", 1]], False, ERROR_LINE),
+        "cut at the cap": ([["write", ERR, ERROR_LINE + body[:-2]], ["fill", ERR, 70_000], ["exit", 1]], True,
+                           ERROR_LINE),
+    }
+    for name, (plan, is_cut, words) in runs.items():
+        run = launched(tmp_path / name, plan, "upload_file_revision")
+        assert (run.started, run.reached, run.exit_code, run.stderr_cut) == (True, True, 1, is_cut), name
+        assert (secret in run.stderr) or (SENTINEL in run.stderr), name        # the launcher keeps what was printed
+        written = outcomes.of_cli_run("upload_file_revision", run)
+        assert written == not_confirmed(words, go_on=True, said_by=PROGRAM), name
+        with pytest.raises(NotConfirmed) as raised:
+            outcomes.raise_unless_done(written, what="Replacing Notes.md")
+        assert secret not in str(raised.value) and SENTINEL not in str(raised.value), name
+        assert outcomes.cli_status(run) == 400, name
