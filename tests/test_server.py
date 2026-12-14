@@ -37,7 +37,7 @@ DRIVE_CALLS = {
     "send_file_to_chat": dict(fileId=FILE_ID),
     "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
 }
-SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect"}
+SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data"}
 # The writing tools, with arguments the SDK lets through. Behind the same gate, they say "Not done:"
 # when it stops them: tests/test_server_writes.py.
 WRITE_CALLS = {

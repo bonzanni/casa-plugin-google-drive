@@ -248,6 +248,43 @@ def google_drive_auth_collect() -> str:
     return _ok(_signin.collect())
 
 
+# ── Erase ──────────────────────────────────────────────────────────────────
+#
+# The library's two erases. Its walk keeps `cli/` and `runs/` whole (`EraseConfig.extra_keep`);
+# what goes from them goes just before the walk, under every lock the library holds. Neither
+# removes `cli/fetch.lock`, which another session may hold or wait for. Run folders go only by
+# the sweep, which leaves one a live transfer holds. The erase waits for locks (the full one for
+# `cli/fetch.lock`, which a fetch holds for up to two minutes), so it runs in a worker thread.
+
+RUN_LEFT = "A file transfer of another session was still running. Its temporary folder is removed when it ends."
+
+
+@_tool
+async def erase_google_drive() -> str:
+    """Erase everything this plugin holds: deletes the stored sign-in and the plugin's copy of Google's file-transfer program. It does not withdraw Google Drive's access at Google; its report says how. Run by Casa at uninstall; takes no arguments."""
+    left = []
+
+    def before_delete() -> None:
+        _builds.remove_all()
+        left.append(_run_dirs.sweep())
+
+    result = await asyncio.to_thread(_signin.erase, keep_sign_in=False, before_delete=before_delete)
+    if any(left):
+        result = {**result, "left": RUN_LEFT}
+    return _ok(result)
+
+
+@_tool
+async def erase_google_drive_data() -> str:
+    """Erase this plugin's data but keep the Google Drive sign-in files and the plugin's copy of Google's file-transfer program. Run by Casa at uninstall; takes no arguments."""
+
+    def before_delete() -> None:
+        _builds.sweep_partials()
+        _run_dirs.sweep()
+
+    return _ok(await asyncio.to_thread(_signin.erase, keep_sign_in=True, before_delete=before_delete))
+
+
 # ── The reads passed through ───────────────────────────────────────────────
 
 def _pages_cleanly(order_by: str) -> bool:

@@ -7,9 +7,9 @@ and hashes to it. A session hands out, and makes executable, only the path of a
 hash its own table lists for this platform, hashed just before each start. So
 sessions of two plugin versions, which share the data folder, cannot hand each
 other a build, and neither takes one away from the other: nothing whole is
-deleted here.
+deleted here, except by the full erase (`remove_all`).
 
-Standard library only. `Builds.ensure` and `Builds.sweep_partials` block (a lock
+Standard library only. `Builds.ensure`, `Builds.sweep_partials` and `Builds.remove_all` block (a lock
 that is waited for, a download): async callers run them in a worker thread
 (`asyncio.to_thread`), or no running transfer's time limit can fire meanwhile.
 """
@@ -23,6 +23,7 @@ import os
 import platform as _platform
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import sys
@@ -364,6 +365,19 @@ class Builds:
         """Step 2 alone, under the lock. Blocks."""
         with self._locked():
             self._recover_leftovers()
+
+    def remove_all(self) -> None:
+        """The full erase's part: every build, note and partial download, under the lock. Blocks.
+        The lock file stays: another session may hold it or wait for it, and one that locked a file
+        no longer at its path would no longer exclude a session that opens the path anew."""
+        with self._locked():
+            for entry in self._cli.iterdir():
+                if entry.name == "fetch.lock":
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
 
     # --- inside ---
 
