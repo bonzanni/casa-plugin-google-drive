@@ -780,6 +780,8 @@ async def _outside(file_id: str) -> str | None:
         sentence = _OUTSIDE.get(facts.externality)
         if sentence is None:
             return None
+        if sentence is OUTSIDE_OWNED and not facts.owner:
+            return OUTSIDE_UNKNOWN      # owned outside, and Google does not say by whom
         people = drive_shape.people_with_access(await _call("get_file_permissions", {"fileId": file_id}))
     except Exception:
         return OUTSIDE_UNKNOWN

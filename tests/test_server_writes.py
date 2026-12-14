@@ -1148,6 +1148,10 @@ def test_a_write_into_a_shared_place_says_who_can_open_it(served, fake):
     assert outside(dict(externalityState="OWNED_EXTERNALLY", ownerName="sam"), PERSON) == (
         f"This belongs to sam, outside the organisation. Everyone with access: {EVERYONE}.")
     assert fake.calls[1:] == [details_call(target), people_call(target)]
+    # Owned outside, and Google does not say by whom: no sentence about an owner without a name.
+    for nobody in (None, ""):
+        assert outside(dict(externalityState="OWNED_EXTERNALLY", ownerName=nobody), PERSON) == (
+            "Who can open this could not be checked.")
     # Nobody outside can open it, or Google does not say: nothing is said and the people are not asked for.
     # Google's other two states (made by somebody outside, no organisation to be outside of) open it to nobody.
     for state in ("NOT_EXTERNAL", "EXTERNALITY_STATE_UNSPECIFIED", "CREATOR_EXTERNAL", "NOT_APPLICABLE", None):
@@ -1173,20 +1177,33 @@ def test_a_write_into_a_shared_place_says_who_can_open_it_at_the_file_it_touched
     assert after == [details_call(target), people_call(target)]
 
 
-@pytest.mark.parametrize("fails", ["the details", "the people", "Google asks first", "an answer that is not data",
-                                   "nobody listed"])
+# What the look after the write meets: (the details read, the people read); None for the file as it is, shared
+# outside. Google's own errors are a ValueError; the last three are not (an AttributeError and a TypeError from
+# reading the list, and an error of any other kind), and they change the write no more than the others do.
+FAILED_LOOKS = {
+    "the details": (lambda: GoogleUnavailable("Google did not answer."), None),
+    "the people": (None, lambda: GoogleUnavailable("Google did not answer.")),
+    "Google asks first": (None, asked),
+    "an answer that is not data": (None, lambda: {"text": "not data"}),
+    "nobody listed": (None, lambda: {"permissions": []}),
+    "an entry that is not an object": (None, lambda: {"permissions": [5]}),
+    "no list of people": (None, lambda: {"permissions": None}),
+    "the details read breaks": (lambda: RuntimeError("broken"), None),
+}
+
+
+@pytest.mark.parametrize("fails", list(FAILED_LOOKS))
 @pytest.mark.parametrize("tool", SIX)
 def test_a_failed_look_afterwards_leaves_the_write_done(served, fake, tool, fails):
+    details, people = FAILED_LOOKS[fails]
     arguments, write, receipt = arranged(tool, fake)
     fake.answers[write] = receipt
     target = receipt["id"] if tool in TWINS else arguments["fileId"]
     shared = dict(fake.files[target], externalityState="SHARED_EXTERNALLY")
     # The same file is read before a replacement: only the look after the write fails.
     before = [fake.files[target]] if tool in ("upload_file_revision", "edit_text_file") else []
-    fake.files[target] = [*before, GoogleUnavailable("Google did not answer.") if fails == "the details" else shared]
-    fake.people[target] = {"the people": GoogleUnavailable("Google did not answer."), "Google asks first": asked(),
-                           "an answer that is not data": {"text": "not data"}, "nobody listed": {"permissions": []},
-                           "the details": PERSON}[fails]
+    fake.files[target] = [*before, details() if details else shared]
+    fake.people[target] = people() if people else PERSON
     got = done(tool, **arguments)
     assert got == as_done(receipt, **{key: got[key] for key in ("became", "note") if key in got},
                           outside="Who can open this could not be checked.")
@@ -1311,9 +1328,12 @@ def test_a_batch_move_into_a_shared_place_says_so_once(served, fake):
         return json.loads(text_of("update_files", items=items))
 
     here = dict(UPDATED, parentId=shared)
-    # The folder an item was moved to is the one the call named, whatever the receipt names.
+    # The folder an item was moved to is the one the call named, whatever the receipt names: no folder, or
+    # another one (shared outside too, were it looked at).
+    elsewhere = "1elsewhere"
+    fake.files[elsewhere], fake.people[elsewhere] = dict(SHARED_FOLDER, id=elsewhere), LINK
     unplaced = {key: UPDATED[key] for key in UPDATED if key != "parentId"}
-    got = ran([*moved, renamed], [unplaced, unplaced, unplaced, UPDATED])
+    got = ran([*moved, renamed], [dict(UPDATED, parentId=elsewhere), unplaced, unplaced, UPDATED])
     assert got["shared_places"] == [{"parentId": shared, "outside": server.OUTSIDE_SHARED.format(who=EVERYONE)}]
     assert (got["done"], statuses(got)) == (4, ["done"] * 4)
     # Two looks at folders, after the last write; none at a file.
