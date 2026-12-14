@@ -34,6 +34,7 @@ DRIVE_CALLS = {
     "get_folder_tree": dict(),
     "read_file_content": dict(fileId=FILE_ID),
     "download_file": dict(fileId=FILE_ID),
+    "send_file_to_chat": dict(fileId=FILE_ID),
     "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect"}

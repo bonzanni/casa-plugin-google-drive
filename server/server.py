@@ -1,11 +1,14 @@
 import asyncio
+import contextlib
 import functools
 import hashlib
 import inspect
 import json
 import os
+import secrets
+import tempfile
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NamedTuple
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic_core import ArgsKwargs
@@ -13,9 +16,10 @@ from pydantic_core import ArgsKwargs
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from casa_google_signin import ConfirmationRequired, GoogleMcp, SignIn
+from casa_google_signin import ConfirmationRequired, GoogleMcp, SignIn, casa_broker
 
 import casa_handoff
+import chat_kinds
 import content
 import drive_shape
 from cli_builds import NO_START, Build, Builds
@@ -23,8 +27,8 @@ from cli_run import RunDirs
 from content import NoToken
 from drive_config import CONFIG
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
-from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, DownloadTooBig, FileBytes, TextTooLarge,
-                        check_start)
+from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
+                        TextTooLarge, check_start)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 
 PLUGIN_DATA = os.environ.get("CLAUDE_PLUGIN_DATA", "/tmp/google-drive-plugin-data")
@@ -348,9 +352,23 @@ NO_SIZE = ("Drive reports no size for this file, so whether it arrived whole can
 DOWNLOAD_QUIET = "Google's file-transfer program stopped without saying why, so nothing was downloaded. Try again."
 
 
-async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> str:
-    """The file's bytes published to the handoff folder, the token of the details read before them only for
-    the current version of a non-Google file in its own format, received whole."""
+class _TooBig(ValueError):
+    """TOO_BIG: the file is more than Casa hands over."""
+
+    def __init__(self, size: int, link: str):
+        super().__init__(TOO_BIG.format(size=size, link=link))
+
+
+class _Fetched(NamedTuple):
+    facts: FileFacts
+    got: Downloaded
+    own: bool               # the current version of a non-Google file, in its own format
+    extension: str          # an export's, for the file's name; "" otherwise
+
+
+async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> _Fetched:
+    """A file's details and then its bytes, as download_file takes them, checked so that nothing is handed
+    over that may be short or too large (guard 5). Raises `_TooBig` for the size."""
     facts = await _facts(fileId, confirm=confirm)
     export, extension = exportMimeType, ""
     if facts.mime_type in EXPORTS:                  # a Google Doc or Sheet is always an export
@@ -363,21 +381,28 @@ async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "",
     if own and facts.size is None:
         raise ValueError(NO_SIZE.format(link=facts.link))
     if own and facts.size > casa_handoff.MAX_FILE_BYTES:
-        raise ValueError(TOO_BIG.format(size=facts.size, link=facts.link))
+        raise _TooBig(facts.size, facts.link)
     try:
         got = await _files.download(facts, export_mime=export, revision_id=revisionId, confirm=confirm)
     except DownloadTooBig as big:
-        raise ValueError(TOO_BIG.format(size=big.size, link=facts.link)) from None
+        raise _TooBig(big.size, facts.link) from None
     except DownloadFailed as failed:
         if str(failed):
             raise
         raise ValueError(DOWNLOAD_QUIET) from None
-    # What arrived, before anything is published: no larger than the folder takes, and for the current
+    # What arrived, before anything is handed over: no larger than the folder takes, and for the current
     # version in its own format as many bytes as Drive reports (guard 5).
     if len(got.data) > casa_handoff.MAX_FILE_BYTES:
-        raise ValueError(TOO_BIG.format(size=len(got.data), link=facts.link))
+        raise _TooBig(len(got.data), facts.link)
     if own and facts.size is not None and len(got.data) != facts.size:
         raise ValueError(SHORT_TEXT.format(expected=facts.size, received=len(got.data)))
+    return _Fetched(facts, got, own, extension)
+
+
+async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> str:
+    """The file's bytes published to the handoff folder, the token of the details read before them only for
+    the current version of a non-Google file in its own format, received whole."""
+    facts, got, own, extension = await _fetched(fileId, exportMimeType, revisionId, confirm=confirm)
     published = casa_handoff.publish(PRODUCER, facts.title + extension, data=got.data)
     result = {"handoff_path": published["path"], "filename": published["filename"], "size": published["size_bytes"],
               "sha256": hashlib.sha256(got.data).hexdigest(), "link": facts.link}
@@ -455,14 +480,16 @@ async def read_file_content(fileId: str, includeComments: bool = False) -> str:
     return await _read_or_relay("read_file_content", _given(locals()))
 
 
+EXPORT_CHOICE = ("For a Google Doc: application/pdf (the default), "
+                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document or text/plain. For a Google"
+                 " Sheet: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet (the default),"
+                 " application/pdf or text/csv.")
+
+
 @_tool
 async def download_file(
         fileId: Annotated[str, Field(description="The ID of the file to download.")],
-        exportMimeType: Annotated[str, Field(description=(
-            "For a Google Doc: application/pdf (the default), "
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document or text/plain. For a Google"
-            " Sheet: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet (the default),"
-            " application/pdf or text/csv."))] = "",
+        exportMimeType: Annotated[str, Field(description=EXPORT_CHOICE)] = "",
         revisionId: Annotated[str, Field(description="An older version's revision ID; leave empty for the current"
                                                      " version.")] = "") -> str:
     """Put a Drive file in Casa's handoff folder: returns handoff_path, filename, size, sha256 and the file's link. A Google Doc or Sheet is always an export. The current version of any other file, in its own format, also gets an etag, the replacement token upload_file_revision takes. At most 25,000,000 bytes. If Google asks the user first, the result says how: allow_reading."""
@@ -499,6 +526,132 @@ async def get_shared_drive_metadata(sharedDriveId: str) -> str:
     arguments = _given(locals())
     _signin.require()
     return _ok(await _read("get_shared_drive_metadata", arguments))
+
+
+# ── A file to the operator's chat ──────────────────────────────────────────────────────────────
+#
+# Casa sends only a file in its plugin outbox, never a handoff path. So the bytes are staged in the
+# outbox and the path deposited with Casa's broker as an `operator_file` (Gmail's delivery code), as it
+# is when Casa's chat takes its kind, else inside a zip (chat_kinds). Casa claims the file and checks it
+# when it posts. Delivery is reported only from Casa's reference; a call that deposited nothing says so
+# with "file": null, as Casa requires of a delivering tool.
+
+FILE_SLOT = "file"
+OUTBOX_ENV = "CASA_PLUGIN_OUTBOX_DIR"
+DEFAULT_OUTBOX = "/data/plugin-outbox"
+# Casa refuses a kind it does not have, or a name whose extension its kind does not list, before
+# anything is sent: the file goes inside a zip instead.
+_KIND_REFUSED = frozenset({"bad_kind", "bad_filename"})
+ONE_SOURCE = ("Give exactly one of fileId and handoff_path (exportMimeType only with fileId), so nothing was"
+              " sent.")
+NOT_A_HANDOFF_FILE = "{error}, so nothing was sent."
+CHAT_TOO_BIG = "{why} The file is {size} bytes, so nothing was sent."
+NOT_ACCEPTED = "Casa did not accept the file for the chat ({code}); nothing was sent."
+BAD_CAPTION = " The caption must be one short line."
+SEND_AFTER = " Then call send_file_to_chat with the handoff_path download_file returns."
+OUTBOX_UNWRITABLE = "Casa's plugin outbox {outbox} cannot be written ({why}); nothing was sent."
+
+
+class _NotSent(Exception):
+    """Nothing was deposited with Casa; the text is the reason."""
+
+
+def _staged(data: bytes, extension: str) -> str:
+    """`data` in Casa's plugin outbox under a fresh name: written as a `.part` file and renamed, so Casa
+    never claims a half-written file."""
+    outbox = os.environ.get(OUTBOX_ENV) or DEFAULT_OUTBOX
+    try:
+        fd, part = tempfile.mkstemp(dir=outbox, prefix=f".{PRODUCER}-", suffix=".part")
+    except OSError as error:
+        raise ValueError(OUTBOX_UNWRITABLE.format(outbox=outbox, why=error.strerror)) from None
+    path = os.path.join(outbox, f"{PRODUCER}-{secrets.token_hex(8)}{extension}")
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.rename(part, path)
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            os.unlink(part)
+        raise ValueError(OUTBOX_UNWRITABLE.format(outbox=outbox, why=error.strerror)) from None
+    return path
+
+
+def _deposited(delivery: chat_kinds.Delivery, caption: str) -> str:
+    """Casa's reference for `delivery`, staged and deposited; a file Casa did not take is removed again."""
+    path = _staged(delivery.data, Path(delivery.filename).suffix.lower())
+    try:
+        return casa_broker.deposit_file(FILE_SLOT, path, kind=delivery.kind, caption=caption,
+                                        filename=delivery.filename)
+    except casa_broker.DepositFailed:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
+
+
+def _delivered(name: str, data: bytes, caption: str, link: str) -> tuple[chat_kinds.Delivery, str]:
+    """The file handed to Casa for the chat, as it is when Casa takes its kind, else zipped: what went and
+    Casa's reference. Raises `_NotSent`. It waits on the disk and on Casa, so it runs in a worker thread."""
+    try:
+        delivery = chat_kinds.choose(name, data)
+        try:
+            return delivery, _deposited(delivery, caption)
+        except casa_broker.DepositFailed as failed:
+            if delivery.zipped or failed.code not in _KIND_REFUSED:
+                raise
+            delivery = chat_kinds.as_zip(delivery)
+            return delivery, _deposited(delivery, caption)
+    except chat_kinds.TooLarge as large:
+        raise _NotSent(CHAT_TOO_BIG.format(why=large, size=len(data)) + (BY_LINK.format(link=link) if link else ""))
+    except casa_broker.DepositFailed as failed:
+        raise _NotSent(NOT_ACCEPTED.format(code=failed.code) + (BAD_CAPTION if failed.code == "bad_caption" else ""))
+
+
+def _not_sent(reason: str, **more) -> str:
+    return _ok({FILE_SLOT: None, "sent": False, "reason": reason, **more})
+
+
+@_tool
+async def send_file_to_chat(
+        fileId: Annotated[str, Field(description="The ID of a Drive file to send; or give handoff_path.")] = "",
+        handoff_path: Annotated[str, Field(description=(
+            "A file in Casa's handoff folder to send, such as the handoff_path download_file returned; or give"
+            " fileId."))] = "",
+        exportMimeType: Annotated[str, Field(description=f"With fileId. {EXPORT_CHOICE}")] = "",
+        caption: Annotated[str, Field(description="An optional single short line under the file.")] = "") -> str:
+    """Send the user a file in their chat; Casa posts it. Give exactly one of fileId (a Drive file; a Google Doc or Sheet goes as an export, as download_file makes it) and handoff_path. A file goes as it is when Casa's chat takes its kind (PDF, JPEG, PNG, MP3, Opus voice, zip, plain text, .docx, .xlsx, .pptx, within their limits), anything else inside a zip; at most 20 MB. When nothing was sent, file is null and reason says why. If Google asks the user before the read, the result says how: allow_reading with download_file, then this tool with the handoff_path."""
+    if bool(fileId) == bool(handoff_path) or (exportMimeType and not fileId):
+        raise ValueError(ONE_SOURCE)
+    link = ""
+    if handoff_path:
+        try:
+            name, data = await asyncio.to_thread(casa_handoff.capture, handoff_path)
+        except casa_handoff.HandoffError as error:
+            raise ValueError(NOT_A_HANDOFF_FILE.format(error=error)) from None
+    else:
+        _signin.require()
+        try:
+            fetched = await _fetched(fileId, exportMimeType, confirm="none")
+        except ConfirmationRequired:
+            return _not_sent(NEEDS_PERMISSION + SEND_AFTER, status="needs_permission", tool="download_file",
+                             arguments=_given({"fileId": fileId, "exportMimeType": exportMimeType}))
+        except _TooBig as big:
+            return _not_sent(str(big))
+        # The name the handoff folder would give it: download_file's and this tool's are the same file.
+        name = casa_handoff.clean_filename(fetched.facts.title + fetched.extension, "file")
+        data, link = fetched.got.data, fetched.facts.link
+    try:
+        delivery, reference = await asyncio.to_thread(_delivered, name, data, caption, link)
+    except _NotSent as kept:
+        return _not_sent(str(kept))
+    result = {FILE_SLOT: reference, "sent_as": delivery.filename, "kind": delivery.kind, "size": len(delivery.data),
+              "zipped": delivery.zipped}
+    if delivery.zipped:
+        result["why_zipped"] = delivery.reason
+    if link:
+        result["link"] = link
+    return _ok(result)
 
 
 # ── The folder tree ────────────────────────────────────────────────────────

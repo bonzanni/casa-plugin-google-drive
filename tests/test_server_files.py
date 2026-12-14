@@ -8,11 +8,20 @@ the agent gets.
 import base64
 import copy
 import hashlib
+import http.server
+import io
 import json
+import random
+import re
+import shutil
+import socketserver
+import tempfile
+import threading
+import zipfile
 from pathlib import Path
 
 import pytest
-from casa_google_signin import ConfirmationRequired
+from casa_google_signin import ConfirmationRequired, NotConnected
 
 import casa_handoff
 import cli_run
@@ -767,3 +776,440 @@ def test_allow_reading_refuses_before_any_call(served, fake, rig_of, tool, argum
         allowed(tool, arguments)
     assert str(refused.value).startswith(said)
     assert fake.calls == [] and rig.starts() == []
+
+
+# ── Sending a file to the operator's chat ──────────────────────────────────────────────────────
+
+CLIENT = "plg-google-drive"
+REFERENCE = re.compile(r"casa-cap-[0-9a-f]{32}")
+PDF_BYTES = b"%PDF-1.4\n" + b"a page\n" * 20 + b"%%EOF\n"
+DOCX_BYTES = b"PK\x03\x04" + bytes(26) + b"[Content_Types].xml" + bytes(40)
+HEIC_BYTES = b"\x00\x00\x00\x18ftypheic" + bytes(64)
+_MB = 1024 * 1024
+
+
+class Casa:
+    """Casa's broker on a Unix socket, as `casa_broker.deposit_file` reaches it, and Casa's plugin outbox.
+
+    Each deposit's body is kept, with the bytes of the file it names as they are when the deposit
+    arrives (what Casa would claim). It answers from `answers` in turn ({"error": code} refuses),
+    then with a fresh reference of Casa's shape, kept in `references`. Casa does not claim the file
+    in the outbox: what is there after a call is what the plugin left."""
+
+    def __init__(self, folder: Path, outbox: Path):
+        self.socket = folder / "broker.sock"
+        self.outbox = outbox
+        self.bodies: list[dict] = []
+        self.files: list[bytes | None] = []
+        self.answers: list[dict] = []
+        self.references: list[str] = []
+        casa = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                casa.bodies.append(body)
+                named = Path(body.get("value", ""))
+                casa.files.append(named.read_bytes() if named.is_file() else None)
+                if casa.answers:
+                    answer = casa.answers.pop(0)
+                else:
+                    answer = {"reference": "casa-cap-%032x" % (len(casa.references) + 1)}
+                    casa.references.append(answer["reference"])
+                raw = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = socketserver.ThreadingUnixStreamServer(str(self.socket), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def left(self) -> list[Path]:
+        """What is in the outbox."""
+        return sorted(self.outbox.iterdir())
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def casa(tmp_path, monkeypatch):
+    folder = Path(tempfile.mkdtemp(prefix="casa-", dir="/tmp"))     # a socket's path must be short
+    outbox = tmp_path / "plugin-outbox"
+    outbox.mkdir()
+    monkeypatch.setenv("CASA_PLUGIN_OUTBOX_DIR", str(outbox))
+    monkeypatch.setenv("CASA_BROKER_SOCKET", str(folder / "broker.sock"))
+    monkeypatch.setenv("CASA_BROKER_CLIENT", CLIENT)
+    broker = Casa(folder, outbox)
+    yield broker
+    broker.close()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def deposited(kind: str, filename: str, **caption) -> dict:
+    """A deposit's body as it must be, but for its `value`, the path of the file in the outbox."""
+    return {"client": CLIENT, "slot": "file", "kind": kind, "filename": filename, **caption}
+
+
+def without_value(body: dict) -> dict:
+    return {key: value for key, value in body.items() if key != "value"}
+
+
+def members(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as packed:
+        return {name: packed.read(name) for name in packed.namelist()}
+
+
+def sent(**arguments) -> dict:
+    return result_of("send_file_to_chat", **arguments)
+
+
+def test_the_sending_sentences():
+    assert server.ONE_SOURCE == ("Give exactly one of fileId and handoff_path (exportMimeType only with fileId), so"
+                                 " nothing was sent.")
+    assert server.NOT_A_HANDOFF_FILE == "{error}, so nothing was sent."
+    assert server.CHAT_TOO_BIG == "{why} The file is {size} bytes, so nothing was sent."
+    assert server.NOT_ACCEPTED == "Casa did not accept the file for the chat ({code}); nothing was sent."
+    assert server.BAD_CAPTION == " The caption must be one short line."
+    assert server.SEND_AFTER == " Then call send_file_to_chat with the handoff_path download_file returns."
+    assert server.OUTBOX_UNWRITABLE == "Casa's plugin outbox {outbox} cannot be written ({why}); nothing was sent."
+
+
+@routes
+def test_a_pdf_goes_as_it_is(served, fake, rig_of, handoff, casa, route):
+    rig = on(route, rig_of)
+    fake.answers[MD] = details(PDF, fileSize=str(len(PDF_BYTES)))
+    gave(route, rig, fake, PDF_BYTES)
+    text = served_text("send_file_to_chat", fileId=PDF["id"], caption="For Monday's meeting")
+    (body,) = casa.bodies
+    assert json.loads(text) == {"file": casa.references[0], "sent_as": "Report.pdf", "kind": "document",
+                                "size": len(PDF_BYTES), "zipped": False, "link": PDF["viewUrl"]}
+    assert without_value(body) == deposited("document", "Report.pdf", caption="For Monday's meeting")
+    assert casa.files == [PDF_BYTES] and casa.left() == [Path(body["value"])]
+    assert Path(body["value"]).name.startswith("google-drive-") and Path(body["value"]).suffix == ".pdf"
+    # Sent, not handed over: nothing in the handoff folder, and no replacement token in the result.
+    assert published(handoff) == [] and "etag" not in text and PDF["etag"] not in text
+    if route == "cli":
+        assert fake.calls == [details_call(PDF)] and len(rig.transfers()) == 1
+    else:
+        assert fake.calls == [details_call(PDF), bytes_call(PDF)]
+
+
+@pytest.mark.parametrize("meta, asked, kind, name", [
+    (DOC, "", "document", "Meeting notes.pdf"),
+    (DOC, DOCX, "office", "Meeting notes.docx"),
+    (SHEET, "", "office", "Trip plan.xlsx"),
+    (SHEET, "text/csv", "text", "Trip plan.csv"),
+])
+def test_a_google_file_goes_as_the_export_download_file_would_make(served, fake, casa, meta, asked, kind, name):
+    export = {"document": PDF_BYTES, "office": DOCX_BYTES, "text": b"a,b\n1,2\n"}[kind]
+    fake.answers[MD] = meta
+    fake.answers[DL] = bytes_of(export)
+    got = sent(fileId=meta["id"], exportMimeType=asked)
+    sent_type = asked or server.DEFAULT_EXPORT[meta["mimeType"]]
+    assert fake.calls == [details_call(meta), bytes_call(meta, exportMimeType=sent_type)]
+    assert got == {"file": casa.references[0], "sent_as": name, "kind": kind, "size": len(export), "zipped": False,
+                   "link": meta["viewUrl"]}
+    assert casa.files == [export] and without_value(casa.bodies[0]) == deposited(kind, name)
+
+
+def test_a_kind_casa_lacks_arrives_zipped_and_says_why(served, fake, casa):
+    fake.answers[MD] = details(PDF, title="Photo.heic", mimeType="image/heic", fileSize=str(len(HEIC_BYTES)))
+    fake.answers[DL] = bytes_of(HEIC_BYTES)
+    got = sent(fileId=PDF["id"])
+    (body,) = casa.bodies
+    assert got == {"file": casa.references[0], "sent_as": "Photo.heic.zip", "kind": "zip", "size": len(casa.files[0]),
+                   "zipped": True, "why_zipped": "Casa's chat has no kind for .heic files, so it is inside a zip.",
+                   "link": PDF["viewUrl"]}
+    assert without_value(body) == deposited("zip", "Photo.heic.zip")
+    assert members(casa.files[0]) == {"Photo.heic": HEIC_BYTES} and Path(body["value"]).suffix == ".zip"
+
+
+def test_over_its_kinds_limit_a_file_goes_zipped_when_the_zip_fits(served, fake, casa):
+    """The zip's limit is on the zip: a PDF over the 20 MB of its kind that packs small is sent."""
+    big = b"%PDF-1.4\n" + b"a" * (20 * _MB)
+    fake.answers[MD] = details(PDF, fileSize=str(len(big)))
+    fake.answers[DL] = bytes_of(big)
+    got = sent(fileId=PDF["id"])
+    assert got["kind"] == "zip" and got["zipped"] and got["sent_as"] == "Report.pdf.zip"
+    assert got["why_zipped"] == "The file is over the 20 MB limit for its kind, so it is inside a zip."
+    assert members(casa.files[0]) == {"Report.pdf": big} and got["size"] == len(casa.files[0]) < 20 * _MB
+
+
+@pytest.mark.parametrize("code", ["bad_kind", "bad_filename"])
+def test_a_kind_this_copy_has_and_casa_refuses_falls_back_to_a_zip(served, fake, casa, code):
+    fake.answers[MD] = details(PDF, title="Plan.docx", mimeType=DOCX, fileSize=str(len(DOCX_BYTES)))
+    fake.answers[DL] = bytes_of(DOCX_BYTES)
+    casa.answers = [{"error": code}]
+    got = sent(fileId=PDF["id"], caption="The plan")
+    refused, taken = casa.bodies
+    assert without_value(refused) == deposited("office", "Plan.docx", caption="The plan")
+    assert without_value(taken) == deposited("zip", "Plan.docx.zip", caption="The plan")
+    assert got == {"file": casa.references[0], "sent_as": "Plan.docx.zip", "kind": "zip", "size": len(casa.files[1]),
+                   "zipped": True, "why_zipped": "Casa's chat refused the file as it is, so it is inside a zip.",
+                   "link": PDF["viewUrl"]}
+    assert casa.files[0] == DOCX_BYTES and members(casa.files[1]) == {"Plan.docx": DOCX_BYTES}
+    # The file Casa refused is gone from the outbox; the zip it took is there for it to claim.
+    assert casa.left() == [Path(taken["value"])]
+
+
+def test_a_zip_casa_refuses_is_not_sent_again(served, fake, casa):
+    fake.answers[MD] = details(PDF, title="Photo.heic", mimeType="image/heic", fileSize=str(len(HEIC_BYTES)))
+    fake.answers[DL] = bytes_of(HEIC_BYTES)
+    casa.answers = [{"error": "bad_kind"}]
+    got = sent(fileId=PDF["id"])
+    assert got == {"file": None, "sent": False, "reason": server.NOT_ACCEPTED.format(code="bad_kind")}
+    assert [body["kind"] for body in casa.bodies] == ["zip"] and casa.left() == []
+
+
+def needs_permission(arguments: dict) -> dict:
+    return {"file": None, "sent": False, "reason": server.NEEDS_PERMISSION + server.SEND_AFTER,
+            "status": "needs_permission", "tool": "download_file", "arguments": arguments}
+
+
+NOTHING_SENT = {
+    "over the handoff folder's limit, on the details": "handoff limit",
+    "over the chat's limit even inside a zip": "chat limit",
+    "Casa refused the caption": "bad_caption",
+    "Casa refused the deposit": "no_call_in_flight",
+    "Casa gave no broker": "broker_env_missing",
+    "Google asked before the details": "asked on the details",
+    "Google asked before the bytes": "asked on the bytes",
+}
+
+
+@pytest.mark.parametrize("case", list(NOTHING_SENT))
+def test_nothing_sent_is_an_ordinary_result_with_a_null_file(served, fake, casa, handoff, monkeypatch, case):
+    how = NOTHING_SENT[case]
+    fake.answers[MD] = details(PDF, fileSize=str(len(PDF_BYTES)))
+    fake.answers[DL] = bytes_of(PDF_BYTES)
+    arguments = {"fileId": PDF["id"]}
+    if how == "handoff limit":
+        fake.answers[MD] = details(PDF, fileSize=str(MAX + 1))
+        expected = {"file": None, "sent": False, "reason": server.TOO_BIG.format(size=MAX + 1, link=PDF["viewUrl"])}
+    elif how == "chat limit":
+        noise = b"%PDF-1.4\n" + random.Random(7).randbytes(20 * _MB)       # packs no smaller
+        fake.answers[MD] = DOC
+        fake.answers[DL] = bytes_of(noise)
+        arguments = {"fileId": DOC["id"], "exportMimeType": PDF_TYPE}
+        why = "Meeting notes.pdf is over the 20 MB limit even inside a zip."
+        expected = {"file": None, "sent": False,
+                    "reason": server.CHAT_TOO_BIG.format(why=why, size=len(noise)) + f" Its link: {DOC['viewUrl']}"}
+    elif how.startswith("asked"):
+        tool = MD if how.endswith("details") else DL
+        fake.answers[tool] = asks(tool, {"fileId": PDF["id"]})
+        arguments["exportMimeType"] = ""            # left empty, it is not passed on
+        expected = needs_permission({"fileId": PDF["id"]})
+    else:
+        if how == "broker_env_missing":
+            monkeypatch.delenv("CASA_BROKER_SOCKET")
+        else:
+            casa.answers = [{"error": how}]
+        arguments["caption"] = "a caption"
+        expected = {"file": None, "sent": False, "reason": server.NOT_ACCEPTED.format(code=how)
+                    + (server.BAD_CAPTION if how == "bad_caption" else "")}
+    got = sent(**arguments)
+    assert got == expected and got["file"] is None
+    assert casa.left() == [] and published(handoff) == []
+    assert all(confirm == "none" for _, _, confirm in fake.calls)
+    if how == "handoff limit" or how == "asked on the details":
+        assert fake.calls == [details_call(PDF)]
+    if how == "asked on the bytes":
+        assert fake.calls == [details_call(PDF), bytes_call(PDF)]
+    if how in ("handoff limit", "chat limit", "broker_env_missing") or how.startswith("asked"):
+        assert casa.bodies == []
+    else:
+        assert len(casa.bodies) == 1 and casa.bodies[0]["caption"] == "a caption"
+
+
+def test_an_export_google_asked_about_names_its_type(served, fake, casa):
+    fake.answers[MD] = DOC
+    fake.answers[DL] = asks(DL, {"fileId": DOC["id"]})
+    got = sent(fileId=DOC["id"], exportMimeType=DOCX)
+    assert got == needs_permission({"fileId": DOC["id"], "exportMimeType": DOCX}) and casa.bodies == []
+
+
+def test_a_blocked_send_goes_through_allow_reading_then_the_handoff_path(served, fake, casa, handoff):
+    """Design 7.3: download_file, allow_reading, then send_file_to_chat with the handoff_path."""
+    fake.answers[MD] = [asks(MD, {}), details(PDF, fileSize=str(len(PDF_BYTES)))]
+    fake.answers[DL] = bytes_of(PDF_BYTES)
+    blocked = sent(fileId=PDF["id"])
+    assert casa.bodies == []
+    fake.calls.clear()
+    downloaded = json.loads(allowed(blocked["tool"], blocked["arguments"]))
+    assert fake.calls == [details_call(PDF, "once"), bytes_call(PDF, "once")]
+    fake.calls.clear()
+    got = sent(handoff_path=downloaded["handoff_path"])
+    assert got == {"file": casa.references[0], "sent_as": "Report.pdf", "kind": "document", "size": len(PDF_BYTES),
+                   "zipped": False}
+    assert casa.files == [PDF_BYTES] and fake.calls == []
+
+
+@routes
+@pytest.mark.parametrize("reported", [len(PDF_BYTES) + 1, len(PDF_BYTES) - 1], ids=["fewer arrived", "more arrived"])
+def test_a_short_download_is_never_sent(served, fake, rig_of, handoff, casa, route, reported):
+    """Guard 5: a short download is neither published nor sent."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = details(PDF, fileSize=str(reported))
+    gave(route, rig, fake, PDF_BYTES)
+    said = refusal("send_file_to_chat", fileId=PDF["id"])
+    assert said == server.SHORT_TEXT.format(expected=reported, received=len(PDF_BYTES))
+    assert casa.bodies == [] and casa.left() == [] and published(handoff) == []
+
+
+@routes
+def test_a_file_whose_size_drive_does_not_report_is_never_sent(served, fake, rig_of, handoff, casa, route):
+    """Guard 5: with no size to compare with, short bytes could not be told apart: nothing is downloaded."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = details(PDF, fileSize=None)
+    gave(route, rig, fake, PDF_BYTES)
+    assert refusal("send_file_to_chat", fileId=PDF["id"]) == server.NO_SIZE.format(link=PDF["viewUrl"])
+    assert fake.calls == [details_call(PDF)] and casa.bodies == [] and casa.left() == []
+    if rig is not None:
+        assert rig.transfers() == []
+
+
+@routes
+def test_bytes_as_many_as_drive_reports_are_sent(served, fake, rig_of, casa, route):
+    """The nearest the size check lets through: exactly the reported count, on both routes; and an export,
+    which Drive gives no size for."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = [details(PDF, fileSize=str(len(PDF_BYTES))), details(DOC, fileSize="1")]
+    if rig is not None:
+        rig.plan(*serves(PDF_BYTES))
+    else:
+        fake.answers[DL] = [bytes_of(PDF_BYTES), bytes_of(PDF_BYTES)]
+    assert sent(fileId=PDF["id"])["size"] == len(PDF_BYTES)
+    assert sent(fileId=DOC["id"])["sent_as"] == "Meeting notes.pdf"
+    assert casa.files == [PDF_BYTES, PDF_BYTES]
+
+
+def test_a_download_too_large_on_arrival_is_not_sent(served, fake, casa, handoff):
+    """An export that arrives over what Casa hands over: an ordinary result with the size and the link."""
+    fake.answers[MD] = DOC
+    fake.answers[DL] = bytes_of(b"a" * (MAX + 1))
+    got = sent(fileId=DOC["id"])
+    assert got == {"file": None, "sent": False, "reason": server.TOO_BIG.format(size=MAX + 1, link=DOC["viewUrl"])}
+    assert casa.bodies == [] and casa.left() == []
+
+
+@routes
+def test_a_send_never_answers_google(served, fake, rig_of, casa, route):
+    """Guard 6: neither the details nor the bytes of a send answer Google's prompt."""
+    rig = on(route, rig_of)
+    fake.answers[MD] = details(PDF, fileSize=str(len(PDF_BYTES)))
+    gave(route, rig, fake, PDF_BYTES)
+    sent(fileId=PDF["id"])
+    assert fake.calls and all(confirm == "none" for _, _, confirm in fake.calls)
+    if rig is not None:
+        assert rig.stdins() == [""]
+
+
+def test_on_the_cli_a_prompt_on_a_send_is_a_failed_run(served, fake, rig_of, casa):
+    rig = cli(rig_of)
+    rig.plan(["write", ERR, NOT_FOUND], ["exit", 1])
+    fake.answers[MD] = details(PDF, fileSize=str(len(PDF_BYTES)))
+    assert refusal("send_file_to_chat", fileId=PDF["id"]) == NOT_FOUND
+    assert len(rig.transfers()) == 1 and rig.stdins() == [""] and fake.calls == [details_call(PDF)]
+    assert casa.bodies == []
+
+
+def test_no_access_token_reaches_the_result_casa_or_a_failure(served, fake, rig_of, casa, leak_guard):
+    """Guard 8: the CLI's token is in no result, no deposit and no caption; a run that prints its own
+    arguments fails with the placeholder in their place."""
+    rig = cli(rig_of)
+    rig.plan(*serves(PDF_BYTES))
+    fake.answers[MD] = [details(PDF, fileSize=str(len(PDF_BYTES))), details(PDF, fileSize=str(len(PDF_BYTES)))]
+    text = served_text("send_file_to_chat", fileId=PDF["id"], caption="Here it is")
+    token = flags(rig.transfers()[0])["oauth_token"]
+    assert token and json.loads(text)["file"] == casa.references[0]
+    seen = [text, json.dumps(casa.bodies), *(path.name for path in casa.left())]
+    assert not any(token in each for each in seen) and casa.bodies[0]["caption"] == "Here it is"
+
+    rig.plan(["args", ERR], ["exit", 1])
+    said = refusal("send_file_to_chat", fileId=PDF["id"], caption="Here it is")
+    second = flags(rig.transfers()[1])["oauth_token"]
+    assert "--oauth_token=<Google access token>" in said and second not in said
+    assert len(casa.bodies) == 1
+    leak_guard.check(text, said, json.dumps(casa.bodies))
+
+
+def test_a_handoff_path_reports_no_drive_link(served, fake, handoff, casa):
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+    text = served_text("send_file_to_chat", handoff_path=put["path"])
+    assert json.loads(text) == {"file": casa.references[0], "sent_as": "Invoice.pdf", "kind": "document",
+                                "size": len(PDF_BYTES), "zipped": False}
+    # No caption given, none sent; nothing asked of Google; the handoff file stays where it was.
+    assert without_value(casa.bodies[0]) == deposited("document", "Invoice.pdf")
+    assert casa.files == [PDF_BYTES] and fake.calls == [] and Path(put["path"]).read_bytes() == PDF_BYTES
+
+
+def test_a_handoff_file_casa_lacks_the_kind_for_arrives_zipped(served, fake, handoff, casa):
+    put = casa_handoff.publish("gmail", "Scan.tiff", data=b"II*\x00 a scan")
+    got = sent(handoff_path=put["path"])
+    assert got["sent_as"] == "Scan.tiff.zip" and got["zipped"] and "link" not in got
+    assert got["why_zipped"] == "Casa's chat has no kind for .tiff files, so it is inside a zip."
+    assert members(casa.files[0]) == {"Scan.tiff": b"II*\x00 a scan"}
+
+
+@pytest.mark.parametrize("where", ["outside the folder", "gone", "a directory"])
+def test_a_bad_handoff_path_sends_nothing(served, fake, handoff, casa, tmp_path, where):
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+    path = {"outside the folder": str(tmp_path / "Invoice.pdf"), "gone": put["path"] + ".gone",
+            "a directory": str(Path(put["path"]).parent)}[where]
+    (tmp_path / "Invoice.pdf").write_bytes(PDF_BYTES)
+    said = refusal("send_file_to_chat", handoff_path=path)
+    assert path in said and said.endswith(", so nothing was sent.")
+    assert casa.bodies == [] and casa.left() == [] and fake.calls == []
+
+
+@pytest.mark.parametrize("arguments", [{}, {"fileId": PDF["id"], "handoff_path": "/data/handoff/gmail/x/Invoice.pdf"},
+                                       {"handoff_path": "/data/handoff/gmail/x/Invoice.pdf", "exportMimeType": DOCX},
+                                       {"exportMimeType": DOCX}, {"caption": "only a caption"}],
+                         ids=["neither", "both", "an export type with a handoff path", "an export type alone",
+                              "a caption alone"])
+def test_both_or_neither_source_is_refused(served, fake, casa, rig_of, arguments):
+    rig = cli(rig_of)
+    assert refusal("send_file_to_chat", **arguments) == server.ONE_SOURCE
+    assert fake.calls == [] and rig.starts() == [] and casa.bodies == [] and casa.left() == []
+
+
+def test_an_outbox_that_cannot_be_written_sends_nothing(served, fake, casa, handoff, monkeypatch):
+    monkeypatch.setenv("CASA_PLUGIN_OUTBOX_DIR", str(casa.outbox / "missing"))
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+    said = refusal("send_file_to_chat", handoff_path=put["path"])
+    assert said == server.OUTBOX_UNWRITABLE.format(outbox=casa.outbox / "missing", why="No such file or directory")
+    assert casa.bodies == []
+
+
+def test_the_delivery_waits_off_the_event_loop(served, fake, casa, handoff, monkeypatch):
+    """Nothing that can wait runs on the event loop: the outbox's fsync and the broker's answer (up to
+    ten seconds) are waited for in a worker thread."""
+    loop_thread = threading.get_ident()
+    where = []
+    real = server.casa_broker.deposit_file
+
+    def deposit(*args, **kwargs):
+        where.append(threading.get_ident())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(server.casa_broker, "deposit_file", deposit)
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+    assert sent(handoff_path=put["path"])["file"] == casa.references[0]
+    assert len(where) == 1 and where[0] != loop_thread
+
+
+def test_a_handoff_path_needs_no_sign_in_and_a_file_id_does(served, fake, handoff, casa):
+    """A handoff file asks nothing of Google, so it is sent signed out; a Drive file is not."""
+    assert served.erase()["erasure"] == "complete"
+    put = casa_handoff.publish("gmail", "Invoice.pdf", data=PDF_BYTES)
+    assert sent(handoff_path=put["path"])["file"] == casa.references[0]
+    with pytest.raises(NotConnected):
+        served_text("send_file_to_chat", fileId=PDF["id"])
+    assert fake.calls == [] and len(casa.bodies) == 1
