@@ -9,9 +9,14 @@ directory and settings that name no real OAuth client, and an audit hook in it r
 starts and every connection it opens."""
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from test_manifest import _manifest, _qualified
 
@@ -48,26 +53,61 @@ def _environment(data_dir) -> dict:
     }
 
 
-def _child(program: str, data: Path, log: Path, messages: list[dict]) -> list[dict]:
-    """Run `program` with `messages` waiting on its input, which ends after them; the lines it answered."""
-    done = subprocess.run(
-        [sys.executable, "-c", program, str(log)], input="".join(json.dumps(m) + "\n" for m in messages),
-        capture_output=True, text=True, env=_environment(data), cwd=str(data), timeout=TIMEOUT_S)
-    assert done.returncode == 0, done.stderr
-    return [json.loads(line) for line in done.stdout.splitlines()]
+def _ask(program: str, data: Path, log: Path, exchanges: list[tuple[list[dict], int]]) -> dict[int, dict]:
+    """Run `program` as the CLI runs a server: for each exchange, write its messages and read until the answer
+    with that id arrives. Its input stays open until the last answer is in, because the SDK drops the calls
+    still running when the input ends. Returns the answers by id."""
+    errors = data.parent / "stderr"
+    with errors.open("w") as stderr:
+        server = subprocess.Popen(
+            [sys.executable, "-c", program, str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=stderr, text=True, env=_environment(data), cwd=str(data))
+    lines = queue.Queue()
+
+    def pump():
+        """Each line as the server writes it, then None."""
+        for line in server.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    answers, deadline = {}, time.monotonic() + TIMEOUT_S
+    try:
+        for messages, wanted in exchanges:
+            server.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
+            server.stdin.flush()
+            while wanted not in answers:
+                try:
+                    line = lines.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    pytest.fail(f"no answer {wanted} within {TIMEOUT_S}s: {errors.read_text()}")
+                assert line is not None, f"the server ended before answer {wanted}: {errors.read_text()}"
+                message = json.loads(line)
+                if "id" in message:
+                    answers[message["id"]] = message
+        server.stdin.close()
+        assert server.wait(timeout=TIMEOUT_S) == 0, errors.read_text()
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+        reader.join(timeout=TIMEOUT_S)
+        server.stdin.close()
+        server.stdout.close()
+    return answers
 
 
 def test_the_handshake_lists_the_twenty_five_and_starts_nothing(tmp_path):
     data, log = tmp_path / "data", tmp_path / "events"
     data.mkdir()
-    answers = _child(_SERVE, data, log, [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    by_id = _ask(_SERVE, data, log, [
+        ([{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": CLIENT_PROTOCOL, "capabilities": {"roots": {}},
-            "clientInfo": {"name": "claude-code", "version": "2.1.293"}}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            "clientInfo": {"name": "claude-code", "version": "2.1.293"}}}], 1),
+        ([{"jsonrpc": "2.0", "method": "notifications/initialized"},
+          {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}], 2),
     ])
-    by_id = {answer["id"]: answer for answer in answers if "id" in answer}
     initialized = by_id[1]["result"]
     assert initialized["protocolVersion"] == CLIENT_PROTOCOL
     assert initialized["serverInfo"]["name"] == "google-drive"
@@ -91,5 +131,7 @@ subprocess.run([sys.executable, "-c", ""], check=True)
 with socket.socket(socket.AF_UNIX) as s:
     s.connect_ex("nobody-listens-here")
 """
-    _child(program, tmp_path, log, [])
+    done = subprocess.run([sys.executable, "-c", program, str(log)], capture_output=True, text=True,
+                          env=_environment(tmp_path), cwd=str(tmp_path), timeout=TIMEOUT_S)
+    assert done.returncode == 0, done.stderr
     assert {"subprocess.Popen", "socket.connect"} <= set(log.read_text().split())

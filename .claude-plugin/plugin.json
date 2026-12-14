@@ -87,7 +87,7 @@
       },
       {
         "name": "erase_google_drive_data",
-        "summary": "Keeps the Google Drive sign-in files and the plugin's copy of Google's file-transfer program; deletes the plugin's other data."
+        "summary": "Keeps the Google Drive sign-in files and the plugin's copy of Google's file-transfer program. Deletes only what an interrupted transfer left."
       }
     ],
     "resultContract": {
