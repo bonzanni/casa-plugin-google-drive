@@ -683,6 +683,60 @@ def test_no_failure_path_leaks_the_token(tmp_path, run_dir, caplog):
     assert all(VALUE not in repr(record.__dict__) for record in caplog.records)
 
 
+@pytest.mark.parametrize("fails", ["a read, at the end of the output", "a read, while the program runs",
+                                   "the write to the program"])
+def test_a_run_whose_own_reading_or_writing_failed_leaks_no_token(tmp_path, run_dir, monkeypatch, caplog, fails):
+    # The fourth failure path: not the program's, the plugin's own reading or writing. The program
+    # has printed its arguments twice on each stream by then, and what was kept is still returned.
+    caplog.set_level(logging.DEBUG)
+    read, drain = asyncio.StreamReader.read, asyncio.StreamWriter.drain
+    child, echoed = tmp_path / "child.pid", tmp_path / "echoed"
+    plan = [["pid", str(child)], ["args", OUT], ["args", OUT], ["args", ERR], ["args", ERR], ["mark", str(echoed)]]
+
+    async def fails_at_the_end(reader, amount=-1):
+        data = await read(reader, amount)
+        if not data:
+            raise OSError("the read failed")
+        return data
+
+    async def fails_on_later_words(reader, amount=-1):
+        data = await read(reader, amount)
+        if data == b"later words":
+            raise OSError("the read failed")
+        return data
+
+    async def fails_after_the_echo(writer):
+        while not echoed.exists():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        raise OSError("the write failed")
+
+    if fails == "a read, at the end of the output":
+        plan += [["sleep", 0.3]]                        # both streams are read before either ends
+        monkeypatch.setattr(asyncio.StreamReader, "read", fails_at_the_end)
+    elif fails == "a read, while the program runs":
+        plan += [["sleep", 0.3], ["write", OUT, "later words"], ["sleep", 30]]
+        monkeypatch.setattr(asyncio.StreamReader, "read", fails_on_later_words)
+    else:
+        plan += [["sleep", 30]]
+        monkeypatch.setattr(asyncio.StreamWriter, "drain", fails_after_the_echo)
+    token = Token()
+    began = time.monotonic()
+    got = run_cli(program(tmp_path, plan), "create_file", {"title": "Report.pdf"}, token=token, run_dir=run_dir,
+                  stdin=b"ALLOW_ONCE\n", timeout=20)
+    monkeypatch.undo()
+    assert time.monotonic() - began < 5
+    # It is this path: started, no exit status, no time limit.
+    assert (got.started, got.reached, got.not_started, got.exit_code, got.timed_out) == (True, True, "", None, False)
+    assert not got.ok and reaped(pid_in(child)) and token.reveals == 1
+    for stream in (got.stdout, got.stderr):
+        assert stream.count(VALUE) == 0 and stream.count(PLACEHOLDER) == 2, fails
+        first, second = stream.splitlines()[:2]
+        assert json.loads(first)[-1] == json.loads(second)[-1] == f"--oauth_token={PLACEHOLDER}"
+    assert VALUE not in everything(got)
+    assert VALUE not in caplog.text and all(VALUE not in repr(record.__dict__) for record in caplog.records)
+
+
 @pytest.mark.parametrize("level", [logging.DEBUG, logging.WARNING], ids=["logging at DEBUG", "logging at WARNING"])
 def test_nothing_runs_on_a_loop_in_debug_mode(tmp_path, run_dir, caplog, spawns, level):
     # In debug mode asyncio logs the callbacks it runs with their arguments, and one of them is
