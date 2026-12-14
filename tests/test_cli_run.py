@@ -687,11 +687,15 @@ def test_no_failure_path_leaks_the_token(tmp_path, run_dir, caplog):
                                    "the write to the program"])
 def test_a_run_whose_own_reading_or_writing_failed_leaks_no_token(tmp_path, run_dir, monkeypatch, caplog, fails):
     # The fourth failure path: not the program's, the plugin's own reading or writing. The program
-    # has printed its arguments twice on each stream by then, and what was kept is still returned.
+    # has printed its arguments twice on each stream by then, and then the value once more without
+    # its last character, as a program does that was still writing it. What was kept is still
+    # returned: each whole value replaced, the unfinished one dropped, the stream read as cut.
     caplog.set_level(logging.DEBUG)
     read, drain = asyncio.StreamReader.read, asyncio.StreamWriter.drain
     child, echoed = tmp_path / "child.pid", tmp_path / "echoed"
-    plan = [["pid", str(child)], ["args", OUT], ["args", OUT], ["args", ERR], ["args", ERR], ["mark", str(echoed)]]
+    unfinished = "and then " + VALUE[:-1]
+    plan = [["pid", str(child)], ["args", OUT], ["args", OUT], ["args", ERR], ["args", ERR],
+            ["write", OUT, unfinished], ["write", ERR, unfinished], ["mark", str(echoed)]]
 
     async def fails_at_the_end(reader, amount=-1):
         data = await read(reader, amount)
@@ -733,8 +737,16 @@ def test_a_run_whose_own_reading_or_writing_failed_leaks_no_token(tmp_path, run_
         assert stream.count(VALUE) == 0 and stream.count(PLACEHOLDER) == 2, fails
         first, second = stream.splitlines()[:2]
         assert json.loads(first)[-1] == json.loads(second)[-1] == f"--oauth_token={PLACEHOLDER}"
-    assert VALUE not in everything(got)
+    # Exactly this, on each stream: nothing of the unfinished value is left, not even its beginning.
+    line = json.dumps(["drive", "create_file", "--title=Report.pdf", f"--oauth_token={PLACEHOLDER}"]) + "\n"
+    assert got.stdout == line + line + "and then ", fails
+    assert got.stderr == line + line + "and then ", fails
+    assert (got.stdout_cut, got.stderr_cut) == (True, True), fails
+    assert not any(stream.endswith(VALUE[:length]) for stream in (got.stdout, got.stderr)
+                   for length in range(1, len(VALUE)))
+    assert VALUE[:-1] not in everything(got) and VALUE not in everything(got)
     assert VALUE not in caplog.text and all(VALUE not in repr(record.__dict__) for record in caplog.records)
+    assert VALUE[:-1] not in caplog.text and all(VALUE[:-1] not in repr(record.__dict__) for record in caplog.records)
 
 
 @pytest.mark.parametrize("level", [logging.DEBUG, logging.WARNING], ids=["logging at DEBUG", "logging at WARNING"])
