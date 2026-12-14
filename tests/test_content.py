@@ -257,7 +257,6 @@ def test_a_cut_falls_between_characters(piece):
     got = json.loads(result)
     assert LIMIT - 12 < len(result.encode("utf-8")) <= LIMIT  # no character takes more than 12 bytes here
     assert text.startswith(got["text"]) and got["text"]
-    assert got["text"].encode("utf-8")  # whole characters: it can be written as UTF-8
     assert got["truncated"] is True and got["total_bytes"] == len(text.encode("utf-8"))
     assert got["replaceable"] == REASONS["PARTIAL"] and TOKEN not in result
 
@@ -277,6 +276,9 @@ def test_an_edit_refusal_is_a_value_error():
     ("aaa", "aa", 2),
     ("aaaa", "aa", 3),
     ("abababa", "aba", 3),
+    ("aaaa", "aaa", 2),
+    ("aaaaa", "aaaa", 2),
+    ("abcabcab", "abcab", 2),
 ])
 def test_an_edit_needs_exactly_one_place(text, old_text, places):
     with pytest.raises(content.EditRefused) as refusal:
