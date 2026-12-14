@@ -895,20 +895,28 @@ def endings(stream: int) -> list:
     # Every beginning of the value, from its first character to all but its last.
     table += [(f"the value's first {length} of {len(VALUE)} characters at the end", VALUE,
                [say("words "), say(VALUE[:length])], "words ", True) for length in range(1, len(VALUE))]
+    # The same, with nothing before it: the whole stream is a beginning of the value.
+    table += [(f"nothing but the value's first {length} of {len(VALUE)} characters", VALUE,
+               [say(VALUE[:length])], "", True) for length in range(1, len(VALUE))]
     return table
 
 
-# name: (how the program's plan ends, the time limit, the exit status returned, whether it timed out)
+# name: (how the program's plan ends, the time limit, the exit status returned, whether it timed out,
+# whether the launcher said the program was reached)
 WAYS_OUT = {
-    "the program ends well": ([], 20.0, 0, False),
-    "the program exits 1": ([["exit", 1]], 20.0, 1, False),
-    "the time limit": ([["sleep", 30]], 2.0, -signal.SIGKILL, True),
-    "the plugin's read fails at the end of the output": ([["sleep", 0.3]], 20.0, None, False),
+    "the program ends well": ([], 20.0, 0, False, True),
+    "the program exits 1": ([["exit", 1]], 20.0, 1, False, True),
+    "the program ends itself with a signal": ([["kill_self", signal.SIGTERM]], 20.0, -signal.SIGTERM, False, True),
+    "the launcher says nothing and the output is there all the same": ([], 20.0, 0, False, False),
+    "the time limit": ([["sleep", 30]], 2.0, -signal.SIGKILL, True, True),
+    "the plugin's read fails at the end of the output": ([["sleep", 0.3]], 20.0, None, False, True),
     "the plugin's read fails while the program runs":
-        ([["sleep", 0.3], ["write", OUT, "later words"], ["sleep", 30]], 20.0, None, False),
-    "the plugin's write fails": ([["sleep", 30]], 20.0, None, False),
-    "the wait is cancelled": ([["sleep", 30]], 20.0, None, False),
+        ([["sleep", 0.3], ["write", OUT, "later words"], ["sleep", 30]], 20.0, None, False, True),
+    "the plugin's write fails": ([["sleep", 30]], 20.0, None, False, True),
+    "the wait is cancelled": ([["sleep", 30]], 20.0, None, False, True),
 }
+# A launcher that becomes the program without a word in its note: python -I -S <this> <pid> <note fd> <go fd> <program> ...
+WORDLESS = "import os, sys\nfor fd in sys.argv[2:4]:\n    os.close(int(fd))\nos.execv(sys.argv[4], sys.argv[4:])\n"
 WRITTEN = contextvars.ContextVar("the file the program of this task's run marks once it has written its output")
 
 
@@ -922,7 +930,7 @@ async def read_by_now(marker: Path) -> None:
 def through(way: str, folder: Path, monkeypatch, cases: list) -> list:
     """Run `cases`, each (the token's value, the program's steps), to their ends by one way out of
     `run`, several at a time. One result per case: the `CliRun`, or the cancellation that was passed on."""
-    tail, limit, _, _ = WAYS_OUT[way]
+    tail, limit, _, _, _ = WAYS_OUT[way]
     read = asyncio.StreamReader.read
 
     async def fails_at_the_end(reader, amount=-1):
@@ -962,7 +970,7 @@ def through(way: str, folder: Path, monkeypatch, cases: list) -> list:
 
     async def all_of_them():
         before = open_descriptors()
-        gate = asyncio.Semaphore(12)
+        gate = asyncio.Semaphore(40)
         results = await asyncio.gather(*(one(number, value, steps, gate) for number, (value, steps) in enumerate(cases)))
         assert open_descriptors() == before             # `run` holds nothing of any of them any more
         return results
@@ -974,35 +982,44 @@ def through(way: str, folder: Path, monkeypatch, cases: list) -> list:
             patched.setattr(asyncio.StreamReader, "read", fails_on_later_words)
         elif way == "the plugin's write fails":
             patched.setattr(asyncio.StreamWriter, "drain", fails_once_the_output_is_read)
+        elif way == "the launcher says nothing and the output is there all the same":
+            (folder / "wordless.py").write_text(WORDLESS)
+            patched.setattr(cli_run, "LAUNCHER", folder / "wordless.py")
         return run_async(all_of_them)
 
 
 @pytest.mark.parametrize("way", list(WAYS_OUT))
 def test_what_a_stream_ends_in_is_returned_the_same_on_every_way_out(tmp_path, monkeypatch, caplog, way):
-    # Guard 8, in one place: the whole table of endings, on both streams at once, through each way
-    # `run` can be left. The text returned of each stream and whether it reads as cut are exactly
-    # the table's, whichever way it was: whole values replaced, a beginning of the value at the
-    # end dropped and the stream read as cut.
+    # Guard 8, in one place: the whole table of endings through each way `run` can be left, and
+    # each row three times: on standard output alone, on standard error alone, and on both. The
+    # text returned of each stream and whether it reads as cut are exactly the table's, whichever
+    # way it was and whatever the other stream held: whole values replaced, a beginning of the
+    # value at the end dropped and the stream read as cut. A stream nothing was written to is
+    # returned empty and not cut.
     caplog.set_level(logging.DEBUG)
-    table = [(name, value, [*steps, *on_err], expected, cut)
-             for (name, value, steps, expected, cut), (_, _, on_err, _, _) in zip(endings(OUT), endings(ERR))]
+    table = []
+    for (name, value, on_out, expected, cut), (_, _, on_err, _, _) in zip(endings(OUT), endings(ERR)):
+        table += [(f"{name}, on stdout alone", value, on_out, (expected, cut), ("", False)),
+                  (f"{name}, on stderr alone", value, on_err, ("", False), (expected, cut)),
+                  (f"{name}, on both", value, [*on_out, *on_err], (expected, cut), (expected, cut))]
     began = time.monotonic()
     results = through(way, tmp_path, monkeypatch, [(value, steps) for _, value, steps, _, _ in table])
-    assert time.monotonic() - began < 60
-    assert len(results) == len(table) >= 19 + len(VALUE) - 1
-    for (name, value, _, expected, cut), got in zip(table, results):
+    assert time.monotonic() - began < 120
+    assert len(results) == len(table) == 3 * (19 + 2 * (len(VALUE) - 1))
+    _, _, exit_code, timed_out, reached = WAYS_OUT[way]
+    for (name, value, _, stdout, stderr), got in zip(table, results):
         said = f"{way}: {name}"
         if way == "the wait is cancelled":
-            # Nothing is returned at all, and the cancellation carries no text of the run.
+            # Nothing is returned at all, and the cancellation carries nothing of the run.
             assert isinstance(got, asyncio.CancelledError), said
+            assert got.args == (), said
             assert value not in raised_text(got) and value[:9] not in raised_text(got), said
             continue
         assert isinstance(got, CliRun), said
-        assert got.stdout == expected, said
-        assert got.stderr == expected, said
-        assert (got.stdout_cut, got.stderr_cut) == (cut, cut), said
-        assert (got.started, got.reached, got.not_started) == (True, True, ""), said
-        assert (got.exit_code, got.timed_out) == WAYS_OUT[way][2:], said
+        assert (got.stdout, got.stdout_cut) == stdout, said
+        assert (got.stderr, got.stderr_cut) == stderr, said
+        assert (got.started, got.reached, got.not_started) == (True, reached, ""), said
+        assert (got.exit_code, got.timed_out) == (exit_code, timed_out), said
         assert got.ok is (way == "the program ends well"), said
         # No part of the value is left: not the whole, and no beginning of it at the end of a stream.
         assert value not in everything(got), said
