@@ -345,6 +345,26 @@ def test_googles_rendering_says_what_it_is(served, fake, meta, rendered, note):
     assert fake.calls == [details_call(meta), rendering_call(meta)]
 
 
+RENDERING_TOKENS = ("TOKEN-AT-THE-TOP-OF-THE-RENDERING", "TOKEN-INSIDE-THE-RENDERING")
+
+
+@pytest.mark.parametrize("how", ["a PDF", "comments on a text file", "text that is not UTF-8"])
+@pytest.mark.parametrize("shape", ["data", "text only"])
+def test_googles_rendering_never_carries_googles_tokens(served, fake, how, shape):
+    """Guard 2: a rendering is no basis for replacing the file, so a token Google puts in it never leaves."""
+    top, inside = RENDERING_TOKENS
+    rendered = {**RENDERED_TEXT, "etag": top, "comments": [{"id": "c1", "fileEtag": inside, "text": "a comment"}]}
+    fake.answers[MD] = PDF if how == "a PDF" else details(fileSize="3") if how.startswith("text that") else TEXT
+    fake.answers[DL] = bytes_of(b"\xff\xfe\x00")
+    fake.answers[RFC] = copy.deepcopy(rendered) if shape == "data" else {"text": json.dumps(rendered)}
+    arguments = {"includeComments": True} if how.startswith("comments") else {}
+    text = served_text("read_file_content", fileId=fake.answers[MD]["id"], **arguments)
+    assert top not in text and inside not in text
+    got = json.loads(text)
+    assert got["comments"] == [{"id": "c1", "text": "a comment"}] and got["fileContent"] == RENDERED_TEXT["fileContent"]
+    assert "etag" not in got and list(got)[-1] == "replaceable"
+
+
 @pytest.mark.parametrize("meta", [TEXT, PDF], ids=["text file", "PDF"])
 def test_asking_for_comments_takes_googles_read(served, fake, meta):
     fake.answers[MD] = meta
@@ -580,7 +600,7 @@ class ReadSpy:
         return Spied()
 
 
-def test_an_export_over_the_limit_is_not_published(served, fake, rig_of, handoff, monkeypatch):
+def test_an_export_over_the_limit_is_not_published(served, fake, handoff):
     # A Google Doc reports 1230 bytes; its export arrives by tool call one byte over the limit.
     fake.answers[MD] = DOC
     fake.answers[DL] = bytes_of(b"a" * (MAX + 1))
