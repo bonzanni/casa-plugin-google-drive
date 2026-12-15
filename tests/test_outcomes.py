@@ -15,7 +15,7 @@ import outcomes
 from cli_run import CliRun, Refused
 from drive_config import CONFIG
 from helpers import run as run_async
-from outcomes import MADE, SIZE, WRONG, NotConfirmed, NotDone, Outcome, Written, held_to
+from outcomes import MADE, SIZE, WRONG, NotConfirmed, NotDone, Outcome, Written, held_to, of_tool_call
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROGRAM = "Google's file-transfer program"
@@ -154,6 +154,31 @@ def test_each_row_of_the_tool_call_table():
     # What was raised decides, whatever came with it.
     assert outcomes.of_tool_call("create_file", result=created, error=unconfirmed) == not_confirmed()
     assert outcomes.of_tool_call("create_file", result=created, error=Silent()) == not_confirmed()
+
+
+def test_a_judge_decides_what_a_receipt_is():
+    ok = of_tool_call("x", result={"a": 1}, judge=lambda answer: None)
+    no = of_tool_call("x", result={"a": 1}, judge=lambda answer: "Bad range")
+    assert (ok.outcome, ok.receipt) == (Outcome.DONE, {"a": 1})
+    assert (no.outcome, no.words, no.go_on) == (Outcome.NOT_CONFIRMED, "Bad range", True)
+    assert of_tool_call("x", result={}, judge=lambda answer: answer["gone"]).outcome is Outcome.NOT_CONFIRMED
+    # Whole, as the brief gives them: the receipt itself, Google's words, and "" for a judge that raised.
+    assert ok == done({"a": 1}) and no == not_confirmed("Bad range", go_on=True)
+    assert of_tool_call("x", result={}, judge=lambda answer: answer["gone"]) == not_confirmed(go_on=True)
+    assert of_tool_call("x", result={}, judge=lambda answer: "") == not_confirmed(go_on=True)
+    # The judge replaces Drive's receipt rules: a Drive receipt it refuses is not done, and anything it takes is.
+    created = load("create_file")
+    assert of_tool_call("create_file", result=created, judge=lambda answer: "No.") == not_confirmed("No.", go_on=True)
+    assert of_tool_call("create_file", result={}, judge=lambda answer: None) == done({})
+    # An exception (error=...) is decided as before, whatever the judge.
+    for judge in (lambda answer: None, lambda answer: "Bad range"):
+        asked = ConfirmationRequired("x", {}, ["ALLOW_ONCE"], "Google asks before this.")
+        assert of_tool_call("x", error=asked, judge=judge) == not_done(ASKED, True, said_by="")
+        assert of_tool_call("x", error=GoogleUnavailable("No answer."), judge=judge) == not_done("No answer.", False)
+        assert of_tool_call("x", error=tool_error("error_stale_etag"), judge=judge) == not_confirmed(STALE, go_on=True)
+        assert of_tool_call("x", error=RuntimeError("broke"), judge=judge) == not_confirmed()
+    # Without one nothing changes.
+    assert of_tool_call("x", result={"a": 1}) == of_tool_call("x", result={"a": 1}, judge=None) == not_confirmed()
 
 
 def test_each_row_of_the_cli_table():

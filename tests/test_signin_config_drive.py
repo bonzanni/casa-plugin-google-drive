@@ -109,7 +109,8 @@ def test_the_writing_tool_switch_is_on():
 
 def test_the_writing_tools():
     assert drive_config.WRITING_TOOLS == frozenset(
-        {"create_file", "upload_file_revision", "update_file", "copy_file", "trash_file", "share_file"})
+        {"create_file", "upload_file_revision", "update_file", "copy_file", "trash_file", "share_file",
+         "add_comment_reply", "resolve_comment_thread"})
 
 
 def test_every_changing_tool_is_a_writing_tool():

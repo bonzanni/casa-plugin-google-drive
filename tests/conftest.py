@@ -11,7 +11,7 @@ sys.path.insert(1, os.path.join(_SERVER, "vendor"))
 import pytest  # noqa: E402
 
 from casa_google_signin.testing.fixtures import *  # noqa: E402,F401,F403
-from drive_config import CONFIG  # noqa: E402
+from drive_config import CONFIG, SERVICES  # noqa: E402
 from helpers import FakeGoogleMcp  # noqa: E402
 
 
@@ -19,6 +19,12 @@ from helpers import FakeGoogleMcp  # noqa: E402
 def fake():
     """Google's Drive MCP server as the plugin's tools see it."""
     return FakeGoogleMcp()
+
+
+@pytest.fixture
+def fakes(fake):
+    """Google's three MCP servers by service: `drive` is `fake`; `sheets` and `docs` are their own."""
+    return {"drive": fake, **{name: FakeGoogleMcp(name) for name in SERVICES}}
 
 
 @pytest.fixture
@@ -36,10 +42,11 @@ def world(make_signin_world, fake, monkeypatch):
 
 
 @pytest.fixture
-def served(world, fake, monkeypatch):
+def served(world, fake, fakes, monkeypatch):
     """The server module as a process of `world`: its sign-in a new session on the world's data
     directory, started with the server's own hooks, holding the stored sign-in but not yet in
-    service (the first tool call brings it in); `fake` as Google's MCP server; its builds an empty
+    service (the first tool call brings it in); `fake` as Google's Drive MCP server and the other
+    `fakes` as the clients `_client` builds for Sheets and Docs; its builds an empty
     table (no build for any platform, so nothing is fetched) and its run folders in the data
     directory. A test that needs builds sets `server._builds` before the first call."""
     import server
@@ -49,7 +56,10 @@ def served(world, fake, monkeypatch):
     signin = world.signin()
     monkeypatch.setattr(signin, "google_mcp", lambda **_: fake)
     monkeypatch.setattr(server, "_signin", signin)
+    clients = {config.mcp.url: fakes[name] for name, config in SERVICES.items()}
+    monkeypatch.setattr(server, "_client", lambda config: clients[config.mcp.url])
     monkeypatch.setattr(server, "_google", None)
+    monkeypatch.setattr(server, "_services", {})
     monkeypatch.setattr(server, "_files", None)
     monkeypatch.setattr(server, "_builds", Builds(world.dir, table={}))
     monkeypatch.setattr(server, "_run_dirs", RunDirs(world.dir))

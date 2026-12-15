@@ -32,6 +32,10 @@ def test_what_google_says_beyond_the_limit_is_with_the_argument_it_is_about():
     assert google_args.DESCRIPTIONS["search_files"] in schema
     schema = served()["read_file_content"].input_schema["properties"]["fileId"]["description"]
     assert google_args.DESCRIPTIONS["read_file_content"] in schema
+    # and the plugin's own words say where it is
+    assert inspect.cleandoc(OWN_DOCS["search_files"]).endswith("all of it is in query's description.")
+    assert inspect.cleandoc(OWN_DOCS["read_file_content"]).endswith(
+        "All of Google's text about this tool is in fileId's description.")
 
 
 def test_search_files_says_the_query_syntax_in_short():
