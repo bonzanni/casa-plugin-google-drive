@@ -15,10 +15,11 @@ CSV = b"a,b\n1,2\n"
 
 
 def _docx() -> bytes:
+    """Made at collection: with a fixed time its bytes, and so the test names, are the same in every process."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("[Content_Types].xml", "<Types/>")
-        z.writestr("word/document.xml", "<doc/>")
+        for name, text in (("[Content_Types].xml", "<Types/>"), ("word/document.xml", "<doc/>")):
+            z.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), text)
     return buf.getvalue()
 
 
