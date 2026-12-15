@@ -16,6 +16,10 @@ import sheets
 
 _app = None         # the server module, set by `register`
 
+# Where to look after a write that is not confirmed (server._finish's `look`).
+LOOK_AT_CELLS = "read the cells: get_values"
+LOOK_AT_WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
+
 WHOLE_GRID = "Give ranges with includeGridData: the cells of a whole workbook do not fit in one answer."
 
 _RECEIPT = (' The result is Google\'s receipt with status "done"; outside says who can open the spreadsheet when'
@@ -58,15 +62,17 @@ async def get_spreadsheet(spreadsheetId: str, ranges: list[str] | None = None, i
 
 
 async def _write(tool: str, arguments: dict, *, what: str, check=None, show=sheets.receipt, count: int = 1,
-                 target_id: str = "") -> str:
+                 target_id: str = "", look: str = LOOK_AT_CELLS) -> str:
     """A write to Google's Sheets server: `check` and the sign-in before it, then sent once, done on its own
-    receipt (one reply per request for a batch of `count`), and who can open the spreadsheet written to."""
+    receipt (one reply per request for a batch of `count`), and who can open the spreadsheet written to. Not
+    confirmed, it says where to look: `look`."""
     with _app._nothing_sent():
         if check:
             check()
         _app._signin.require()
     written = await _app._call_write(tool, arguments, service="sheets", judge=sheets.judge(tool, count))
-    return await _app._finish(written, what=what, target_id=target_id or arguments["spreadsheetId"], show=show)
+    return await _app._finish(written, what=what, target_id=target_id or arguments["spreadsheetId"], show=show,
+                              look=look)
 
 
 async def update_values(spreadsheetId: str, range: str, values: list[list]) -> str:
@@ -128,7 +134,7 @@ batch_clear_values.__doc__ = (
 
 async def copy_sheet_to_another_spreadsheet(spreadsheetId: str, sheetId: int, destinationSpreadsheetId: str) -> str:
     return await _write("copy_sheet_to_another_spreadsheet", dict(locals()), what="Copying the tab",
-                        target_id=destinationSpreadsheetId)
+                        target_id=destinationSpreadsheetId, look=LOOK_AT_WORKBOOK)
 
 
 copy_sheet_to_another_spreadsheet.__doc__ = (
@@ -144,7 +150,8 @@ async def update_spreadsheet(spreadsheetId: str, requests: list[dict]) -> str:
     pairs = []      # each request as its kind and its object, once checked
     return await _write("update_spreadsheet", arguments, what="Editing the spreadsheet",
                         check=lambda: pairs.extend(sheets.check_edits(requests)),
-                        show=lambda receipt: sheets.edits_result(pairs, receipt), count=len(requests))
+                        show=lambda receipt: sheets.edits_result(pairs, receipt), count=len(requests),
+                        look=LOOK_AT_WORKBOOK)
 
 
 update_spreadsheet.__doc__ = (

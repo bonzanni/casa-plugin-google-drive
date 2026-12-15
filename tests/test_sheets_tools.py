@@ -21,7 +21,7 @@ import server
 import sheets
 import sheets_tools
 from helpers import run
-from outcomes import CHECK_LINE, NotConfirmed, NotDone
+from outcomes import CHECK, NotConfirmed, NotDone
 from sheets import LIMIT
 from test_server_writes import (EVERYONE, NO_ANSWER, PERSON, SHARED_OUTSIDE, SHEET, Drive, details_call, people_call,
                                 plain, recorded)
@@ -58,6 +58,11 @@ WRITES = {
                                 requests=[{"findReplace": {"find": "0612", "replacement": "0613", "sheetId": 0}}]),
                            None, FOUND, "Editing the spreadsheet", SHEET_ID),
 }
+# Where each write says to look when it is not confirmed.
+CELLS = "read the cells: get_values"
+WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
+LOOKS = {"update_values": CELLS, "append_values": CELLS, "update_formulas": CELLS, "insert_dimension": CELLS,
+         "batch_clear_values": CELLS, "copy_sheet_to_another_spreadsheet": WORKBOOK, "update_spreadsheet": WORKBOOK}
 READS = ("get_values", "get_spreadsheet")
 # What Google says when it asks the user first.
 ASKS = ["ALLOW_ONCE", "DENY_ONCE"]
@@ -149,7 +154,7 @@ def test_a_batch_with_a_reply_missing_is_not_confirmed(served, fakes):
     fakes["sheets"].answers["update_spreadsheet"] = {"content": {"replies": [{}], "status": "success"}}
     with pytest.raises(NotConfirmed) as raised:
         run(sheets_tools.update_spreadsheet, spreadsheetId=SHEET_ID, requests=requests)
-    assert str(raised.value) == f"Not confirmed: Editing the spreadsheet.{NO_ANSWER} {CHECK_LINE}"
+    assert str(raised.value) == f"Not confirmed: Editing the spreadsheet.{NO_ANSWER} {CHECK.format(look=WORKBOOK)}"
     assert len(fakes["sheets"].calls) == 1 and fakes["drive"].calls == []
 
 
@@ -236,7 +241,8 @@ def test_googles_refusal_is_not_confirmed_in_googles_words(served, fakes, tool):
     fakes["sheets"].answers[tool] = GoogleToolError("Unable to parse range: X!A1")
     with pytest.raises(NotConfirmed) as raised:
         run(getattr(sheets_tools, tool), **arguments)
-    assert str(raised.value) == f"Not confirmed: {what}. Google said: Unable to parse range: X!A1 {CHECK_LINE}"
+    assert str(raised.value) == (f"Not confirmed: {what}. Google said: Unable to parse range: X!A1"
+                                 f" {CHECK.format(look=LOOKS[tool])}")
     assert fakes["sheets"].calls == [(tool, sent_for(tool), "once")] and fakes["drive"].calls == []
 
 
@@ -257,7 +263,7 @@ def test_an_answer_that_is_no_receipt_is_not_confirmed(served, fakes, tool, case
     fakes["sheets"].answers[tool] = NO_RECEIPTS[case](copy.deepcopy(answer))
     with pytest.raises(NotConfirmed) as raised:
         run(getattr(sheets_tools, tool), **arguments)
-    assert str(raised.value) == f"Not confirmed: {what}.{NO_ANSWER} {CHECK_LINE}"
+    assert str(raised.value) == f"Not confirmed: {what}.{NO_ANSWER} {CHECK.format(look=LOOKS[tool])}"
     assert len(fakes["sheets"].calls) == 1 and fakes["drive"].calls == []
 
 
@@ -277,7 +283,7 @@ def test_an_append_that_is_not_confirmed_says_to_look_first_and_is_sent_once(ser
     fakes["sheets"].answers["append_values"] = GoogleToolError("Internal error encountered.")
     with pytest.raises(NotConfirmed) as raised:
         run(sheets_tools.append_values, **arguments)
-    assert "look (read the file or its details, list the folder) before trying again" in str(raised.value)
+    assert "look (read the cells: get_values) before trying again" in str(raised.value)
     assert len(fakes["sheets"].calls) == 1
 
 
