@@ -23,6 +23,7 @@ _PROGRAM = "Google's file-transfer program"
 _ASKED = ("Google asked for a confirmation this plugin does not give; nothing was done."
           " It is the user's to do in Drive.")
 _NOT_STARTED = "Google's file-transfer program was not started."
+WRONG_TYPE = "Google made a file of type {made}, and {asked} was asked for."
 
 # What makes an answer that tool's receipt: fields that are non-empty strings, or exactly `{}` (measured).
 _RECEIPT_FIELDS = {
@@ -92,9 +93,9 @@ def is_receipt(write: str, result: dict) -> bool:
     return all(isinstance(result.get(field), str) and result[field] for field in fields)
 
 
-def _is_google_file(receipt: dict) -> bool:
-    kind = receipt.get("mimeType")
-    return isinstance(kind, str) and drive_shape.is_google_file(kind)
+def _is_google_type(kind) -> bool:
+    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive."""
+    return isinstance(kind, str) and drive_shape.is_google_file(kind.lower())
 
 
 def _is_drive_id(value) -> bool:
@@ -177,11 +178,12 @@ _NOTHING_USABLE = Written(Outcome.NOT_CONFIRMED, None, "", False)
 
 
 def of_tool_call(write: str, *, result: dict | None = None, error: BaseException | None = None,
-                 sent_bytes: int | None = None, convert_asked: bool = False) -> Written:
+                 sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "") -> Written:
     """The outcome of a write sent as one tool call: what `GoogleMcp.call` returned or raised.
 
-    `sent_bytes` is the size of the content a create carried, and `convert_asked` whether Google was
-    asked to make a Google file of it."""
+    `sent_bytes` is the size of the content a create carried, `convert_asked` whether Google was
+    asked to make a Google file of it, and `asked_type` the type the create asked for ("" for a write
+    that is no create of content): see `held_to`."""
     if error is not None:
         # By the exact class: one the plugin does not know says nothing about whether the write was taken.
         kind = type(error)
@@ -194,11 +196,11 @@ def of_tool_call(write: str, *, result: dict | None = None, error: BaseException
         if kind is GoogleQuotaExceeded:
             return Written(Outcome.NOT_CONFIRMED, None, str(error), False)
         return _NOTHING_USABLE
-    return _of_answer(write, result, sent_bytes, convert_asked)
+    return _of_answer(write, result, sent_bytes, convert_asked, asked_type)
 
 
 def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None,
-               sent_bytes: int | None = None, convert_asked: bool = False) -> Written:
+               sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "") -> Written:
     """The outcome of a write carried by Google's CLI. The first condition that fits decides."""
     if refused is not None or not run.started:
         # Whatever a refusal says, and it can be about the plugin's own state, the words here are these.
@@ -212,23 +214,56 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
             printed = json.loads(run.stdout, parse_constant=_no_json)
         except (ValueError, RecursionError):
             return _NOTHING_USABLE
-        return _of_answer(write, printed, sent_bytes, convert_asked)
+        return _of_answer(write, printed, sent_bytes, convert_asked, asked_type)
     words = cli_words(run)
     if words.strip():
         return Written(Outcome.NOT_CONFIRMED, None, words, True, _PROGRAM)
     return _NOTHING_USABLE          # no words that can be passed on: none, blanks, JSON that cannot be filtered
 
 
-def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool) -> Written:
-    """Done on that tool's receipt, at the size sent when content was sent; not confirmed otherwise.
+# What `held_to` decides a receipt is held to.
+MADE, WRONG, SIZE = "made", "wrong type", "size"
 
-    One receipt is not held to the size: the Google file that Google made of the content because it
-    was asked to. Its size is not the content's. Asked, Google still keeps as it was sent what it has
-    no Google type for, and that file is as many bytes as were sent."""
+
+def held_to(asked_type: str, convert_asked: bool, received) -> str:
+    """What a create's receipt is held to, by the type the create asked for, whether it asked Google to
+    convert, and the type the receipt names. Every type is compared in lower case.
+
+    | asked for       | conversion | the receipt names            | held to                         |
+    |-----------------|------------|------------------------------|---------------------------------|
+    | a Google type T | either     | T                            | MADE: done, size not compared   |
+    | a Google type T | either     | any other type               | WRONG: not confirmed, any size  |
+    | another type R  | no         | R                            | SIZE: done at the bytes sent    |
+    | another type R  | no         | any other type               | WRONG: not confirmed, any size  |
+    | another type R  | yes        | a Google type, not a folder  | MADE: done, size not compared   |
+    | another type R  | yes        | R                            | SIZE: done at the bytes sent    |
+    | another type R  | yes        | any other type, or a folder  | WRONG: not confirmed, any size  |
+    | nothing         |            | any type                     | SIZE (a write that is no create)|
+
+    A Google file's size is never the bytes sent, so a Google file that was asked for is not held to
+    it. Asked to convert, Google keeps as it was sent what it has no Google type for, and that file
+    is of the type and as many bytes as were sent. A folder holds no content, so it is never what
+    content became. Only a write that carried content is held to the size (`_of_answer`)."""
+    if not asked_type:
+        return SIZE
+    asked = asked_type.lower()
+    kind = received.lower() if isinstance(received, str) else None
+    if _is_google_type(asked):
+        return MADE if kind == asked else WRONG
+    if convert_asked and _is_google_type(received) and kind != drive_shape.FOLDER:
+        return MADE
+    return SIZE if kind == asked else WRONG
+
+
+def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool, asked_type: str = "") -> Written:
+    """Done on that tool's receipt, as `held_to` decides; not confirmed otherwise."""
     if not is_receipt(write, answer):
         return _NOTHING_USABLE
-    converted = convert_asked and _is_google_file(answer)
-    if sent_bytes is not None and not converted and not sizes_agree(answer, sent_bytes):
+    held = held_to(asked_type, convert_asked, answer.get("mimeType"))
+    if held == WRONG:
+        return Written(Outcome.NOT_CONFIRMED, None,
+                       WRONG_TYPE.format(made=answer.get("mimeType"), asked=asked_type.lower()), True, "")
+    if held == SIZE and sent_bytes is not None and not sizes_agree(answer, sent_bytes):
         got = _size_digits(answer)
         words = (f"The file's size reads {got} bytes and {sent_bytes} were sent." if got is not None
                  else f"Google's receipt names no readable size; {sent_bytes} bytes were sent.")

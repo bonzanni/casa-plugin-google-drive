@@ -38,11 +38,12 @@ import file_bytes
 from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NO_PLATFORM, NO_START, UNLISTED, Build, Builds
 from cli_run import RunDirs
-from file_bytes import (FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
-                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
-                        DownloadTooBig, FileBytes, TextTooLarge, check_start)
+from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, FOLDER_HOLDS_NO_CONTENT,
+                        GOOGLE_TYPE_NEEDS_CONVERSION, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
+                        TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT,
+                        Downloaded, DownloadFailed, DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
-from outcomes import Outcome, Written
+from outcomes import WRONG_TYPE, Outcome, Written
 
 HERE = Path(__file__).parent
 PLATFORM = "linux-x86_64"
@@ -72,8 +73,12 @@ NOT_FOUND = recorded("cli_not_found.json")["stderr"]
 # Google's 401 through the CLI was not recorded: this is the recorded error line with that number.
 UNAUTHORIZED = NOT_FOUND.replace("(status 404)", "(status 401)")
 CREATED = recorded("create_file.json")                      # Google's receipt for a create of 35 bytes
+# The same receipt for the type it was asked for: a receipt is held to the type asked (outcomes.held_to).
+KEPT_BINARY = {**CREATED, "mimeType": "application/octet-stream"}
+PLAIN_MADE = {**CREATED, "mimeType": "text/plain"}
 REVISED = recorded("upload_file_revision.json")
 CONVERTED = recorded("create_file_converted.json")          # Google's receipt for a create it made a Google Doc of
+FOLDER_MADE = recorded("create_folder.json")                # and for a folder: no fileSize
 CLI_CONVERTED = json.dumps({**json.loads(CLI_CREATED), "mimeType": CONVERTED["mimeType"], "fileSize": "1"}, indent=2)
 DOWNLOAD_ANSWER = recorded("download_file_content_text.json")
 NOTES = base64.b64decode(DOWNLOAD_ANSWER["content"])
@@ -345,14 +350,30 @@ def test_the_fixed_values():
                              " about 10 MB down, no older versions).")
     assert NOT_STAGED == "The file could not be prepared for upload on this machine ({error})."
     assert NO_RUN_FOLDER == "The folder for this download could not be made on this machine ({error})."
+    assert EMPTY_TEXT_NEEDS_CLI == (
+        "Google's tool call takes no empty content except for its own file types, so an empty file can only be"
+        " made with Google's file-transfer program, and {reason}. Give some text, or for an empty Google Doc give"
+        " contentMimeType application/vnd.google-apps.document and no textContent. Run setup_google_drive to try"
+        " installing it.")
+    assert GOOGLE_TYPE_NEEDS_CONVERSION == (
+        "Google makes a Google file of content only by converting it: give the content's own type as"
+        " contentMimeType (such as text/plain, text/csv or text/markdown, or leave it empty) and"
+        " convertToGoogleType true.")
+    assert FOLDER_HOLDS_NO_CONTENT == ("A folder holds no content. To make a folder, give neither textContent nor"
+                                       " handoff_path.")
+    assert EMPTY_FILE_NEEDS_CLI == (
+        "This file is empty, and Google's tool call takes no empty content except for its own file types, so it can"
+        " only be uploaded with Google's file-transfer program, and {reason}. Run setup_google_drive to try"
+        " installing it.")
 
 
 # --- with a build: the CLI carries a handoff file ----------------------------------------------
 
 def test_a_handoff_file_goes_through_the_cli_when_there_is_a_build(rig):
-    rig.plan(*takes(rig))
+    pdf_made = json.dumps({**json.loads(CLI_CREATED), "mimeType": "application/pdf"}, indent=2)
+    rig.plan(*takes(rig, pdf_made))
     written, why = create(rig, title="Report.pdf", mime_type="application/pdf")
-    assert (written.outcome, written.receipt, why) == (Outcome.DONE, json.loads(CLI_CREATED), "")
+    assert (written.outcome, written.receipt, why) == (Outcome.DONE, json.loads(pdf_made), "")
     assert rig.google.calls == []                       # nothing in a tool call, so no base64Content
     (arguments,) = rig.transfers()
     staged = Path(flags(arguments)["filePath"])
@@ -396,7 +417,8 @@ def test_an_unconverted_create_is_done_only_at_the_size_sent(rig):
 # How the content is sent: a handoff file by the CLI, a handoff file by tool call, text.
 CREATES = ["a handoff file by the CLI", "a handoff file by tool call", "text"]
 # What Google answers to a create it was asked to convert: (its receipt, the outcome, the words).
-KEPT_BINARY = {**CREATED, "mimeType": "application/octet-stream"}
+MIXED_DOC = "Application/VND.Google-Apps.Document"     # MIME types are case-insensitive
+MIXED_FOLDER = "Application/Vnd.Google-Apps.FOLDER"
 ASKED_TO_CONVERT = {
     "it became a Google file": (CONVERTED, Outcome.DONE, ""),
     "it became a Google file and no size is named": (
@@ -410,22 +432,26 @@ ASKED_TO_CONVERT = {
 }
 
 
-def created_as(rig_of, how: str, receipt: dict, convert: bool) -> tuple[Rig, Written]:
-    """A create of 35 bytes sent `how`, to which Google answers `receipt`."""
+def created_as(rig_of, how: str, receipt: dict, convert: bool, mime_type: str | None = None,
+               data: bytes = CURRENT) -> tuple[Rig, Written]:
+    """A create of `data` (35 bytes) sent `how`, to which Google answers `receipt`."""
+    typed = {"mime_type": mime_type} if mime_type else {}
     if how == "a handoff file by the CLI":
         rig = rig_of()
         rig.known()
         rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
-        written, why = create(rig, CURRENT, convert=convert)
-        assert why == "" and (rig.seen / "uploaded").read_bytes() == CURRENT
+        written, why = create(rig, data, convert=convert, **typed)
+        assert why == "" and (rig.seen / "uploaded").read_bytes() == data
     else:
         rig = no_build(rig_of, NO_PLATFORM)
         rig.google.answers["create_file"] = [receipt]
         if how == "text":
-            written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT, mime_type="text/markdown",
-                                                        convert=convert, text=CURRENT.decode()))
+            # The type every route asks for by default, so one receipt kept as it was fits all three.
+            written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT,
+                                                        mime_type=mime_type or "application/octet-stream",
+                                                        convert=convert, text=data.decode()))
         else:
-            written, why = create(rig, CURRENT, convert=convert)
+            written, why = create(rig, data, convert=convert, **typed)
             assert why == NO_PLATFORM
     return rig, written
 
@@ -449,13 +475,182 @@ def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google
 
 
 @pytest.mark.parametrize("how", CREATES)
-def test_a_create_not_asked_to_convert_is_held_to_its_size_whatever_it_became(rig_of, how):
-    # The receipt names a Google file and 1 byte, and nothing asked for that: the 35 sent are not accounted for.
-    rig, written = created_as(rig_of, how, CONVERTED, convert=False)
-    assert (written.outcome, written.receipt) == (Outcome.NOT_CONFIRMED, None)
-    assert written.words == "The file's size reads 1 bytes and 35 were sent." and written.go_on is True
+def test_a_create_not_asked_to_convert_that_became_a_google_file_is_not_confirmed(rig_of, how):
+    # The receipt names a Google file, and nothing asked for that: another type than was asked for, whatever
+    # its size (held_to's "kept as it is" rows, which hold this case that once had its own rule).
+    for size in ("1", "35"):
+        rig, written = created_as(rig_of, how, dict(CONVERTED, fileSize=size), convert=False)
+        assert (written.outcome, written.receipt) == (Outcome.NOT_CONFIRMED, None)
+        assert written.words == WRONG_TYPE.format(made=CONVERTED["mimeType"], asked="application/octet-stream")
+        assert written.go_on is True
     rig, written = created_as(rig_of, how, KEPT_BINARY, convert=False)
     assert (written.outcome, written.receipt) == (Outcome.DONE, KEPT_BINARY)
+
+
+# A create of a Google type is empty (content of one is refused), and an empty one never goes by the CLI.
+@pytest.mark.parametrize("how", [how for how in CREATES if how != "a handoff file by the CLI"])
+def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how):
+    data = b""
+    """Asking for a Google type asks Google to make a Google file, whose size is never the bytes sent (seen
+    live: an empty Doc's receipt named 1 byte). Unless Google kept the content as it came."""
+    receipt = dict(CONVERTED, fileSize="1")
+    for mime_type in (drive_shape.GOOGLE_DOC, MIXED_DOC):
+        rig, written = created_as(rig_of, how, receipt, convert=False, mime_type=mime_type, data=data)
+        assert (written.outcome, written.receipt) == (Outcome.DONE, receipt)
+    # What came back is not the type asked for: not confirmed, whatever its size.
+    for size in ("6", str(len(data))):
+        rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": size}, convert=False,
+                                  mime_type=drive_shape.GOOGLE_DOC, data=data)
+        assert written.outcome is Outcome.NOT_CONFIRMED
+        assert written.words == WRONG_TYPE.format(made=KEPT_BINARY["mimeType"], asked=drive_shape.GOOGLE_DOC)
+    # Not a Google type: a size mismatch is still not confirmed.
+    rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False, data=data or b"x")
+    assert written.outcome is Outcome.NOT_CONFIRMED
+    # A Google file of another type than was asked for is no answer to the request, converted or not.
+    sheet = dict(CONVERTED, mimeType=drive_shape.GOOGLE_SHEET, fileSize="1")
+    for convert in (False, True):
+        rig, written = created_as(rig_of, how, sheet, convert=convert, mime_type=drive_shape.GOOGLE_DOC, data=data)
+        assert written.outcome is Outcome.NOT_CONFIRMED
+        assert written.words == WRONG_TYPE.format(made=drive_shape.GOOGLE_SHEET, asked=drive_shape.GOOGLE_DOC)
+    # The receipt's type is compared in any case.
+    shouting = dict(CONVERTED, mimeType=drive_shape.GOOGLE_DOC.upper(), fileSize="1")
+    rig, written = created_as(rig_of, how, shouting, convert=False, mime_type=MIXED_DOC, data=data)
+    assert written.outcome is Outcome.DONE
+
+
+# --- one decision: what a create's receipt is held to, by what was asked (outcomes.held_to) ------------
+
+REQUESTED = {"text/markdown": "text/markdown", "TEXT/Markdown": "TEXT/Markdown", "a Doc": drive_shape.GOOGLE_DOC,
+             "a Doc, mixed case": MIXED_DOC}
+RECEIVED = {"a Doc": drive_shape.GOOGLE_DOC, "a DOC, upper case": drive_shape.GOOGLE_DOC.upper(),
+            "a Sheet": drive_shape.GOOGLE_SHEET, "a folder": MIXED_FOLDER, "text/markdown": "text/markdown",
+            "TEXT/MARKDOWN": "TEXT/MARKDOWN", "application/pdf": "application/pdf"}
+# The route, and the content it carries: 35 bytes, or an empty text (by the CLI unless the type is Google's).
+ROUTES = {"text by tool call": CURRENT, "a handoff file by tool call": CURRENT, "a handoff file by the CLI": CURRENT,
+          "an empty text": b"", "an empty handoff file by tool call": b""}
+
+
+def google(kind: str) -> bool:
+    return kind.lower().startswith(drive_shape.GOOGLE_PREFIX)
+
+
+def expected(requested: str, convert: bool, received: str, data: bytes, by_cli: bool) -> str:
+    """The table, written out apart from the code that decides it: "made" (done whatever the size),
+    "size" (done only at the size sent), "wrong" (not confirmed whatever the size), or refused before
+    anything is written: "convert" (content of a Google type) or "no cli" (an empty file without the CLI)."""
+    asked, got = requested.lower(), received.lower()
+    if data and google(asked):
+        return "convert"
+    if not data and not google(asked) and not by_cli:
+        return "no cli"
+    if google(asked):
+        return "made" if got == asked else "wrong"
+    if convert and google(got) and got != drive_shape.FOLDER:
+        return "made"
+    return "size" if got == asked else "wrong"      # kept as it was sent: the type asked for, at its size
+
+
+@pytest.mark.parametrize("same_size", [True, False], ids=["the size sent", "another size"])
+@pytest.mark.parametrize("received", list(RECEIVED))
+@pytest.mark.parametrize("convert", [False, True], ids=["kept", "convert"])
+@pytest.mark.parametrize("requested", list(REQUESTED))
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a_creates_receipt_is_held_to_what_was_asked(rig_of, route, requested, convert, received, same_size):
+    data, mime_type, kind = ROUTES[route], REQUESTED[requested], RECEIVED[received]
+    size = len(data) if same_size else len(data) + 1
+    receipt = dict(CONVERTED, mimeType=kind, fileSize=str(size))
+    by_cli = route == "a handoff file by the CLI" or (route == "an empty text" and not google(mime_type))
+    held = expected(mime_type, convert, kind, data, by_cli)
+    if by_cli:
+        rig = rig_of()
+        rig.known()
+        rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+        rig.google.answers["create_file"] = [receipt]
+    if "handoff" in route:
+        written, _ = create(rig, data, mime_type=mime_type, convert=convert)
+    else:
+        written = create_text(rig, data.decode(), mime_type=mime_type, convert=convert)
+    if held in ("convert", "no cli"):
+        assert (written.outcome, written.receipt, written.said_by) == (Outcome.NOT_DONE, None, "")
+        assert written.words == (GOOGLE_TYPE_NEEDS_CONVERSION if held == "convert" else
+                                 EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM))
+        assert rig.transfers() == [] and rig.google.calls == [] and rig.signin.asked == []
+        return
+    if held == "made" or (held == "size" and same_size):
+        assert (written.outcome, written.receipt) == (Outcome.DONE, receipt)
+    else:
+        assert (written.outcome, written.receipt) == (Outcome.NOT_CONFIRMED, None)
+        assert written.words == (WRONG_TYPE.format(made=kind, asked=mime_type.lower()) if held == "wrong" else
+                                 f"The file's size reads {size} bytes and {len(data)} were sent.")
+    # One write, by the one route.
+    assert (len(rig.transfers()), len(rig.google.calls)) == ((1, 0) if by_cli else (0, 1))
+
+
+@pytest.mark.parametrize("convert", [False, True], ids=["kept", "convert"])
+@pytest.mark.parametrize("given", ["a handoff file, with a build", "a handoff file, without a build",
+                                   "text, with a build", "text, without a build"])
+def test_content_of_a_google_type_is_not_done_before_anything_is_written(rig_of, given, convert):
+    """Google refuses content given a Google type (seen live: "Creating a first party item with content
+    requires an external mime type."); it makes a Google file of content only by converting it."""
+    rig = rig_of()
+    if "without" in given:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    else:
+        rig.known()
+    for mime_type in (drive_shape.GOOGLE_DOC, MIXED_DOC, drive_shape.GOOGLE_SHEET):
+        if given.startswith("text"):
+            written = create_text(rig, "Hello from Casa", mime_type=mime_type, convert=convert)
+        else:
+            written, why = create(rig, CURRENT, mime_type=mime_type, convert=convert)
+            assert why == ""
+        assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+        assert written.words == GOOGLE_TYPE_NEEDS_CONVERSION
+    assert rig.google.calls == [] and rig.starts() == [] and rig.signin.asked == []
+
+
+# How content of the folder type is given: (the route, the content).
+FOLDER_CONTENT = {"a handoff file, with a build": (True, CURRENT), "an empty handoff file, with a build": (True, b""),
+                  "a handoff file, without a build": (False, CURRENT),
+                  "an empty handoff file, without a build": (False, b""),
+                  "text, with a build": (True, "x"), "text, without a build": (False, "x")}
+
+
+@pytest.mark.parametrize("given", list(FOLDER_CONTENT))
+def test_content_of_the_folder_type_is_not_done_before_anything_is_written(rig_of, given):
+    """A folder holds no content: a receipt for the folder would confirm bytes that went nowhere."""
+    with_build, content = FOLDER_CONTENT[given]
+    rig = rig_of()
+    if with_build:
+        rig.known()
+    else:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    for mime_type in (drive_shape.FOLDER, MIXED_FOLDER):
+        if isinstance(content, str):
+            written = create_text(rig, content, mime_type=mime_type)
+        else:
+            written, why = create(rig, content, mime_type=mime_type)
+            assert why == ""
+        assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+        assert written.words == FOLDER_HOLDS_NO_CONTENT
+    assert rig.google.calls == [] and rig.starts() == [] and rig.signin.asked == []
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_the_folder_type_makes_the_folder_by_tool_call(rig_of, cli):
+    rig = rig_of()
+    if cli == "available":
+        rig.known()
+    else:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    rig.google.answers["create_file"] = [FOLDER_MADE]
+    written = create_text(rig, "", title="Archive", mime_type=MIXED_FOLDER)
+    assert (written.outcome, written.receipt) == (Outcome.DONE, FOLDER_MADE)
+    assert rig.google.calls == [("create_file", {
+        "title": "Archive", "parentId": PARENT, "contentMimeType": drive_shape.FOLDER,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == []
 
 
 def test_an_upload_reads_the_plugins_copy_not_the_handoff_path(rig, tmp_path):
@@ -506,7 +701,7 @@ def test_no_build_gets_a_token_before_this_process_saw_it_start(rig_of, where):
 
 def test_a_build_whose_version_run_fails_gets_no_token_and_a_note(rig):
     rig.plan(*takes(rig), version=[["write", ERR, "cannot run here\n"], ["exit", 1]])
-    rig.google.answers.update(create_file=[CREATED], download_file_content=[DOWNLOAD_ANSWER])
+    rig.google.answers.update(create_file=[KEPT_BINARY], download_file_content=[DOWNLOAD_ANSWER])
     written, why = create(rig, CURRENT)
     # Carried by the tool call instead, and it says why.
     assert (written.outcome, why) == (Outcome.DONE, NO_START)
@@ -555,7 +750,7 @@ SLOW = "import time\ntime.sleep(30)\n"
 @pytest.mark.parametrize("how", ["the spawn fails", "killed before it becomes the program", "the launcher is missing"])
 def test_a_version_run_that_failed_for_a_passing_reason_is_run_again_before_any_token(rig, monkeypatch, tmp_path, how):
     rig.plan(*takes(rig))
-    rig.google.answers["create_file"] = [CREATED]
+    rig.google.answers["create_file"] = [KEPT_BINARY]
     with monkeypatch.context() as patched:
         if how == "the spawn fails":
             spawn_fails_once(patched)
@@ -817,7 +1012,7 @@ def test_the_token_is_taken_on_the_event_loop_and_the_hash_is_not(rig, monkeypat
 @reasons
 def test_without_a_build_the_tool_call_carries_it_and_says_so(rig_of, why):
     rig = no_build(rig_of, why)
-    rig.google.answers.update(create_file=[CREATED, {"text": json.dumps(CREATED)}], upload_file_revision=[REVISED],
+    rig.google.answers.update(create_file=[CREATED, {"text": json.dumps(KEPT_BINARY)}], upload_file_revision=[REVISED],
                               download_file_content=[DOWNLOAD_ANSWER, {"text": json.dumps(DOWNLOAD_ANSWER)},
                                                      DOWNLOAD_ANSWER])
     written, said = create(rig, CURRENT, title="Draft.md", mime_type="text/markdown")
@@ -827,7 +1022,7 @@ def test_without_a_build_the_tool_call_carries_it_and_says_so(rig_of, why):
         "disableConversionToGoogleType": True, "base64Content": base64.b64encode(CURRENT).decode()}, "once")
     # An answer that came as text only is read as the data it holds; no folder given, and Google may convert.
     written, said = create(rig, CURRENT, parent_id="", convert=True)
-    assert (written.outcome, written.receipt, said) == (Outcome.DONE, CREATED, why)
+    assert (written.outcome, written.receipt, said) == (Outcome.DONE, KEPT_BINARY, why)
     assert rig.google.calls[-1] == ("create_file", {
         "title": "Upload.bin", "contentMimeType": "application/octet-stream",
         "disableConversionToGoogleType": False, "base64Content": base64.b64encode(CURRENT).decode()}, "once")
@@ -838,7 +1033,7 @@ def test_without_a_build_the_tool_call_carries_it_and_says_so(rig_of, why):
         "base64Content": base64.b64encode(SIX).decode()}, "once")
 
     # Unconverted, and Google's receipt names another size than was sent: not confirmed.
-    rig.google.answers["create_file"] = [CREATED]
+    rig.google.answers["create_file"] = [KEPT_BINARY]
     written, said = create(rig, SIX)
     assert (written.outcome, written.words, said) == (
         Outcome.NOT_CONFIRMED, "The file's size reads 35 bytes and 6 were sent.", why)
@@ -966,7 +1161,7 @@ def test_an_old_revision_without_a_build_says_why(rig_of, why):
 def test_text_in_memory_never_starts_the_cli(rig, monkeypatch):
     events = rig.spy(monkeypatch)
     rig.known()
-    rig.google.answers.update(create_file=[CREATED, CREATED], upload_file_revision=[REVISED],
+    rig.google.answers.update(create_file=[CREATED, PLAIN_MADE], upload_file_revision=[REVISED],
                               download_file_content=[DOWNLOAD_ANSWER])
     text = CURRENT.decode()
     written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT, mime_type="text/markdown",
@@ -991,6 +1186,115 @@ def test_text_in_memory_never_starts_the_cli(rig, monkeypatch):
     assert rig.google.calls[-1] == ("download_file_content", {"fileId": FACTS.id}, "once")
     # Nothing was started, no token taken, no folder made, and nothing looked at the build.
     assert events == [] and rig.starts() == [] and rig.signin.asked == [] and rig.source.fetches == 0
+
+
+def create_text(rig: Rig, text: str, **given) -> Written:
+    given = {"title": "Empty.txt", "parent_id": PARENT, "mime_type": "text/plain", "convert": False, **given}
+    return run(lambda: rig.files.create_text(text=text, **given))
+
+
+def test_an_empty_text_goes_through_the_cli(rig):
+    """Google's tool call refuses empty content for anything but its own types; its CLI takes 0 bytes."""
+    empty = json.dumps({**json.loads(CLI_CREATED), "fileSize": "0", "mimeType": "text/plain"}, indent=2)
+    rig.plan(*takes(rig, empty))
+    written = create_text(rig, "")
+    assert (written.outcome, written.receipt) == (Outcome.DONE, json.loads(empty))
+    assert rig.google.calls == []
+    (arguments,) = rig.transfers()
+    assert arguments == ["drive", "create_file", f"--filePath={flags(arguments)['filePath']}", "--title=Empty.txt",
+                         f"--parentId={PARENT}", "--contentMimeType=text/plain",
+                         "--disableConversionToGoogleType=true", f"--oauth_token={rig.signin.values[0]}"]
+    assert (rig.seen / "uploaded").read_bytes() == b"" and rig.stdins() == [ALLOW_ONCE]
+    # At the top of My Drive, and Google may convert it.
+    rig.plan(*takes(rig, json.dumps({**json.loads(empty), "mimeType": "text/markdown"}, indent=2)))
+    written = create_text(rig, "", title="Notes.md", parent_id="", mime_type="text/markdown", convert=True)
+    assert written.outcome is Outcome.DONE and rig.google.calls == []
+    arguments = flags(rig.transfers()[-1])
+    assert "parentId" not in arguments and arguments["disableConversionToGoogleType"] == "false"
+    assert (arguments["title"], arguments["contentMimeType"]) == ("Notes.md", "text/markdown")
+    assert (rig.seen / "uploaded").read_bytes() == b""
+
+
+@reasons
+def test_an_empty_text_without_a_build_is_not_done_before_any_call(rig_of, why):
+    rig = no_build(rig_of, why)
+    written = create_text(rig, "")
+    assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+    assert written.words == EMPTY_TEXT_NEEDS_CLI.format(reason=why)
+    assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_a_google_type_stays_on_the_tool_call(rig_of, cli):
+    """Google's tool call takes empty content for its own types: that is how it makes an empty Google Doc."""
+    if cli == "available":
+        rig = rig_of()
+        rig.known()
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written = create_text(rig, "", title="Empty", mime_type=drive_shape.GOOGLE_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
+
+
+@reasons
+def test_an_empty_handoff_file_without_a_build_is_not_done_before_any_call(rig_of, why):
+    rig = no_build(rig_of, why)
+    written, said = create(rig, b"")
+    assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+    assert (written.words, said) == (EMPTY_FILE_NEEDS_CLI.format(reason=why), why)
+    assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
+    # Of a Google type, the tool call takes it as before.
+    rig.google.answers["create_file"] = [dict(CONVERTED, mimeType=drive_shape.GOOGLE_SHEET, fileSize="0")]
+    written, said = create(rig, b"", title="Empty", mime_type=drive_shape.GOOGLE_SHEET)
+    assert (written.outcome, said) == (Outcome.DONE, why)
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_SHEET,
+        "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_a_google_type_in_any_case_stays_on_the_tool_call_in_googles_spelling(rig_of, cli):
+    if cli == "available":
+        rig = rig_of()
+        rig.known()
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written = create_text(rig, "", title="Empty", mime_type=MIXED_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
+
+
+def test_an_empty_handoff_file_without_a_build_is_typed_in_any_case(rig_of):
+    rig = no_build(rig_of, NO_PLATFORM)
+    written, _ = create(rig, b"", mime_type="Text/Plain")
+    assert (written.outcome, written.words) == (Outcome.NOT_DONE, EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM))
+    assert rig.google.calls == []
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written, _ = create(rig, b"", title="Empty", mime_type=MIXED_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
+
+
+def test_text_that_is_not_empty_stays_on_the_tool_call(rig):
+    rig.known()
+    rig.google.answers["create_file"] = [dict(PLAIN_MADE, fileSize="1")]
+    written = create_text(rig, " ")
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty.txt", "parentId": PARENT, "contentMimeType": "text/plain",
+        "disableConversionToGoogleType": True, "textContent": " "}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
 
 
 def test_text_is_measured_in_bytes_not_characters(rig):
@@ -1195,7 +1499,7 @@ def test_an_upload_the_system_cannot_execute_is_not_done_and_the_build_is_noted(
     assert (written.outcome, written.words, why) == (Outcome.NOT_DONE, "Google's file-transfer program was not started.", "")
     assert rig.notes() == [f"nostart-{rig.sha}.json"] and rig.google.calls == [] and rig.folders() == []
     # The next upload finds the note: without a start, by tool call, saying why.
-    rig.google.answers[tool] = [dict(CREATED, fileSize="6") if kind == "create" else REVISED]
+    rig.google.answers[tool] = [dict(KEPT_BINARY, fileSize="6") if kind == "create" else REVISED]
     written, why = upload(rig)
     assert (written.outcome, why) == (Outcome.DONE, NO_START) and rig.signin.asked == [False]
 

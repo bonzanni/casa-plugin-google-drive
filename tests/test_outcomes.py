@@ -15,7 +15,7 @@ import outcomes
 from cli_run import CliRun, Refused
 from drive_config import CONFIG
 from helpers import run as run_async
-from outcomes import NotConfirmed, NotDone, Outcome, Written
+from outcomes import MADE, SIZE, WRONG, NotConfirmed, NotDone, Outcome, Written, held_to
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROGRAM = "Google's file-transfer program"
@@ -297,51 +297,94 @@ def test_a_create_with_content_is_done_only_at_the_size_sent():
         not_confirmed("Google's receipt names no readable size; 0 bytes were sent.", go_on=True, said_by="")] * 2
 
 
+def test_held_to_is_the_table_in_any_case():
+    doc, sheet, folder = ("application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet",
+                          "application/vnd.google-apps.folder")
+    # A Google type asked for: that type and nothing else, converted or not.
+    for asked in (doc, doc.upper(), "Application/Vnd.Google-Apps.Document"):
+        for convert in (False, True):
+            for received in (doc, doc.upper(), "application/VND.google-apps.DOCUMENT"):
+                assert held_to(asked, convert, received) == MADE, (asked, received)
+            for received in (sheet, sheet.upper(), folder, "text/plain", "application/vnd.google-apps", None, 5):
+                assert held_to(asked, convert, received) == WRONG, (asked, received)
+    for asked in ("text/plain", "TEXT/Plain"):
+        # Kept as it is: the type asked for, held to the size; any other type, a Google file included, is wrong.
+        for received in ("text/plain", "Text/PLAIN"):
+            assert held_to(asked, False, received) == held_to(asked, True, received) == SIZE, (asked, received)
+        for received in ("application/pdf", "text/markdown", doc, doc.upper(), sheet, folder, None, 5):
+            assert held_to(asked, False, received) == WRONG, (asked, received)
+        # Converted: a Google file that is not a folder is made; a folder or any other type is wrong.
+        for received in (doc, doc.upper(), sheet, "application/vnd.google-apps.presentation"):
+            assert held_to(asked, True, received) == MADE, (asked, received)
+        for received in (folder, folder.upper(), "Application/Vnd.Google-Apps.Folder", "application/pdf",
+                         "application/vnd.google-apps", "application/vnd.google-earth.kml+xml", None, 5):
+            assert held_to(asked, True, received) == WRONG, (asked, received)
+    # Nothing asked for (a write that is no create of content): the size, which such a write does not carry.
+    for received in (doc, "text/plain", None):
+        assert held_to("", False, received) == SIZE
+
+
 def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google_file():
-    """The gate on Tasks 11 to 15, round 1. Google converts only what it has a Google type for; anything
-    else it keeps as it was sent, and a kept file is as many bytes as were sent."""
+    """The gate on Tasks 11 to 15, round 1, under held_to (review round 5 of the empty-text fix). Google
+    converts only what it has a Google type for; anything else it keeps as it was sent, and a kept file is
+    of the type asked for and as many bytes as were sent. Every create here asked for text/markdown."""
     created, converted = load("create_file"), load("create_file_converted")
     assert (created["mimeType"], created["fileSize"]) == ("text/markdown", "35")
     assert (converted["mimeType"], converted["fileSize"]) == ("application/vnd.google-apps.document", "1")
     differs = not_confirmed("The file's size reads {} bytes and 35 were sent.", go_on=True, said_by="")
     unreadable = not_confirmed("Google's receipt names no readable size; 35 bytes were sent.", go_on=True, said_by="")
+    md = {"sent_bytes": 35, "asked_type": "text/markdown"}
 
     def says(written: Written, size: str) -> Written:
         return dataclasses.replace(written, words=written.words.format(size))
 
+    def wrong(made: str) -> Written:
+        return not_confirmed(outcomes.WRONG_TYPE.format(made=made, asked="text/markdown"), go_on=True, said_by="")
+
     # Asked, and it became a Google file: the size Google names is not the content's, and is not compared.
-    assert both_routes("create_file", converted, sent_bytes=35, convert_asked=True) == [done(converted)] * 2
+    assert both_routes("create_file", converted, convert_asked=True, **md) == [done(converted)] * 2
     for became in ("application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.presentation"):
         for receipt in ({**converted, "mimeType": became},
                         {key: value for key, value in converted.items() if key != "fileSize"}):
-            assert both_routes("create_file", receipt, sent_bytes=35, convert_asked=True) == [done(receipt)] * 2
+            assert both_routes("create_file", receipt, convert_asked=True, **md) == [done(receipt)] * 2
     # Asked, and kept as it was: done at the size sent, and only there.
-    assert both_routes("create_file", created, sent_bytes=35, convert_asked=True) == [done(created)] * 2
+    assert both_routes("create_file", created, convert_asked=True, **md) == [done(created)] * 2
     for got in ("34", "36", "6", "0"):
-        assert both_routes("create_file", {**created, "fileSize": got}, sent_bytes=35, convert_asked=True) == [
+        assert both_routes("create_file", {**created, "fileSize": got}, convert_asked=True, **md) == [
             says(differs, got)] * 2
     no_size = {key: value for key, value in created.items() if key != "fileSize"}
-    assert both_routes("create_file", no_size, sent_bytes=35, convert_asked=True) == [unreadable] * 2
-    binary = {**created, "mimeType": "application/octet-stream", "fileSize": "6"}
-    assert both_routes("create_file", binary, sent_bytes=35, convert_asked=True) == [says(differs, "6")] * 2
-    # A Google file is a type that begins with Google's prefix, dot included, as Google writes it.
+    assert both_routes("create_file", no_size, convert_asked=True, **md) == [unreadable] * 2
+    # Asked, and neither a Google file nor the type sent, or a folder: not confirmed, whatever the size.
+    for made in ("application/octet-stream", "application/pdf", "application/vnd.google-apps.folder"):
+        for size in ("35", "6"):
+            receipt = {**created, "mimeType": made, "fileSize": size}
+            assert both_routes("create_file", receipt, convert_asked=True, **md) == [wrong(made)] * 2
+    # A Google file is a type that begins with Google's prefix, dot included, in any case: MIME types are
+    # case-insensitive (review round 4 of the empty-text fix; this was case-sensitive before).
+    for spelled in ("Application/vnd.google-apps.document", "APPLICATION/VND.GOOGLE-APPS.DOCUMENT"):
+        receipt = {**converted, "mimeType": spelled}
+        assert both_routes("create_file", receipt, convert_asked=True, **md) == [done(receipt)] * 2
     for near in ("application/vnd.google-apps", "application/vnd.google-appsXdocument", "application/vnd.google-apps-document",
-                 "Application/vnd.google-apps.document", "APPLICATION/VND.GOOGLE-APPS.DOCUMENT",
                  " application/vnd.google-apps.document", "text/application/vnd.google-apps.document",
                  "application/vnd.google.apps.document", "application/vnd.google-earth.kml+xml"):
         receipt = {**converted, "mimeType": near}
-        assert both_routes("create_file", receipt, sent_bytes=35, convert_asked=True) == [says(differs, "1")] * 2, near
-    # Not asked: whatever type the receipt names, the size is compared, as before.
+        assert both_routes("create_file", receipt, convert_asked=True, **md) == [wrong(near)] * 2, near
+    # Not asked: the type sent, at its size; any other type, a Google file included, is not confirmed.
     for asked in ({}, {"convert_asked": False}):
-        assert both_routes("create_file", converted, sent_bytes=35, **asked) == [says(differs, "1")] * 2
-        assert both_routes("create_file", created, sent_bytes=35, **asked) == [done(created)] * 2
-    # No content sent, nothing to compare, asked or not.
+        assert both_routes("create_file", converted, **asked, **md) == [wrong(converted["mimeType"])] * 2
+        assert both_routes("create_file", {**converted, "fileSize": "35"}, **asked, **md) == [
+            wrong(converted["mimeType"])] * 2
+        assert both_routes("create_file", created, **asked, **md) == [done(created)] * 2
+        assert both_routes("create_file", {**created, "mimeType": "TEXT/Markdown"}, **asked, **md) == [
+            done({**created, "mimeType": "TEXT/Markdown"})] * 2
+    # A write that is no create of content asks for no type: nothing to compare, converted or not.
+    binary = {**created, "mimeType": "application/octet-stream", "fileSize": "6"}
     for asked in (False, True):
         assert both_routes("create_file", converted, convert_asked=asked) == [done(converted)] * 2
         assert both_routes("create_file", binary, convert_asked=asked) == [done(binary)] * 2
     # What is no receipt stays none.
     for broken in ({**converted, "mimeType": 5}, {**converted, "mimeType": ""}, {**converted, "id": UNREADABLE}):
-        assert both_routes("create_file", broken, sent_bytes=35, convert_asked=True) == [not_confirmed()] * 2
+        assert both_routes("create_file", broken, convert_asked=True, **md) == [not_confirmed()] * 2
 
 
 def test_sizes_agree_never_raises():

@@ -864,14 +864,15 @@ def _nothing_sent():
         raise NotDone(f"Not done: {str(error) or type(error).__name__}") from error
 
 
-async def _call_write(tool: str, arguments: dict, *, write: str = "") -> Written:
+async def _call_write(tool: str, arguments: dict, *, write: str = "", asked_type: str = "") -> Written:
     """A write sent as one tool call, Google's prompt answered once, and its outcome. `write` is the plugin's
-    tool when it is not Google's (whose receipt it then is)."""
+    tool when it is not Google's (whose receipt it then is); `asked_type` the type a create asked for, which
+    its receipt is held to (`outcomes.held_to`)."""
     try:
         answer = await _call(tool, arguments, confirm="once")
     except Exception as error:
         return outcomes.of_tool_call(write or tool, error=error)
-    return outcomes.of_tool_call(write or tool, result=answer)
+    return outcomes.of_tool_call(write or tool, result=answer, asked_type=asked_type)
 
 
 async def _outside(file_id: str) -> str | None:
@@ -929,7 +930,8 @@ async def create_file(
             "The content's type. Left empty it is taken from the handoff file's name, and is text/plain for"
             " textContent. With no content it is the kind of file to make: application/vnd.google-apps.folder"
             " for a folder, application/vnd.google-apps.document or application/vnd.google-apps.spreadsheet for"
-            " an empty Google Doc or Sheet."))] = "",
+            " an empty Google Doc or Sheet. Content is never given a Google type: to make a Google Doc or Sheet of"
+            " it, give its own type (or leave this empty) and convertToGoogleType true."))] = "",
         convertToGoogleType: Annotated[bool, Field(description=(
             "True to let Google turn the content into a Google Doc or Sheet (text, HTML or Markdown becomes a Doc,"
             " CSV a Sheet). Left false, the file keeps its type."))] = False) -> str:
@@ -953,7 +955,8 @@ async def create_file(
     else:
         # Nothing to convert: a folder, or a Google file made empty, as Google's tool takes them.
         written = await _call_write("create_file", _given({"title": title, "parentId": parentId,
-                                                           "contentMimeType": contentMimeType}))
+                                                           "contentMimeType": contentMimeType}),
+                                    asked_type=contentMimeType)
     if written.receipt is not None:
         more = {"became": written.receipt["mimeType"], **more}
     return await _finish(written, what="Creating the file", twin_risk=True, target_id=None, more=more)
