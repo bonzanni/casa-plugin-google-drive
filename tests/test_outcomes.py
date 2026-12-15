@@ -15,7 +15,7 @@ import outcomes
 from cli_run import CliRun, Refused
 from drive_config import CONFIG
 from helpers import run as run_async
-from outcomes import NotConfirmed, NotDone, Outcome, Written
+from outcomes import MADE, SIZE, WRONG, NotConfirmed, NotDone, Outcome, Written, held_to
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PROGRAM = "Google's file-transfer program"
@@ -297,6 +297,21 @@ def test_a_create_with_content_is_done_only_at_the_size_sent():
         not_confirmed("Google's receipt names no readable size; 0 bytes were sent.", go_on=True, said_by="")] * 2
 
 
+def test_held_to_is_the_table_in_any_case():
+    doc, sheet = "application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet"
+    for asked in (doc, doc.upper(), "Application/Vnd.Google-Apps.Document"):
+        for convert in (False, True):
+            for received in (doc, doc.upper(), "application/VND.google-apps.DOCUMENT"):
+                assert held_to(asked, convert, received) == MADE, (asked, received)
+            for received in (sheet, sheet.upper(), "text/plain", "application/vnd.google-apps", None, 5):
+                assert held_to(asked, convert, received) == WRONG, (asked, received)
+    for received in (doc, doc.upper(), sheet, "Application/Vnd.Google-Apps.Folder"):
+        assert held_to("", True, received) == MADE, received
+        assert held_to("", False, received) == SIZE, received
+    for received in ("text/plain", "application/vnd.google-apps", "application/vnd.google-earth.kml+xml", None, 5):
+        assert held_to("", True, received) == held_to("", False, received) == SIZE, received
+
+
 def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google_file():
     """The gate on Tasks 11 to 15, round 1. Google converts only what it has a Google type for; anything
     else it keeps as it was sent, and a kept file is as many bytes as were sent."""
@@ -324,9 +339,12 @@ def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google
     assert both_routes("create_file", no_size, sent_bytes=35, convert_asked=True) == [unreadable] * 2
     binary = {**created, "mimeType": "application/octet-stream", "fileSize": "6"}
     assert both_routes("create_file", binary, sent_bytes=35, convert_asked=True) == [says(differs, "6")] * 2
-    # A Google file is a type that begins with Google's prefix, dot included, as Google writes it.
+    # A Google file is a type that begins with Google's prefix, dot included, in any case: MIME types are
+    # case-insensitive (review round 4 of the empty-text fix; this was case-sensitive before).
+    for spelled in ("Application/vnd.google-apps.document", "APPLICATION/VND.GOOGLE-APPS.DOCUMENT"):
+        receipt = {**converted, "mimeType": spelled}
+        assert both_routes("create_file", receipt, sent_bytes=35, convert_asked=True) == [done(receipt)] * 2
     for near in ("application/vnd.google-apps", "application/vnd.google-appsXdocument", "application/vnd.google-apps-document",
-                 "Application/vnd.google-apps.document", "APPLICATION/VND.GOOGLE-APPS.DOCUMENT",
                  " application/vnd.google-apps.document", "text/application/vnd.google-apps.document",
                  "application/vnd.google.apps.document", "application/vnd.google-earth.kml+xml"):
         receipt = {**converted, "mimeType": near}

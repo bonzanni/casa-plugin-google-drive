@@ -43,7 +43,7 @@ from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOT
                         TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
                         DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
-from outcomes import Outcome, Written
+from outcomes import WRONG_TYPE, Outcome, Written
 
 HERE = Path(__file__).parent
 PLATFORM = "linux-x86_64"
@@ -486,11 +486,12 @@ def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how, data):
     for mime_type in (drive_shape.GOOGLE_DOC, MIXED_DOC):
         rig, written = created_as(rig_of, how, receipt, convert=False, mime_type=mime_type, data=data)
         assert (written.outcome, written.receipt) == (Outcome.DONE, receipt)
-    # What came back is no Google file: it is held to the size, as anything that is not one.
-    rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False,
-                              mime_type=drive_shape.GOOGLE_DOC, data=data)
-    assert written.outcome is Outcome.NOT_CONFIRMED
-    assert written.words == f"The file's size reads 6 bytes and {len(data)} were sent."
+    # What came back is not the type asked for: not confirmed, whatever its size.
+    for size in ("6", str(len(data))):
+        rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": size}, convert=False,
+                                  mime_type=drive_shape.GOOGLE_DOC, data=data)
+        assert written.outcome is Outcome.NOT_CONFIRMED
+        assert written.words == WRONG_TYPE.format(made=KEPT_BINARY["mimeType"], asked=drive_shape.GOOGLE_DOC)
     # Not a Google type: a size mismatch is still not confirmed.
     rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False, data=data or b"x")
     assert written.outcome is Outcome.NOT_CONFIRMED
@@ -499,11 +500,60 @@ def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how, data):
     for convert in (False, True):
         rig, written = created_as(rig_of, how, sheet, convert=convert, mime_type=drive_shape.GOOGLE_DOC, data=data)
         assert written.outcome is Outcome.NOT_CONFIRMED
-        assert written.words == f"The file's size reads 1 bytes and {len(data)} were sent."
+        assert written.words == WRONG_TYPE.format(made=drive_shape.GOOGLE_SHEET, asked=drive_shape.GOOGLE_DOC)
     # The receipt's type is compared in any case.
     shouting = dict(CONVERTED, mimeType=drive_shape.GOOGLE_DOC.upper(), fileSize="1")
     rig, written = created_as(rig_of, how, shouting, convert=False, mime_type=MIXED_DOC, data=data)
     assert written.outcome is Outcome.DONE
+
+
+# --- one decision: what a create's receipt is held to, by what was asked (outcomes.held_to) ------------
+
+REQUESTED = {"text/markdown": "text/markdown", "a Doc": drive_shape.GOOGLE_DOC, "a Doc, mixed case": MIXED_DOC}
+RECEIVED = {"a Doc": drive_shape.GOOGLE_DOC, "a DOC, upper case": drive_shape.GOOGLE_DOC.upper(),
+            "a Sheet": drive_shape.GOOGLE_SHEET, "text/markdown": "text/markdown",
+            "TEXT/MARKDOWN": "TEXT/MARKDOWN"}
+# The route, and the content it carries: 35 bytes, or an empty text (by the CLI unless the type is Google's).
+ROUTES = {"text by tool call": CURRENT, "a handoff file by tool call": CURRENT, "a handoff file by the CLI": CURRENT,
+          "an empty text": b""}
+
+
+def expected(requested: str, convert: bool, received: str, same_size: bool) -> Outcome:
+    """The table, written out apart from the code that decides it."""
+    if requested.lower().startswith(drive_shape.GOOGLE_PREFIX):
+        return Outcome.DONE if received.lower() == requested.lower() else Outcome.NOT_CONFIRMED
+    if convert and received.lower().startswith(drive_shape.GOOGLE_PREFIX):
+        return Outcome.DONE
+    return Outcome.DONE if same_size else Outcome.NOT_CONFIRMED
+
+
+@pytest.mark.parametrize("same_size", [True, False], ids=["the size sent", "another size"])
+@pytest.mark.parametrize("received", list(RECEIVED))
+@pytest.mark.parametrize("convert", [False, True], ids=["kept", "convert"])
+@pytest.mark.parametrize("requested", list(REQUESTED))
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a_creates_receipt_is_held_to_what_was_asked(rig_of, route, requested, convert, received, same_size):
+    data, mime_type, kind = ROUTES[route], REQUESTED[requested], RECEIVED[received]
+    receipt = dict(CONVERTED, mimeType=kind, fileSize=str(len(data) if same_size else len(data) + 1))
+    by_cli = route == "a handoff file by the CLI" or (route == "an empty text" and requested == "text/markdown")
+    if by_cli:
+        rig = rig_of()
+        rig.known()
+        rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+        rig.google.answers["create_file"] = [receipt]
+    if "handoff" in route:
+        written, _ = create(rig, data, mime_type=mime_type, convert=convert)
+    else:
+        written = create_text(rig, data.decode(), mime_type=mime_type, convert=convert)
+    outcome = expected(mime_type, convert, kind, same_size)
+    assert written.outcome is outcome
+    assert written.receipt == (receipt if outcome is Outcome.DONE else None)
+    if outcome is Outcome.NOT_CONFIRMED and mime_type.lower() != "text/markdown":
+        assert written.words == WRONG_TYPE.format(made=kind, asked=mime_type.lower())
+    # One write, by the one route.
+    assert (len(rig.transfers()), len(rig.google.calls)) == ((1, 0) if by_cli else (0, 1))
 
 
 MIXED_FOLDER = "Application/Vnd.Google-Apps.FOLDER"
@@ -1148,7 +1198,7 @@ def test_an_empty_handoff_file_without_a_build_is_not_done_before_any_call(rig_o
     assert (written.words, said) == (EMPTY_FILE_NEEDS_CLI.format(reason=why), why)
     assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
     # Of a Google type, the tool call takes it as before.
-    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    rig.google.answers["create_file"] = [dict(CONVERTED, mimeType=drive_shape.GOOGLE_SHEET, fileSize="0")]
     written, said = create(rig, b"", title="Empty", mime_type=drive_shape.GOOGLE_SHEET)
     assert (written.outcome, said) == (Outcome.DONE, why)
     assert rig.google.calls == [("create_file", {

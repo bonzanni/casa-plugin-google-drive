@@ -735,7 +735,7 @@ def test_an_empty_create_is_done(served, fake, rig_of, how):
         assert got["became"] == "text/plain" and "sha256" not in got and "note" not in got
     else:
         # Only of Google's own types does its tool call take empty content.
-        fake.answers["create_file"] = empty
+        fake.answers["create_file"] = dict(CONVERTED, fileSize="0")
         got = done("create_file", title="Empty", handoff_path=put("Empty.bin", b""), contentMimeType=GOOGLE_DOC)
         ((_, arguments, _),) = sent(fake)
         assert arguments["base64Content"] == "" and "textContent" not in arguments
@@ -754,7 +754,7 @@ def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(serve
     assert said == f"Not done: Creating the file. {EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM)}"
     assert sent(fake) == []
     # Of a Google type, empty text goes by tool call as before.
-    fake.answers["create_file"] = dict(CREATED, fileSize="0")
+    fake.answers["create_file"] = dict(CONVERTED, fileSize="0")
     assert done("create_file", title="Empty", textContent="", contentMimeType=GOOGLE_DOC)["fileSize"] == "0"
     ((_, arguments, _),) = sent(fake)
     assert (arguments["textContent"], arguments["contentMimeType"]) == ("", GOOGLE_DOC)

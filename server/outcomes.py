@@ -23,6 +23,7 @@ _PROGRAM = "Google's file-transfer program"
 _ASKED = ("Google asked for a confirmation this plugin does not give; nothing was done."
           " It is the user's to do in Drive.")
 _NOT_STARTED = "Google's file-transfer program was not started."
+WRONG_TYPE = "Google made a file of type {made}, and {asked} was asked for."
 
 # What makes an answer that tool's receipt: fields that are non-empty strings, or exactly `{}` (measured).
 _RECEIPT_FIELDS = {
@@ -92,9 +93,9 @@ def is_receipt(write: str, result: dict) -> bool:
     return all(isinstance(result.get(field), str) and result[field] for field in fields)
 
 
-def _is_google_file(receipt: dict) -> bool:
-    kind = receipt.get("mimeType")
-    return isinstance(kind, str) and drive_shape.is_google_file(kind)
+def _is_google_type(kind) -> bool:
+    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive."""
+    return isinstance(kind, str) and drive_shape.is_google_file(kind.lower())
 
 
 def _is_drive_id(value) -> bool:
@@ -220,21 +221,42 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
     return _NOTHING_USABLE          # no words that can be passed on: none, blanks, JSON that cannot be filtered
 
 
-def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool, asked_type: str = "") -> Written:
-    """Done on that tool's receipt, at the size sent when content was sent; not confirmed otherwise.
+# What `held_to` decides a receipt is held to.
+MADE, WRONG, SIZE = "made", "wrong type", "size"
 
-    One receipt is not held to the size: the Google file that Google made of the content because it
-    was asked to. Its size is not the content's. Asked, Google still keeps as it was sent what it has
-    no Google type for, and that file is as many bytes as were sent. Asked for one Google type, only
-    a file of that type is what was asked for."""
+
+def held_to(asked_type: str, convert_asked: bool, received) -> str:
+    """What a write's receipt is held to, by what the write asked for and the type the receipt names.
+    Every type is compared in lower case.
+
+    | asked for                            | the receipt names    | held to                       |
+    |--------------------------------------|----------------------|-------------------------------|
+    | a Google type T                      | T                    | MADE: done, size not compared |
+    | a Google type T                      | any other type       | WRONG: not confirmed, any size|
+    | no Google type, conversion           | a Google type        | MADE: done, size not compared |
+    | no Google type, conversion           | any other type       | SIZE: the bytes sent          |
+    | no Google type, no conversion        | any type             | SIZE: the bytes sent          |
+
+    A Google file's size is never the bytes sent, so a Google file that was asked for is not held
+    to it. Asked to convert, Google keeps as it was sent what it has no Google type for, and that
+    file is as many bytes as were sent. A Google file nobody asked for is held to the size, which it
+    does not meet. Only a write that carried content is held to the size (`_of_answer`)."""
+    if asked_type:
+        return MADE if isinstance(received, str) and received.lower() == asked_type.lower() else WRONG
+    if convert_asked and _is_google_type(received):
+        return MADE
+    return SIZE
+
+
+def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool, asked_type: str = "") -> Written:
+    """Done on that tool's receipt, as `held_to` decides; not confirmed otherwise."""
     if not is_receipt(write, answer):
         return _NOTHING_USABLE
-    kind = answer.get("mimeType")
-    if asked_type:
-        converted = isinstance(kind, str) and kind.lower() == asked_type
-    else:
-        converted = convert_asked and _is_google_file(answer)
-    if sent_bytes is not None and not converted and not sizes_agree(answer, sent_bytes):
+    held = held_to(asked_type, convert_asked, answer.get("mimeType"))
+    if held == WRONG:
+        return Written(Outcome.NOT_CONFIRMED, None,
+                       WRONG_TYPE.format(made=answer.get("mimeType"), asked=asked_type.lower()), True, "")
+    if held == SIZE and sent_bytes is not None and not sizes_agree(answer, sent_bytes):
         got = _size_digits(answer)
         words = (f"The file's size reads {got} bytes and {sent_bytes} were sent." if got is not None
                  else f"Google's receipt names no readable size; {sent_bytes} bytes were sent.")
