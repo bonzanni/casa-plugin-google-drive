@@ -143,9 +143,10 @@ with `includeComments: true`, the comments; it is for reading.
   as it is. A change that touches someone's pending suggestion is refused; open suggestions are the user's
   to settle before the document is signed or sent.
 - **Look at what changed.** The result shows the changed paragraphs as they now read, as many as fit,
-  and counts the rest: read the document for those. The text is looked up
-  when you write, so if someone moved those words since your read, the change is where they now stand. A
-  document someone is typing in can refuse your edits several times in a row: read again, then try again.
+  and counts the rest: read the document for those. Check the links it names: their words changed, so one
+  may now lead to the wrong place. The text is looked up when you write, so if someone moved those words
+  since your read, the change is where they now stand. A document someone is typing in can refuse your
+  edits several times in a row: read again, then try again.
 - **Deleting** a section, a table or a tab: Google asks nobody. What is lost comes back only from the
   document's version history, in Docs.
 

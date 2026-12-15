@@ -4,7 +4,7 @@ import json
 import random
 import re
 from functools import cache
-from itertools import count, pairwise, takewhile
+from itertools import count, groupby, pairwise, takewhile
 from pathlib import Path
 
 import pytest
@@ -136,7 +136,7 @@ def test_new_words_in_a_link_to_a_bookmark_go_where_google_gave_them_the_link():
         assert [each for each in plan.requests if "updateTextStyle" not in each] == RECORDED[requests]
         assert "link" not in style["textStyle"] and style["fields"] == TS.removesuffix(",link")
         assert recorded_shape(applied(RECORDED[before], plan.requests)) == recorded_shape(RECORDED[after])
-        assert " keeps the link of the words it replaced: the bookmark id." in plan.result["note"]
+        assert plan.result["note"].startswith(f'"{new_text}" now links to the bookmark id.')
 
 
 def test_a_link_to_a_web_address_is_set_too():
@@ -669,7 +669,7 @@ def test_with_all_the_places_inside_marks_are_counted():
         "note": '"1 May": 3 more are inside ⟦date: 1 May⟧, ⟦person: 1 May⟧, left as they are.'}
     both = checked_plan(before, change("Jo", "Al", all=True), change("ab", "c", all=True), change("tail", "end"))
     assert both.result["note"] == (
-        f'"Jo": 1 more is inside ⟦person: Jo⟧, left as it is. {de.MIXED} In: "Al and c"')
+        f'"Jo": 1 more is inside ⟦person: Jo⟧, left as it is. {de.MIXED} In: "Al and c".')
     twice = checked_plan(one(paragraph(person("Jo Jo"), " Jo")), change("Jo", "Al", all=True)).result
     assert twice["note"] == '"Jo": 2 more are inside ⟦person: Jo Jo⟧, left as they are.'
     marks_alone = one(paragraph(person("Jo"), person("Jo")))
@@ -901,20 +901,42 @@ def linked(words, **link):
     return text(words, underline=True, link=link)
 
 
-def test_new_words_that_take_a_link_are_said_with_its_address():
+def test_a_link_whose_words_changed_is_said_as_it_reads_with_its_address():
     before = one(paragraph("See ", reference("Section 1"), " and ", reference("Section 2"), "."))
     plan = checked_plan(before, change("Section 1", "Section 78"))
     assert plan.result == {"places_changed": 1, "changed": [{"text": "See Section 78 and Section 2."}],
-                           "note": '"78" keeps the link of the words it replaced: https://a.example/1'}
+                           "note": '"Section 78" now links to https://a.example/1'}
     both = checked_plan(before, change("Section 2", "Section 9"), change("Section 1", "Clause 7"))
-    assert both.result["note"] == ('New words keep the link of those they replaced: "Clause 7" (https://a.example/1);'
-                                   ' "9" (https://a.example/2)')
+    assert both.result["note"] == ('"Clause 7" now links to https://a.example/1; "Section 9" now links to'
+                                   " https://a.example/2")
+    put_in = checked_plan(before, change("Section 1", "Section number 1"), change("Section 2", "2"))
+    assert put_in.result["note"] == ('"Section number 1" now links to https://a.example/1; "2" now links to'
+                                     " https://a.example/2")
+
+
+def test_a_link_made_of_the_parts_of_two_is_said_part_by_part():
+    """No word in it is new, so it can be seen in the outcome alone."""
+    before = one(paragraph("See ", reference("clause 4.1"), " and ", reference("clause 4.2"), " or ",
+                           reference("clause 4.3"), " and in ", reference("clause 4.4"), "."))
+    plan = checked_plan(before, change("See clause 4.1 and clause 4.2 or clause 4.3 and in clause 4.4.",
+                                       "See clause 4.4."))
+    after = dm.read(applied(before, plan.requests)).paragraphs[0]
+    pieces = [(words, look["link"]["url"]) for words, look in runs(after.units) if "link" in look]
+    assert pieces == [("clause 4.", "https://a.example/4.1"), ("4.", "https://a.example/4.2")]
+    assert plan.result["note"] == "; ".join(f'"{words}" now links to {address}' for words, address in pieces)
+
+
+def test_the_lines_that_new_text_makes_of_a_link_are_two_links():
+    before = one(paragraph(linked("the plan", url="https://a.example/"), " x"))
+    assert checked_plan(before, change("the plan", f"a\nb{BREAK}c")).result["note"] == (
+        f'"a" now links to https://a.example/; "b{BREAK}c" now links to https://a.example/')
 
 
 @pytest.mark.parametrize("old_text, new_text", [
     ("See Section 1", "Read Section 1"), ("Section 1 or", "Section 1 and"), ("Section 1 or Section 2", "Section 2"),
-    ("Section 1 or", "Section 1 b or"), ("Section 1", "Section number 1"), ("Section 1", ""), ("See", "Section 5")])
-def test_a_link_that_no_new_word_takes_is_not_said(old_text, new_text):
+    ("Section 1 or", "Section 1 b or"), ("Section 1", ""), ("See", "Section 5"),
+    ("See Section 1 or Section 2.", "")])
+def test_links_that_read_as_before_or_are_gone_whole_are_not_said(old_text, new_text):
     before = one(paragraph("See ", reference("Section 1"), " or ", reference("Section 2"), "."))
     assert "note" not in checked_plan(before, change(old_text, new_text)).result
 
@@ -926,7 +948,7 @@ def test_a_link_within_the_document_is_named_by_what_it_leads_to():
                       tab("t.2", "Copy", paragraph("Costs", style="HEADING_1", headingId="h.1")))
         return checked_plan(before, change("here", "there")).result["note"]
 
-    said = '"there" keeps the link of the words it replaced: '
+    said = '"there" now links to '
     assert leads(heading={"id": "h.1", "tabId": "t.1"}) == said + 'the heading "Fees"'
     assert leads(heading={"id": "h.1", "tabId": "t.2"}) == said + 'the heading "Costs"'
     assert leads(heading={"id": "h.gone", "tabId": "t.1"}) == said + "the heading h.gone"
@@ -934,19 +956,19 @@ def test_a_link_within_the_document_is_named_by_what_it_leads_to():
     assert leads(tabId="t.1") == said + 'the tab "Annex"'
 
 
-def test_links_that_new_words_take_are_said_once_each_and_the_first_few():
+def test_changed_links_are_said_once_each_and_the_first_few():
     again = one(*[paragraph(linked("old", url="https://a.example/"))] * 3)
     assert checked_plan(again, change("old", "new", all=True)).result["note"] == (
-        '"new" keeps the link of the words it replaced: https://a.example/')
+        '"new" now links to https://a.example/')
     many = one(*(paragraph(linked("old", url=f"https://a.example/{at}")) for at in range(12)))
     note = checked_plan(many, change("old", "new", all=True)).result["note"]
-    assert note.endswith('; "new" (https://a.example/9); and 2 more') and note.count("https://") == 10
+    assert note.endswith('; "new" now links to https://a.example/9; and 2 more') and note.count("https://") == 10
 
 
 def test_a_link_is_said_after_the_words_of_more_than_one_look():
     before = one(paragraph(linked("one", url="https://a.example/"), " two"))
     assert checked_plan(before, change("one two", "three")).result["note"] == (
-        f'{de.MIXED} In: "three" "three" keeps the link of the words it replaced: https://a.example/')
+        f'{de.MIXED} In: "three". "three" now links to https://a.example/')
 
 
 def test_a_place_that_needs_no_change_is_not_counted():
@@ -981,7 +1003,7 @@ NOTE = "The words replaced did not all look the same; the new text has the look 
 def test_words_of_more_than_one_look_are_said():
     before = one(paragraph("a ", text("big", bold=True), " ", text("dog", italic=True), " here"))
     assert checked_plan(before, change("big dog", "cat")).result == {
-        "places_changed": 1, "changed": [{"text": "a cat here"}], "note": f'{NOTE} In: "a cat here"'}
+        "places_changed": 1, "changed": [{"text": "a cat here"}], "note": f'{NOTE} In: "a cat here".'}
 
 
 @pytest.mark.parametrize("old, new", [("big old", "new"), ("old dog", ""), ("a big", "a huge")])
@@ -1143,6 +1165,10 @@ class RandomDocument:
             return None         # nothing differs, which is refused
         line["edits"].append((first, last, pieces, written))
         return change(old, "".join(new).replace("\x0b", BREAK))
+
+    def changed_lines(self):
+        """Each changed line, and whether its line end has to stay."""
+        return [(line, line is content[-1]) for content in self.contents() for line in content if line["edits"]]
 
     def changed(self):
         """What the result says of each changed line."""
@@ -1389,7 +1415,70 @@ def compare(seed):
         assert shape(applied(before, plan.requests)) == shape(document.made(document.read_after)), seed
         assert [each["text"] for each in plan.result["changed"]] == document.changed(), seed
         check_what_stays(document, before, plan.requests)
+        check_links_said(plan, changed_links(
+            (document.read_before(line, stays), document.read_after(line, stays))
+            for line, stays in document.changed_lines()))
     return len(replacements)
+
+
+def links_in(paragraphs):
+    """(text, address) of each link, in order: the neighbouring runs that lead to one place, a chip or an image too."""
+    found = []
+    for each in dm.read(one(*paragraphs)).paragraphs:
+        for address, units in groupby(each.units, key=lambda unit: unit.style.get("link", {}).get("url")):
+            found += [("".join(unit.text for unit in units).replace("\x0b", BREAK), address)] if address else []
+    return found
+
+
+def changed_links(pairs):
+    """For each changed paragraph before and after: the links after it that the one before does not have."""
+    found = []
+    for before, after in pairs:
+        there = links_in(before)
+        found += [each for each in links_in(after) if each not in there]
+    return list(dict.fromkeys(found))
+
+
+def check_links_said(plan, links):
+    """The note names each of these links, up to ten and then how many more, and no other."""
+    said = [f'"{words if len(words) <= 80 else words[:79] + "…"}" now links to {address}' for words, address in links]
+    said = said[:10] + ([f"and {len(said) - 10} more"] if len(said) > 10 else [])
+    note = plan.result.get("note", "")
+    assert note.endswith("; ".join(said)) and note.count(" now links to ") == min(len(links), 10), (note, links)
+
+
+@pytest.mark.parametrize("sign", ["Section ", "§ ", "clause 4."])
+def test_no_changed_link_is_silent(sign):
+    """Sentences of linked references, of which some go, some are new, and the words between change: each link that
+    then reads otherwise is in the note as it stands in the document, one made of the parts of two as well."""
+    silent = stitched = 0
+    for seed in range(400):
+        random_ = random.Random(seed)
+
+        def joined(references):
+            return [part for words in references for part in (
+                random_.choice((" and ", " or ", ", ", " and in ", "; see ")), words)][1:]
+
+        old = [f"{sign}{number}" for number in range(1, random_.randint(2, 6))]
+        kept = [each for each in old if random_.random() < 0.6] or old[-1:]
+        added = [part for words in kept for part in (
+            [f"{sign}{random_.randint(20, 99)}", words] if random_.random() < 0.2 else [words])]
+        start, end = random_.choice(("So ", "See ", "See also ")), random_.choice((" etc", ".", " now"))
+        parts_ = [start, *(reference(part) if part in old else part for part in joined(old)), end]
+        before = one(paragraph(*parts_))
+        old_text = dm.read(before).paragraphs[0].text
+        new_text = "".join((random_.choice((start, "Compare ")), *joined(added), end))
+        if new_text == old_text:
+            continue
+        plan = checked_plan(before, change(old_text, new_text))
+        after = applied(before, plan.requests)
+        assert dm.read(after).paragraphs[0].text == new_text, seed
+        body = after["content"]["tabs"][0]["documentTab"]["body"]["content"][1:]
+        links = changed_links([([paragraph(*parts_)], body)])
+        check_links_said(plan, links)
+        stitched += any(words not in (*old, *added) for words, _ in links)
+        silent += bool(links) and "now links to" not in plan.result.get("note", "")
+    assert silent == 0 and stitched
 
 
 def worth(pairs, old, looks):

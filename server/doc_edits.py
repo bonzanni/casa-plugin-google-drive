@@ -66,8 +66,7 @@ LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X
 LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
 LEFT = "{text}: {count} more are inside {marks}, left as they are."
 MIXED = "The words replaced did not all look the same; the new text has the look of the first one."
-KEEPS_LINK = "{text} keeps the link of the words it replaced: {link}"
-KEEP_LINKS = "New words keep the link of those they replaced: {each}"
+NOW_LINKS = "{text} now links to {target}"
 
 HOW_MANY_PARAGRAPHS = f"Give 1 to {MOST_PARAGRAPHS} paragraphs."
 ONE_ENTRY_EACH = "there is a line break in it; give one entry per paragraph."
@@ -707,7 +706,7 @@ def _requests(edit: _Edit) -> list[dict]:
 
 def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
     """Each changed paragraph as it reads after all edits, in document order, and as a note these, where words of
-    several looks were replaced, and which new text has the link of the words it replaced."""
+    several looks were replaced, and each link that the paragraph did not have before: with this text to this target."""
     by_paragraph = {}
     for edit in edits:
         by_paragraph.setdefault(_key(edit.paragraph), []).append(edit)
@@ -719,19 +718,31 @@ def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
             changed.append({**({"tab": paragraph.tab_title} if len(doc.tabs) > 1 else {}), "text": reads})
             if any(edit.mixed for edit in own):
                 mixed.append(_quoted(reads))
-            linked += [(_quoted(edit.text.replace(LINE_BREAK, SHOWN_BREAK)), _leads_to(doc, edit.look["link"]))
-                       for edit in sorted(own, key=lambda edit: edit.first)
-                       if edit.text and edit.first < edit.last and "link" in edit.look]
+            before = _links(_after(paragraph, []))
+            linked += [NOW_LINKS.format(text=_quoted(link[0]), target=_leads_to(doc, link[1]))
+                       for link in _links(_after(paragraph, own)) if link not in before]
     result = {"changed": _up_to_limit(changed)}
     if mixed:
-        notes = [*notes, f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}"]
+        notes = [*notes, f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}."]
     linked = list(dict.fromkeys(linked))
-    if len(linked) == 1:
-        notes = [*notes, KEEPS_LINK.format(text=linked[0][0], link=linked[0][1])]
-    elif linked:
-        named = [f"{text} ({link})" for text, link in linked[:PLACES]]
-        notes = [*notes, KEEP_LINKS.format(each="; ".join(_and_more(named, len(linked))))]
+    if linked:
+        notes = [*notes, "; ".join(_and_more(linked[:PLACES], len(linked)))]
     return {**result, "note": " ".join(notes)} if notes else result
+
+
+def _after(paragraph: Paragraph, edits: list[_Edit]) -> list[tuple[str, dict | None]]:
+    """The paragraph's characters and marks after these edits, as the listing shows them, each with its link."""
+    parts = [(_shown(unit), unit.style.get("link")) for unit in paragraph.units]
+    for edit in sorted(edits, key=lambda edit: (edit.passage, edit.first), reverse=True):
+        parts[edit.first:edit.last] = [(SHOWN_BREAK if character == LINE_BREAK else character, edit.look.get("link"))
+                                       for character in edit.text]
+    return parts
+
+
+def _links(parts: list[tuple[str, dict | None]]) -> list[tuple[str, dict]]:
+    """The links among these: the text of neighbours that lead to one target, within a line, and the target."""
+    runs = groupby(parts, key=lambda part: None if part[0] == "\n" else part[1])
+    return [("".join(text for text, _ in run), link) for link, run in runs if link]
 
 
 def _leads_to(doc: Doc, link: dict) -> str:
@@ -755,10 +766,7 @@ def _reads(paragraph: Paragraph, edits: list[_Edit]) -> str:
         return REMOVED
     if any((edit.first, edit.last, edit.text) == (0, len(paragraph.units), "") for edit in edits):
         return EMPTIED if paragraph.image_beside else EMPTIED_LAST
-    shown = [_shown(unit) for unit in paragraph.units]
-    for edit in sorted(edits, key=lambda edit: (edit.passage, edit.first), reverse=True):
-        shown[edit.first:edit.last] = [edit.text.replace(LINE_BREAK, SHOWN_BREAK)]
-    return "".join(shown)
+    return "".join(text for text, _ in _after(paragraph, edits))
 
 
 def _up_to_limit(changed: list[dict]) -> list:
