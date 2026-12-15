@@ -16,7 +16,7 @@ from casa_google_signin import GoogleMcp, GoogleSignInNeeded, GoogleUnavailable,
 import server
 from drive_config import CONFIG
 from helpers import run
-from outcomes import CHECK_LINE, NotDone
+from outcomes import NotDone
 from test_server_writes import (EVERYONE, MD, NO_ANSWER, PEOPLE, PERSON, ROWS, SHEET, TEXT, Drive, as_done, asked,
                                 details_call, done, not_confirmed, not_done, people_call, plain, recorded,
                                 text_of)
@@ -43,6 +43,9 @@ RECEIPTS = {"add_comment_reply": REPLIED, "resolve_comment_thread": RESOLVED}
 WHAT = {"add_comment_reply": "Replying to the comment", "resolve_comment_thread": "Resolving the comment thread"}
 # What each says it left undone when the file is not the one approved.
 NOTHING = {"add_comment_reply": "no reply was sent", "resolve_comment_thread": "the thread was left as it was"}
+# Where to look after a comment write that is not confirmed.
+CHECK_COMMENTS = ("If those words say why Google refused, nothing was changed. Otherwise the change may have happened:"
+                  " look (read the comments: read_file_content with includeComments) before trying again.")
 
 
 @pytest.fixture
@@ -159,7 +162,7 @@ def test_a_thread_is_reopened_as_asked(served, fake):
     assert got == as_done({})
     fake.answers["resolve_comment_thread"] = {"text": "x"}
     said = not_confirmed("resolve_comment_thread", **{**CALLS["resolve_comment_thread"], "operation": "REOPEN"})
-    assert said == f"Not confirmed: Reopening the comment thread.{NO_ANSWER} {CHECK_LINE}"
+    assert said == f"Not confirmed: Reopening the comment thread.{NO_ANSWER} {CHECK_COMMENTS}"
 
 
 @pytest.mark.parametrize("operation", ["DELETE", "OPERATION_UNSPECIFIED", "resolve", ""])
@@ -198,7 +201,7 @@ def test_done_on_the_recorded_receipt(served, fake, tool):
 def test_a_comment_write_without_its_receipt_is_not_confirmed(served, fake, answer, tool):
     fake.answers[tool] = copy.deepcopy(answer)
     said = not_confirmed(tool, **CALLS[tool])
-    assert said == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_LINE}"
+    assert said == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_COMMENTS}"
     assert written(fake) == [(tool, GOOGLES[tool], "once")]
     assert fake.calls[-1][0] == tool                     # nothing read afterwards changes it
 
@@ -213,7 +216,7 @@ def test_a_comment_write_google_did_not_answer_is_sent_once_and_says_which(serve
     if kind is NotDone:
         assert str(raised.value) == f"Not done: {WHAT[tool]}.{words}"
     else:
-        assert str(raised.value) == f"Not confirmed: {WHAT[tool]}.{words} {CHECK_LINE}"
+        assert str(raised.value) == f"Not confirmed: {WHAT[tool]}.{words} {CHECK_COMMENTS}"
     assert written(fake) == [(tool, GOOGLES[tool], "once")]
     assert fake.calls[-1][0] == tool
 
@@ -221,7 +224,7 @@ def test_a_comment_write_google_did_not_answer_is_sent_once_and_says_which(serve
 @pytest.mark.parametrize("tool", COMMENTS)
 def test_an_unanswered_comment_write_is_never_sent_again(served, fake, tool):
     fake.answers[tool] = [GoogleWriteUnconfirmed("Nothing confirms it."), copy.deepcopy(RECEIPTS[tool])]
-    assert not_confirmed(tool, **CALLS[tool]) == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_LINE}"
+    assert not_confirmed(tool, **CALLS[tool]) == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_COMMENTS}"
     assert len(written(fake)) == 1
 
 
@@ -241,7 +244,7 @@ def test_a_comment_write_google_did_not_answer_is_not_confirmed_under_drives_own
 
     monkeypatch.setattr(server._signin, "google_mcp", lambda **_: WritesReachGoogle())
     google.fault("tools/call", "status", status=503, body=b"busy")
-    assert not_confirmed(tool, **CALLS[tool]) == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_LINE}"
+    assert not_confirmed(tool, **CALLS[tool]) == f"Not confirmed: {WHAT[tool]}.{NO_ANSWER} {CHECK_COMMENTS}"
     assert [(request["payload"]["params"]["name"], request["payload"]["params"]["arguments"])
             for request in google.calls()] == [(tool, GOOGLES[tool])]
 
