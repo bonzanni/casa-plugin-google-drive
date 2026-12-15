@@ -15,7 +15,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
-from itertools import groupby, pairwise
+from itertools import groupby, pairwise, takewhile
 from urllib.parse import urlsplit
 
 import raw_edits
@@ -412,12 +412,13 @@ def _curled_quotes(units, written: list[str]) -> set[str]:
 
 def _curl(text: str, quotes: set[str], before: str) -> str:
     """`text` with these straight quotes made curly: the opening one at the start of a paragraph and after white
-    space, an opening bracket or an opening quote, else the closing one. `before` is what stands before it in its
-    paragraph."""
+    space, an opening bracket or an opening quote of the other kind, else the closing one. `before` is what
+    stands before it in its paragraph."""
     curled = []
     for character in text:
         if character in quotes:
-            opens = not before or before[-1].isspace() or unicodedata.category(before[-1]) in ("Ps", "Pi")
+            opens = not before or before[-1].isspace() or (
+                unicodedata.category(before[-1]) in ("Ps", "Pi") and before[-1] not in _CURLY[character])
             character = _AS_CURLY[character][0 if opens else 1]
         curled.append(character)
         before = character
@@ -715,27 +716,37 @@ def _is_body(paragraph: Paragraph) -> bool:
 
 
 def _hung(new: list, left: Paragraph | None, right: Paragraph | None) -> list[_Group]:
-    """The new paragraphs on their carriers: all on the one before the gap, except those at their end of the kind of
-    the one after it when that is in a list (an item, or a heading numbered by one), which join its list; when all are
-    such and the one before is in a list and of that kind too, they join that one's. So a gap gives the same requests
-    from whichever side it is named."""
+    """The new paragraphs on their carriers. Beside a heading that is in a list, with a new heading of its kind among
+    them, they hang on it, so that each of those gets its number; on the one before the gap when both are such. Else
+    they hang on the one before it. Either way those at the other end that are of the kind of a list there join that
+    list, the one before the gap first. So a gap gives the same requests from whichever side it is named."""
     if not left:
         return [_Group(right, "before", new)]
-    joining = 0
-    if right and right.list_id:
-        while joining < len(new) and new[-1 - joining][0] == right.kind:
-            joining += 1
-    if joining == len(new) and left.list_id and left.kind == right.kind:
-        joining = 0
-    first = len(new) - joining
+    styles = [style for style, _ in new]
+    first = len(new)                                # how many hang on the one before
+    if right and _numbers_one_of(right, styles) and not _numbers_one_of(left, styles):
+        first = _joining(left, styles)
+    elif right and _joining(left, styles) < len(new) and not (
+            _numbers_one_of(left, styles) and left.kind == right.kind):
+        first -= _joining(right, styles[::-1])
     return [group for group in (_Group(right, "before", new[first:]), _Group(left, "after", new[:first])) if group.new]
+
+
+def _numbers_one_of(neighbour: Paragraph, styles: list[str]) -> bool:
+    """Whether this is a heading in a list, and one of these styles is its kind."""
+    return bool(neighbour.list_id) and neighbour.kind.startswith("heading ") and neighbour.kind in styles
+
+
+def _joining(neighbour: Paragraph, styles: list[str]) -> int:
+    """How many of these, from the first on, are of the neighbour's kind when it is in a list."""
+    return len(list(takewhile(lambda style: neighbour.list_id and style == neighbour.kind, styles)))
 
 
 def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     """The requests of one group: the text, then per run of paragraphs of one style what they get, then the new
     lists, the last one first. A run of the carrier's own kind right beside it, when that is in a list, stays in that
-    list, at its level, and gets only its text's look. Also the texts of the headings that are in no list while the
-    one they are modelled on is."""
+    list, at its level, and gets only its text's look; headings of its kind do so further on too. Also the
+    texts of the headings that are in no list while the one they are modelled on is."""
     carrier, segment = group.carrier, _segment(group.carrier)
     text = "\n".join(text for _, text in group.new)
     text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
@@ -749,7 +760,7 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
         model = _nearest_of_its_kind(doc, carrier, style)
         paragraph_style, look = _looks(model, style)
         beside = number == (len(runs) - 1 if group.side == "before" else 0)
-        if not (beside and carrier.list_id and style == carrier.kind):
+        if not (carrier.list_id and style == carrier.kind and (beside or style not in _PRESETS)):
             if carrier.list_id:
                 requests.append({"deleteParagraphBullets": {"range": whole}})
             requests.append({"updateParagraphStyle": {"range": whole, "paragraphStyle": paragraph_style,

@@ -77,8 +77,10 @@ RECORDED = json.loads((FIXTURES / "docs_recorded_edits.json").read_text())
 
 
 def recorded_shape(answer):
-    """`shape`, the IDs that Google makes up left out: the one image's, and each list's, numbered as it comes."""
+    """`shape`, the IDs that Google makes up left out: the one image's, the new heading's (281), and each list's,
+    numbered as it comes."""
     words = json.dumps(shape(answer)).replace("kix.ef7lz2kmc0au", "ID").replace("kix.image-1", "ID")
+    words = words.replace('"headingId": "h.ot9m3p5w8sxj", ', "")
     list_ids = dict.fromkeys(each.list_id for each in dm.read(answer).paragraphs if each.list_id)
     for number, list_id in enumerate(list_ids):
         words = words.replace(f'"{list_id}"', f'"list {number}"')
@@ -88,7 +90,8 @@ def recorded_shape(answer):
 @pytest.mark.parametrize("before, requests, after", [
     ("177", "179", "180"), ("180", "181", "182"), ("182", "183", "184"), ("184", "185", "186"),
     ("186", "187", "188"), ("188", "189", "190"), ("190", "191", "192"),
-    ("204", "205", "206"), ("206", "207", "208"), ("208", "209", "210")])
+    ("204", "205", "206"), ("206", "207", "208"), ("208", "209", "210"),
+    ("279", "280", "281")])
 def test_the_model_of_googles_rules_does_what_google_did(before, requests, after):
     assert recorded_shape(applied(RECORDED[before], RECORDED[requests])) == recorded_shape(RECORDED[after])
     assert recorded_shape(RECORDED[before]) != recorded_shape(RECORDED[after])
@@ -217,6 +220,10 @@ CASES = {
         one("A “b” c"), [change('A "b" c', '"D" ("e") \'f\' it\'s\n"g"')], one("“D” (“e”) ‘f’ it’s", "“g”")),
     "a quote in a quote": (
         one("“a” b"), [change('"a" b', '"a" "\'Hi\'" c')], one("“a” “‘Hi’” c")),
+    "an empty pair of quotes": (
+        one("“a” b"), [change('"a" b', '"" \'\' "\'\'"')], one("“” ‘’ “‘’”")),
+    "a quote that closes an opening one that stays": (
+        one("„a“ “b” c"), [change('"a" "b" c', '"" "" c')], one("„” “” c")),
     "a quote after an opening one that stays": (
         one("“a b”"), [change('"a b"', '"\'c\' b"')], one("“‘c’ b”")),
     "a quote after what stays": (
@@ -906,7 +913,8 @@ def with_curly(tokens, kinds, before):
     found = []
     for token in tokens:
         if token in kinds:
-            token = ("‘’" if token == "'" else "“”")[before[-1] not in " \u00a0\n\x0b“‘"]
+            opens_after = " \u00a0\n\x0b" + ("“" if token == "'" else "‘")
+            token = ("‘’" if token == "'" else "“”")[before[-1] not in opens_after]
         found.append(token)
         before = token
     return found
@@ -1077,11 +1085,44 @@ ADDED = {
         new(("a", "bullet"), ("b", "body")), {"after_text": "One"},
         one(paragraph("One", style="HEADING_1", list_id="kix.n", **indent()), item("a", list_id="new.1"), "b", "Text",
             lists={**MORE, "new.1": bullets()})),
-    "a heading after a numbered one of its kind is numbered, one further on is not": (
-        one(clause("One", level=1), "Text", lists=MORE),
-        new(("Two", "heading 1"), ("a", "body"), ("Three", "heading 1")), {"after_text": "One"},
-        one(clause("One", level=1), clause("Two", level=1), "a",
-            paragraph(text("Three", **RED), style="HEADING_1", **SPACED), "Text", lists=MORE)),
+    "clauses after a numbered one: each heading is numbered, their text is not": (
+        one(clause("One", level=1), paragraph(text("Text", bold=True), **CENTRED), lists=MORE),
+        new(("Two", "heading 1"), ("a", "body"), ("Three", "heading 1"), ("b", "body")), {"after_text": "One"},
+        one(clause("One", level=1), clause("Two", level=1), paragraph(text("a", bold=True), **CENTRED),
+            clause("Three", level=1), paragraph(text("b", bold=True), **CENTRED),
+            paragraph(text("Text", bold=True), **CENTRED), lists=MORE)),
+    "clauses between body text and a numbered one": (
+        one(clause("One", level=1), paragraph(text("Text", bold=True), **CENTRED), clause("Four", level=1), lists=MORE),
+        new(("", "body"), ("Two", "heading 1"), ("a", "body"), ("Three", "heading 1"), ("b", "body")),
+        {"after_text": "Text"},
+        one(clause("One", level=1), paragraph(text("Text", bold=True), **CENTRED), paragraph("", **CENTRED),
+            clause("Two", level=1), paragraph(text("a", bold=True), **CENTRED), clause("Three", level=1),
+            paragraph(text("b", bold=True), **CENTRED), clause("Four", level=1), lists=MORE)),
+    "a clause between a table and a numbered one": (
+        one(table(["c"]), clause("Two"), lists=MORE), new(("One", "heading 1"), ("a", "body")), {"before_text": "Two"},
+        one(table(["c"]), clause("One"), "a", clause("Two"), lists=MORE)),
+    "a clause between two numbered ones that differ: like the one before": (
+        one(clause("One", level=1), clause("Two"), lists=MORE),
+        new(("a", "body"), ("New", "heading 1")), {"before_text": "Two"},
+        one(clause("One", level=1), "a", clause("New", level=1), clause("Two"), lists=MORE)),
+    "a clause between numbered ones of two kinds": (
+        one(clause("One"), clause("Sub", heading=2, level=1), lists=MORE),
+        new(("Two", "heading 1"), ("a", "body"), ("New", "heading 2")), {"after_text": "One"},
+        one(clause("One"), clause("Two"), "a", clause("New", heading=2, level=1), clause("Sub", heading=2, level=1),
+            lists=MORE)),
+    "a clause before the numbered one of its kind, after one of another": (
+        one(clause("One"), clause("Sub", heading=2, level=1), lists=MORE),
+        new(("New", "heading 2"), ("a", "body")), {"after_text": "One"},
+        one(clause("One"), clause("New", heading=2, level=1), "a", clause("Sub", heading=2, level=1), lists=MORE)),
+    "a clause and a list item between a numbered heading and a list": (
+        one(clause("One"), item("two", level=1), lists=MORE),
+        new(("Two", "heading 1"), ("a", "body"), ("b", "bullet")), {"after_text": "One"},
+        one(clause("One"), clause("Two"), "a", item("b", level=1), item("two", level=1), lists=MORE)),
+    "a list item and a clause between a list and a numbered heading": (
+        one(item("one", level=1), clause("Two"), lists=MORE),
+        new(("b", "bullet"), ("New", "heading 1"), ("a", "body"), ("c", "bullet")), {"after_text": "one"},
+        one(item("one", level=1), item("b", level=1), clause("New"), "a", item("c", list_id="new.1"), clause("Two"),
+            lists={**MORE, "new.1": bullets()})),
     "a heading before a numbered one of its kind": (
         one("Text", clause("One", level=1), lists=MORE),
         new(("a", "body"), ("Zero", "heading 1")), {"after_text": "Text"},
@@ -1389,7 +1430,46 @@ def test_a_heading_left_without_a_number_is_said():
     assert note(*[("N", "heading 1")] * 12).endswith(f'{NO_NUMBER} "' + '", "'.join("N" * 10)
                                                      + '", and 2 more have no number.')
     assert note(("a", "heading 2"), ("b", "heading 3"), ("c", "numbered"), ("d", "body")) is None
-    assert "note" not in addition(before, new(("Two", "heading 1")), after_text="One").result
+    assert note(("Two", "heading 1"), ("x", "body"), ("b", "bullet")).endswith('"Two" has no number.')
+    clauses = new(("Two", "heading 1"), ("x", "body"), ("Three", "heading 1"))
+    assert "note" not in addition(before, clauses, after_text="One").result
+    assert "note" not in addition(before, clauses, before_text="One").result
+    other = one(clause("One"), "Text", clause("Sub", heading=2), lists=MORE)
+    assert addition(other, new(("a", "heading 1"), ("b", "heading 2")), after_text="Text").result["note"].endswith(
+        '"a" has no number.')
+
+
+CLAUSE = new(("Liability", "heading 2"), ("Text of liability.", "body"))
+
+
+@pytest.mark.parametrize("where", [{"after_text": "Text of price."}, {"before_text": "Term"}])
+def test_a_clause_between_numbered_clauses_is_as_google_numbered_one(where):
+    """Recordings 279 to 281: text put in at the start of a numbered heading is in its list."""
+    plan = addition(RECORDED["279"], CLAUSE, **where)
+    assert plan.requests[0] == RECORDED["280"][0]
+    assert recorded_shape(applied(RECORDED["279"], plan.requests)) == recorded_shape(RECORDED["281"])
+    assert "note" not in plan.result
+
+
+def test_a_clause_after_the_last_numbered_one_has_no_number():
+    plan = addition(RECORDED["279"], CLAUSE, after_text="Last para.")
+    _, _, _, heading, body, *_ = dm.read(applied(RECORDED["279"], plan.requests)).paragraphs[3:]
+    assert (heading.text, heading.kind, heading.list_id, body.text) == (
+        "Liability", "heading 2", "", "Text of liability.")
+    assert '"Liability" has no number.' in plan.result["note"]
+
+
+def test_the_heading_a_clause_is_put_before_stays_as_it_is():
+    """Its line end too, which may look like none of its words."""
+    heading = item(text("Two", bold=True), text("\n", italic=True), list_id="kix.n", style="HEADING_1", **CENTRED)
+    before = one("Text", heading, lists=MORE)
+    after = applied(before, addition(before, new(("One", "heading 1"), ("a", "body")), before_text="Two").requests)
+
+    def last(answer):
+        made = answer["content"]["tabs"][0]["documentTab"]["body"]["content"][-1]["paragraph"]
+        return {**made, "elements": [each["textRun"] for each in made["elements"]]}
+
+    assert last(after) == last(before)
 
 
 WHERE = "Say where: one of after_text, before_text or at_end."
@@ -1463,6 +1543,7 @@ class RandomPlaces:
     def __init__(self, seed):
         self.random = random.Random(seed)
         self.serial = 0
+        self.clauses = self.random.random() < 0.4       # a document of numbered headings with something between them
         self.before, self.cells, self.after = self.stretch(0, 4), None, self.stretch(1, 4)
         self.between = self.random.choice(("table", "break", "contents"))
         if self.between == "table":
@@ -1481,11 +1562,13 @@ class RandomPlaces:
                 (self.random.choice(("ab", "👍", "long words ", "é")), look) for look in looks[1:]]
         kind = self.random.choice(("body", "body", "heading 1", "heading 3", "title", "list", "list", "list"))
         list_id, level = "", 0
+        if self.clauses and self.random.random() < 0.5:
+            kind = "list"
         own = self.random.choice(({}, SPACED, CENTRED, {"indentStart": {"magnitude": 7, "unit": "PT"}}))
         if kind == "list":
             list_id, level = self.random.choice(list(RANDOM_LISTS)), self.random.choice((0, 0, 1))
             kind, own = RANDOM_LISTS[list_id][0], {**own, **indent(level)}
-            if self.random.random() < 0.4:
+            if self.random.random() < (0.8 if self.clauses else 0.2):
                 kind = self.random.choice(("heading 1", "heading 1", "heading 3"))
         return {"runs": runs, "kind": kind, "list": list_id, "level": level, "own": own,
                 "direction": self.random.choice(("LEFT_TO_RIGHT", "RIGHT_TO_LEFT"))}
@@ -1536,17 +1619,30 @@ class RandomPlaces:
         left = stretch[-1] if filled else stretch[at - 1] if at else None
         right = None if filled or at == len(stretch) else stretch[at]
         styles, count = [style for _, style in paragraphs], len(paragraphs)
-        joins_left = joins_right = 0
-        if left and left["list"]:
-            while joins_left < count and styles[joins_left] == left["kind"]:
-                joins_left += 1
-        if right and right["list"] and joins_left < count:
-            while joins_right < count and styles[-1 - joins_right] == right["kind"]:
-                joins_right += 1
+
+        def run(neighbour, order):
+            """How many of the new ones from that end are of the neighbour's kind, when it is in a list."""
+            fits = [bool(neighbour and neighbour["list"]) and style == neighbour["kind"] for style in styles[::order]]
+            return (fits + [False]).index(False)
+
+        def numbers_one(neighbour):
+            return bool(neighbour and neighbour["list"] and neighbour["kind"].startswith("heading")
+                        and neighbour["kind"] in styles)
+
+        joins_left, joins_right = run(left, 1), run(right, -1)
+        if not left:
+            on_left = 0
+        elif numbers_one(right) and not numbers_one(left):
+            on_left = joins_left
+        elif joins_left == count or numbers_one(left) and right and left["kind"] == right["kind"]:
+            on_left = count
+        else:
+            on_left = count - joins_right
         lines, unnumbered, above = [], [], (stretch[-2:-1] or [None])[0] if filled else left
         for index, (words, style) in enumerate(paragraphs):
-            on_left = left and index < count - joins_right
-            carrier, joins = (left, index < joins_left) if on_left else (right, index >= count - joins_right)
+            carrier = left if index < on_left else right
+            beside = index < joins_left if carrier is left else index >= count - joins_right
+            joins = beside or numbers_one(carrier) and style == carrier["kind"]
             model = self.model(stretch, carrier, style)
             line = {"kind": style, "direction": carrier["direction"], "list": "", "level": 0,
                     "own": dict(model["own"]) if model else {}, "runs": [(words, self.look(model))] if words else []}
