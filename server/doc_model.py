@@ -5,7 +5,7 @@ paragraph with its positions, kind and text; tables, section breaks and a table 
 that nothing that occupies a position goes unlisted (design section 3). Every edit is later computed from the same
 units, so a unit's position is Google's exactly: UTF-16 code units per segment (the body, or one header, footer or
 footnote), end excluded, an absent `startIndex` 0. A unit is one whole character, or one mark: something that is not
-text, shown as `⟦...⟧`."""
+text, shown as `⟦...⟧`; so is U+E907 inside a text run, which Google puts there for such a thing."""
 import json
 from dataclasses import dataclass
 
@@ -19,6 +19,7 @@ PS = ("namedStyleType", "alignment", "lineSpacing", "spaceAbove", "spaceBelow", 
 STYLE_KEYS = ("weightedFontFamily", "fontSize", "bold", "foregroundColor", "lineSpacing", "spaceAbove", "spaceBelow")
 
 LINE_BREAK = "\x0b"
+OBJECT_SIGN, OBJECT = "\ue907", "⟦object⟧"
 INSERTED = "⟦suggested insertion⟧"
 DELETED = "⟦suggested deletion⟧"
 END_OF_SUGGESTION = "⟦end of suggestion⟧"
@@ -35,7 +36,7 @@ _NUMBERED_LOWERCASE = ("ALPHA", "ROMAN")
 
 
 class NoSuchTab(ValueError):
-    """A listing was asked for a tab the document does not have; the text names the tabs there are."""
+    """A tab was named that the document does not have; the text names the tabs there are."""
 
 
 @dataclass(frozen=True)
@@ -94,17 +95,22 @@ def read(answer: dict) -> Doc:
                images=reader.images, lines=tuple(reader.lines), styled_lines=tuple(reader.styled_lines))
 
 
+def title_of(doc: Doc, tab: str) -> str:
+    """The title of the tab with this ID, or NoSuchTab."""
+    titles = dict(doc.tabs)
+    if tab not in titles:
+        named = ", ".join(f'"{title}" ({tab_id})' for tab_id, title in doc.tabs)
+        raise NoSuchTab(NO_SUCH_TAB.format(tab=tab, tabs=named))
+    return titles[tab]
+
+
 def listing(doc: Doc, *, tab: str = "", styles: bool = False, from_line: int = 0) -> dict:
     """The document's lines from `from_line` (counted in that tab's lines, when one is named) as one text. It stops
     before the line that would take the text past LIMIT characters, and then says where to go on; the first line of
     a part always goes in, however long."""
     lines = doc.styled_lines if styles else doc.lines
     if tab:
-        titles = dict(doc.tabs)
-        if tab not in titles:
-            named = ", ".join(f'"{title}" ({tab_id})' for tab_id, title in doc.tabs)
-            raise NoSuchTab(NO_SUCH_TAB.format(tab=tab, tabs=named))
-        first = lines.index(_tab_line(tab, titles[tab]))
+        first = lines.index(_tab_line(tab, title_of(doc, tab)))
         last = next((at for at in range(first + 1, len(lines)) if lines[at].startswith("=== tab ")), len(lines))
         lines = lines[first:last]
     shown, size, at = [], 0, from_line
@@ -197,7 +203,8 @@ def _units(element: dict, is_last: bool) -> tuple[list, bool]:
             content, end_suggested = content[:-1], suggested
         at = start
         for character in content:
-            units.append(Unit(character, at, at + _size(character), style, False, suggested))
+            sign = character == OBJECT_SIGN
+            units.append(Unit(OBJECT if sign else character, at, at + _size(character), style, sign, suggested))
             at += _size(character)
         end = at
     else:

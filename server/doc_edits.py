@@ -10,7 +10,8 @@ import unicodedata
 from dataclasses import dataclass
 from itertools import pairwise
 
-from doc_model import DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, TS, Doc, Paragraph, Unit
+from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, TS, Doc, NoSuchTab, Paragraph, Unit,
+                       title_of)
 
 MOST = 50           # replacements in one call
 QUOTED = 80         # characters of a text that a message or a note quotes
@@ -25,8 +26,9 @@ NO_OLD_TEXT = "old_text is empty."
 ONE_PARAGRAPH = "old_text must be within one paragraph."
 NOT_FOUND = ("{text} is not in the document as read_doc lists it. Text copied from read_file_content can carry Markdown"
              " signs.")
-SEVERAL = ("{text} occurs {count} times:\n{places}\nGive more of the words around it, or all: true to change every"
-           " one.")
+SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
+MORE_WORDS = "Give more of the words around it."
+MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one."
 PLACES_OVERLAP = "{text}: its places overlap; give more of the words around it."
 OVERLAP = "{text} overlaps with replacement {other}."
 OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses for things that are not text. Change it"
@@ -42,6 +44,7 @@ MIXED = "The words replaced did not all look the same; the new text has the look
 _ALIKE = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "„": '"', "\u00a0": " ", "\u202f": " "})
 _WORD = re.compile(r"\w")
 _JOINER = "\u200d"
+_LINK_LOOK = ("link", "underline", "foregroundColor")       # a link, and what Google gives one to be seen by
 
 
 class DocRefused(ValueError):
@@ -152,9 +155,12 @@ def _and_more(named: list, count: int) -> list:
 
 # --- finding a passage ---
 
-def find(doc: Doc, text: str, *, tab: str = "", every: bool = False) -> list[Match]:
+def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str = MORE_WORDS) -> list[Match]:
     """Where `text` stands in the document (or in the tab) as the listing shows it, within one paragraph and between
-    whole characters. It has to be there once, unless `every`; then its places may not overlap."""
+    whole characters. It has to be there once, unless `every`; then its places may not overlap. `advice`: what the
+    refusal of a text with several places says to do."""
+    if tab:
+        _check_tab(doc, tab)
     wanted, matches = text.translate(_ALIKE), []
     for paragraph in doc.paragraphs:
         if not tab or paragraph.tab == tab:
@@ -164,10 +170,17 @@ def find(doc: Doc, text: str, *, tab: str = "", every: bool = False) -> list[Mat
     if not every and len(matches) > 1:
         places = _and_more([_place(doc, match) for match in matches[:PLACES]], len(matches))
         raise DocRefused(SEVERAL.format(text=_quoted(text), count=len(matches),
-                                        places="\n".join(f"- {place}" for place in places)))
+                                        places="\n".join(f"- {place}" for place in places), advice=advice))
     if any(one.paragraph is other.paragraph and other.first < one.last for one, other in pairwise(matches)):
         raise DocRefused(PLACES_OVERLAP.format(text=_quoted(text)))
     return matches
+
+
+def _check_tab(doc: Doc, tab: str) -> None:
+    try:
+        title_of(doc, tab)
+    except NoSuchTab as unknown:
+        raise DocRefused(str(unknown)) from None
 
 
 def _matches(paragraph: Paragraph, wanted: str) -> list[Match]:
@@ -240,8 +253,7 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int) ->
         raise DocRefused(NO_OLD_TEXT)
     if "\n" in old_text:
         raise DocRefused(ONE_PARAGRAPH)
-    check_text(new_text, "new_text")
-    matches = find(doc, old_text, tab=tab, every=replacement.get("all", False))
+    matches = find(doc, old_text, tab=tab, every=replacement.get("all", False), advice=MORE_WORDS_OR_ALL)
     for match in matches:
         for other, first, last in taken.get(_key(match.paragraph), []):
             if first < match.last and match.first < last:
@@ -271,6 +283,7 @@ def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
     for first, last, piece in zip(starts, ends, pieces):
         edit = _edit(match, first, last, written[first - match.first:last - match.first], piece)
         if edit:
+            check_text(edit.text, "new_text")
             if _touches_a_suggestion(edit):
                 raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))
             edits.append(edit)
@@ -306,7 +319,7 @@ def _as_written(units, old_text: str) -> list[str]:
 def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> _Edit | None:
     """The change that makes the units `first` up to `last`, a stretch without marks, read `new`. The words that old
     and new share at either end stay; None when that is all of them. A stretch begins and ends between whole
-    characters, so its clusters are the paragraph's."""
+    characters, so its clusters are the paragraph's. An addition beside a link does not become part of it."""
     paragraph = match.paragraph
     units = paragraph.units
     old = [unit.text for unit in units[first:last]]
@@ -335,15 +348,25 @@ def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> 
         model = units[start]
     else:
         model = _nearest_text(match, start)
+    look = _look(model) if model else {}
+    if not gone and "link" in look and not _inside_a_link(units, start):
+        after_it = start < last and "link" not in units[start].style
+        look = _look(units[start]) if after_it else {key: look[key] for key in look if key not in _LINK_LOOK}
     looks = [_look(unit) for unit in units[start:end] if not unit.text.isspace()]
     return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end,
-                 text=new[come[0][0]:come[-1][1]] if come else "", look=_look(model) if model else {},
+                 text=new[come[0][0]:come[-1][1]] if come else "", look=look,
                  line_end=not new and (first, last) == (0, len(units)) and not paragraph.end_must_stay,
-                 mixed=bool(come) and any(look != looks[0] for look in looks))
+                 mixed=bool(come) and any(each != looks[0] for each in looks))
 
 
 def _look(unit: Unit) -> dict:
     return {key: unit.style[key] for key in TS if key in unit.style}
+
+
+def _inside_a_link(units, at: int) -> bool:
+    """Whether the units on either side of the place before unit `at` carry one and the same link."""
+    links = [unit.style.get("link") for unit in units[max(at - 1, 0):at + 1]]
+    return len(links) == 2 and links[0] is not None and links[0] == links[1]
 
 
 def _nearest_text(match: Match, at: int) -> Unit | None:

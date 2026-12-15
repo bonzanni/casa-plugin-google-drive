@@ -10,7 +10,7 @@ from docs_made import (bullets, cell, checks, contents, date, element, footnote,
                        paragraph, person, rich_link, section_break, tab, table, text)
 
 FIXTURES = Path(__file__).parent / "fixtures"
-RECORDED = ("docs_read_rich", "docs_read_footer_table", "docs_read_two_tabs", "docs_read_word")
+RECORDED = ("docs_read_rich", "docs_read_footer_table", "docs_read_two_tabs", "docs_read_word", "docs_read_lists")
 SAY = "The document goes on: call read_doc again with from_line and revision as here, and the same tabId and styles."
 
 
@@ -208,6 +208,44 @@ def test_no_line_of_the_word_file_is_lost():
     )
 
 
+def test_the_lists_and_merged_cells_listed():
+    doc = dm.read(load("docs_read_lists"))
+    assert doc.lines[3:] == (
+        "1-7 [heading 1] Title",
+        "7-12 [numbered] zero",
+        "12-18 [numbered] alpha",
+        "18-19 [numbered] ",
+        "19-25 [numbered, level 2] bravo",
+        "25-26 [body] ",
+        "26-34 [body] charlie",
+        "34-37 [bullet] x1",
+        "37-40 [bullet] x2",
+        "40-41 [body] ",
+        "41-47 [body] delta",
+        "47-48 [body] ",
+        "48-53 [checklist] echo",
+        "53-54 [body] ",
+        "54-78 [table, 3 rows, 2 columns]",
+        "57-59 [row 0, column 0; body] a",
+        "60-62 [row 0, column 1; body] b",
+        "64-66 [row 1, column 0, spans 2 rows and 1 column; body] c",
+        "66-68 [row 1, column 0, spans 2 rows and 1 column; body] e",
+        "69-71 [row 1, column 1; body] d",
+        "73-74 [row 2, column 0; body] ",
+        "75-77 [row 2, column 1; body] f",
+        "78-79 [body] ",
+        "79-90 [body] Last para.",
+    )
+    items = [(each.text, each.kind, each.level, each.list_id) for each in doc.paragraphs if each.list_id]
+    assert items == [
+        ("zero", "numbered", 0, "kix.1t2p06vqzw79"), ("alpha", "numbered", 0, "kix.1t2p06vqzw79"),
+        ("", "numbered", 0, "kix.1t2p06vqzw79"), ("bravo", "numbered", 1, "kix.1t2p06vqzw79"),
+        ("x1", "bullet", 0, "kix.xlb89rw7v4ih"), ("x2", "bullet", 0, "kix.xlb89rw7v4ih"),
+        ("echo", "checklist", 0, "kix.kkjpx9ckzmk4")]
+    assert [(each.text, each.place, each.end_must_stay) for each in doc.paragraphs if each.place[1:] == (1, 0)] == [
+        ("c", (54, 1, 0), False), ("e", (54, 1, 0), True)]
+
+
 def every_position(content):
     """(start, end) of every structural element, row, cell and paragraph element of a segment, in order."""
     for item in content:
@@ -330,6 +368,16 @@ def test_a_mark_keeps_the_positions_google_gives_it():
     doc = one_tab(paragraph("a", element("equation", length=3), "b"))
     assert [(unit.text, unit.start, unit.end) for unit in doc.paragraphs[0].units] == [
         ("a", 1, 2), ("⟦equation⟧", 2, 5), ("b", 5, 6)]
+
+
+def test_the_character_google_puts_for_a_thing_that_is_not_text_is_a_mark():
+    """U+E907 in a text run; another private-use character is a character of the text."""
+    doc = one_tab(paragraph("a\ue907b\uf0a3", text("\ue907", bold=True)))
+    units = doc.paragraphs[0].units
+    assert [(unit.text, unit.start, unit.end, unit.mark, unit.style) for unit in units] == [
+        ("a", 1, 2, False, {}), ("⟦object⟧", 2, 3, True, {}), ("b", 3, 4, False, {}), ("\uf0a3", 4, 5, False, {}),
+        ("⟦object⟧", 5, 6, True, {"bold": True})]
+    assert doc.lines[3] == "1-7 [body] a⟦object⟧b\uf0a3⟦object⟧"
 
 
 def test_a_character_outside_the_basic_plane_is_one_unit_of_two_positions():
@@ -463,6 +511,14 @@ def test_document_order_and_the_table_of_contents():
     assert [each.segment for each in doc.paragraphs if each.tab == "t.0"][-4:] == ["h.1", "f.1", "f.1", "fn.1"]
 
 
+def test_footnotes_come_in_the_order_the_body_refers_to_them():
+    doc = one_tab(paragraph("a", footnote("fn.z", 1)), table([paragraph("b", footnote("fn.a", 2))]), "c",
+                  footnotes={"fn.a": [" second"], "fn.z": [" first"]})
+    assert doc.lines[-4:] == ("--- footnote 1 fn.z ---", "0-7 [body]  first",
+                              "--- footnote 2 fn.a ---", "0-8 [body]  second")
+    assert [each.segment for each in doc.paragraphs][-2:] == ["fn.z", "fn.a"]
+
+
 def test_the_line_ends_that_must_stay():
     doc = one_tab(
         "plain", "before the contents", contents(paragraph("x")), "before a table",
@@ -570,6 +626,17 @@ def test_the_first_line_of_a_part_always_goes_in():
     second = dm.listing(doc, from_line=3)
     assert second["text"] == doc.lines[3] and len(second["text"]) > dm.LIMIT
     assert dm.listing(doc, from_line=4) == {"title": "Made", "text": doc.lines[4], "revision": "rev-1"}
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_a_part_may_be_as_long_as_the_limit_and_no_longer(over):
+    before = len("\n".join(one_tab("", "after").lines[:3])) + 1
+    label = "1-23900 [body] "
+    doc = one_tab("x" * (dm.LIMIT - before - len(label) + over), "after")
+    assert len("\n".join(doc.lines[:4])) == dm.LIMIT + over
+    part = dm.listing(doc)
+    assert part["more"]["from_line"] == (3 if over else 4)
+    assert part["text"] == "\n".join(doc.lines[:part["more"]["from_line"]])
 
 
 def test_the_limit():

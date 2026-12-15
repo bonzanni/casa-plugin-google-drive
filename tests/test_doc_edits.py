@@ -16,6 +16,8 @@ FIXTURES = Path(__file__).parent / "fixtures"
 TS = ("bold,italic,underline,strikethrough,smallCaps,backgroundColor,foregroundColor,fontSize,weightedFontFamily,"
       "baselineOffset,link")
 BOLD, ITALIC = {"bold": True}, {"italic": True}
+LINKED = {"bold": True, "underline": True, "foregroundColor": {"color": {"rgbColor": {"blue": 0.8}}},
+          "link": {"url": "https://a.example/"}}
 BREAK = "⟦line break⟧"
 SKIN, FLAG, OTHER_FLAG = "👍🏽", "🇳🇱", "🇩🇪"
 BLACK_FLAG = "\U0001F3F4"
@@ -234,6 +236,39 @@ CASES = {
     "an addition beside an image alone": (
         one(paragraph(image("kix.i"))), [change("⟦image kix.i⟧", "⟦image kix.i⟧ The plan")],
         one(paragraph(image("kix.i"), " The plan"))),
+    "an old symbol and a control character that stay": (
+        one("\uf0a3 old \x07 end"), [change("\uf0a3 old \x07 end", "\uf0a3 new \x07 end")], one("\uf0a3 new \x07 end")),
+    "after a link, the look of the passage's text after it": (
+        one(paragraph("see ", text("here", **LINKED), text(" now", italic=True))), [change("here now", "here, now")],
+        one(paragraph("see ", text("here", **LINKED), text(", now", italic=True)))),
+    "after a link, its look without what makes it a link": (
+        one(paragraph("see ", text("here", **LINKED), text(" now", italic=True))), [change("here", "here too")],
+        one(paragraph("see ", text("here", **LINKED), text(" too", bold=True), text(" now", italic=True)))),
+    "after a link that ends its paragraph": (
+        one(paragraph("see ", text("here", **LINKED))), [change("see here", "see here.")],
+        one(paragraph("see ", text("here", **LINKED), text(".", bold=True)))),
+    "between two links": (
+        one(paragraph(text("one.", **LINKED), text("two", **{**LINKED, "link": {"url": "https://b.example/"}}))),
+        [change("one.two", "one. Or two")],
+        one(paragraph(text("one.", **LINKED), text(" Or ", bold=True),
+                      text("two", **{**LINKED, "link": {"url": "https://b.example/"}})))),
+    "after a link, before a chip": (
+        one(paragraph(text("here", **LINKED), person("Jo"))), [change("here⟦person: Jo⟧", "here: ⟦person: Jo⟧")],
+        one(paragraph(text("here", **LINKED), text(": ", bold=True), person("Jo")))),
+    "before a link": (
+        one(paragraph("see ", text("here", **LINKED))), [change("here", "right here")],
+        one(paragraph("see ", text("right ", bold=True), text("here", **LINKED)))),
+    "between marks, the nearest text a link": (
+        one(paragraph(text("here", **LINKED), person("A"), person("B"))),
+        [change("here⟦person: A⟧⟦person: B⟧", "here⟦person: A⟧ and ⟦person: B⟧")],
+        one(paragraph(text("here", **LINKED), person("A"), text(" and ", bold=True), person("B")))),
+    "inside a link": (
+        one(paragraph("see ", text("the plan here", **LINKED))),
+        [change("the", "the new"), change("plan here", "plan right here")],
+        one(paragraph("see ", text("the new plan right here", **LINKED)))),
+    "inside a link, from its second half": (
+        one(paragraph("see ", text("the plan", **LINKED))), [change("plan", "new plan")],
+        one(paragraph("see ", text("the new plan", **LINKED)))),
     "a soft line break": (
         one("ABC\x0bD"), [change(f"ABC{BREAK}D", f"XYZ{BREAK}E")], one("XYZ\x0bE")),
     "a soft line break left out, another added": (
@@ -293,6 +328,17 @@ def test_a_tab_is_named_and_the_others_are_left():
     after = dm.read(applied(before, plan.requests))
     assert [each.text for each in after.paragraphs] == ["same here", "other here", "same"]
     assert plan.result == {"places_changed": 1, "changed": [{"tab": "Two", "text": "other here"}]}
+
+
+NO_TAB = 'The document has no tab "t.9". Its tabs: "One" (t.0), "Two" (t.1).'
+
+
+def test_a_tab_the_document_does_not_have_is_refused_with_the_tabs_there_are():
+    before = made(tab("t.0", "One", "same here"), tab("t.1", "Two", "x"))
+    with pytest.raises(de.DocRefused) as refused:
+        de.find(dm.read(before), "same", tab="t.9")
+    assert str(refused.value) == NO_TAB
+    assert refusal(before, change("same", "other"), tab="t.9") == f"Replacement 1: {NO_TAB} Nothing was changed."
 
 
 # --- what is found ---
@@ -402,6 +448,10 @@ REFUSALS = {
         ["x"], [change("x", "y\uf0a3")],
         "Replacement 1: new_text: Google leaves out this character without a word: U+F0A3. Use an ordinary one."
         " Nothing was changed."),
+    "an old symbol that would be taken out and put in again": (
+        ["a \uf0a3 b"], [change("a \uf0a3 b", "x \uf0a3 y")],
+        "Replacement 1: new_text: Google leaves out this character without a word: U+F0A3. Use an ordinary one."
+        " Nothing was changed."),
     "a mark left out": ([CHIPS], [change(CHIPS_SHOWN, "a b ⟦image kix.i⟧ c")],
                         marks_say("⟦person: Jo⟧, ⟦image kix.i⟧")),
     "all marks left out": ([CHIPS], [change(CHIPS_SHOWN, "")], marks_say("⟦person: Jo⟧, ⟦image kix.i⟧")),
@@ -486,6 +536,13 @@ def test_several_places_are_each_listed_with_what_is_around_them():
     assert '\n- footnote: "a term"\n' in refusal(numbered, change("term", "period"))
 
 
+def test_without_every_the_advice_is_to_give_more_words():
+    with pytest.raises(de.DocRefused) as refused:
+        de.find(dm.read(one("a term", "term")), "term")
+    assert str(refused.value) == ('"term" occurs 2 times:\n- "a term"\n- "term"\n'
+                                  "Give more of the words around it.")
+
+
 def test_at_most_ten_places_are_listed():
     words = refusal(one(*["term"] * 12), change("term", "period"))
     assert words.count('\n- "term"') == 10
@@ -550,7 +607,7 @@ def test_one_look_spaces_aside_or_no_new_text_says_nothing(old, new):
 
 # --- random documents and replacements, against the rules stated a second time, over words that are known as words ---
 
-LOOKS = ({}, BOLD, ITALIC, {"bold": True, "fontSize": {"magnitude": 9, "unit": "PT"}})
+LOOKS = ({}, BOLD, ITALIC, {"bold": True, "fontSize": {"magnitude": 9, "unit": "PT"}}, LINKED)
 SIGNS = (" ", " ", " ", "\u00a0", ",", ".", "“", "”", "’", "'", '"', "👍", SKIN, FLAG, OTHER_FLAG, ENGLAND, BLACK_FLAG,
          "\U0001F3F3\ufe0f\u200d\U0001F308", "\x0b")
 MARKS = {"⟦person: Jo⟧": person("Jo"), "⟦person: Li’s⟧": person("Li’s"), "⟦image kix.i⟧": image("kix.i"),
@@ -696,7 +753,7 @@ class RandomDocument:
                 pieces.append([])
             else:
                 pieces[-1].append(token)
-        if new and expected(line["tokens"][first:last], written, pieces) == line["tokens"][first:last]:
+        if new and expected(line, first, last, pieces, written) == line["tokens"][first:last]:
             return None         # nothing differs, which is refused
         line["edits"].append((first, last, pieces, written))
         return change(old, "".join(new).replace("\x0b", BREAK))
@@ -722,7 +779,7 @@ class RandomDocument:
         for first, last, pieces, written in sorted(line["edits"], reverse=True):
             if pieces == [[]] and (first, last) == (0, len(line["tokens"])) and not stays:
                 return []
-            tokens = tokens[:first] + expected(tokens[first:last], written, pieces) + tokens[last:]
+            tokens = tokens[:first] + expected(line, first, last, pieces, written) + tokens[last:]
         split = [[]]
         for token, looks in tokens:
             if token == "\n":
@@ -744,14 +801,20 @@ def parts(tokens):
         [MARKS[token]] if token in MARKS else [text(character, **look) for character, look in zip(token, looks)])]
 
 
-def expected(old, written, pieces):
+def expected(line, first, last, pieces, written):
     """A passage's tokens after its replacement: between two marks, what both ends share stays as it is, and the rest
     of the new has one look."""
+    def look(at, edge):
+        token, looks = line["tokens"][at] if 0 <= at < len(line["tokens"]) else ("", [{}])
+        return {} if token in MARKS else looks[edge]
+
+    old, left, after = line["tokens"][first:last], look(first - 1, -1), look(last, 0)
     found, pieces, stretch = [], list(pieces), []
     for (token, looks), wrote in [*zip(old, written), ((None, None), None)]:
         if token in MARKS or token is None:
-            found += expected_stretch(stretch, pieces.pop(0), old, found)
-            stretch = []
+            nearest = nearest_look(old, sum(each in MARKS for each, _ in found))
+            found += expected_stretch(stretch, pieces.pop(0), left, {} if token else after, nearest)
+            stretch, left = [], {}
             if token:
                 found.append((token, looks))
         else:
@@ -760,7 +823,8 @@ def expected(old, written, pieces):
     return found
 
 
-def expected_stretch(stretch, new, old, before):
+def expected_stretch(stretch, new, left, right, nearest):
+    """`left`, `right`: the looks of what stands on either side of the stretch, a mark having none."""
     new, head, tail = list(new), [], []
     while stretch and new and new[0] in (stretch[0][0], stretch[0][2]):
         head.append(stretch.pop(0)[:2])
@@ -772,12 +836,11 @@ def expected_stretch(stretch, new, old, before):
         return head + tail
     if stretch:
         look = next((looks[0] for token, looks, _ in stretch if is_word(token)), stretch[0][1][0])
-    elif head:
-        look = head[-1][1][-1]
-    elif tail:
-        look = tail[0][1][0]
     else:
-        look = nearest_look(old, sum(token in MARKS for token, _ in before))
+        left, right = head[-1][1][-1] if head else left, tail[0][1][0] if tail else right
+        look = left if head else right if tail else nearest
+        if look == LINKED and not left == right == LINKED:      # beside the link, not in it
+            look = right if head and tail else BOLD             # what is left of LINKED without its link
     return head + [(token, [look] * len(token)) for token in new] + tail
 
 
