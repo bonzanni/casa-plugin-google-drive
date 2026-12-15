@@ -190,9 +190,10 @@ def test_a_workbook_within_the_limit_is_shown_as_it_came(name):
     assert got == answer["content"] and len(served(got)) <= LIMIT
 
 
-def test_a_workbook_over_the_limit_gives_its_size_and_how_to_narrow():
+def test_a_workbook_over_the_limit_gives_its_size_as_served_and_how_to_narrow():
     content = {"properties": {"title": "é" * 30_000}}
-    size = len(json.dumps(content, ensure_ascii=False))
+    size = len(served(content))
+    assert size == len(json.dumps(content, ensure_ascii=False)) + sheets.ROOM
     assert sheets.shown_workbook({"content": content}) == {
         "too_long": size,
         "how_to_narrow": f"Nothing is shown because the answer has {size} characters and at most 24000 fit. Ask for"
@@ -206,7 +207,10 @@ def test_a_workbook_is_measured_as_it_is_served():
         return content
     fits = of_size(LIMIT - sheets.ROOM)
     assert sheets.shown_workbook({"content": fits}) == fits and len(served(fits)) == LIMIT
-    assert "too_long" in sheets.shown_workbook({"content": of_size(LIMIT)})
+    # One character over: the size it gives is that of the text it would have served, so it never reads as fitting.
+    over = sheets.shown_workbook({"content": of_size(LIMIT - sheets.ROOM + 1)})
+    assert over["too_long"] == LIMIT + 1
+    assert f"has {LIMIT + 1} characters and at most {LIMIT} fit" in over["how_to_narrow"]
 
 
 # ── check_edits ─────────────────────────────────────────────────────────────────────────────────
@@ -415,13 +419,14 @@ def test_several_deletions_and_a_replacement_give_one_note_on_history():
 
 @pytest.mark.parametrize("a1, place", [("B3", (2, 1)), ("$B$3", (2, 1)), ("$B3", (2, 1)), ("B$3", (2, 1)),
                                        ("A1", (0, 0)), ("Z1", (0, 25)), ("AA10", (9, 26)), ("AZ2", (1, 51)),
-                                       ("BA2", (1, 52)), ("ZZZ1000000", (999_999, 18_277))])
+                                       ("BA2", (1, 52)), ("ZZZ1000000", (999_999, 18_277)), ("b3", (2, 1)),
+                                       ("$aa$10", (9, 26)), ("zZ1", (0, 701))])
 def test_a_cell_is_its_row_and_column_from_zero(a1, place):
     assert sheets.cell(a1) == place
 
 
-@pytest.mark.parametrize("a1", ["B", "3", "B3:C4", "B0", "B03", "", "3B", "T1!B3", " B3", "B3 ", "b3", "$$B3", "B-3",
-                                "Ｂ3", "B３", "B1３"])
+@pytest.mark.parametrize("a1", ["B", "3", "B3:C4", "B0", "B03", "", "3B", "T1!B3", " B3", "B3 ", "$$B3", "B-3",
+                                "Ｂ3", "B３", "B1３", "ｂ3", "\u212a3"])
 def test_anything_but_one_cell_is_refused(a1):
     with pytest.raises(SheetRefused) as raised:
         sheets.cell(a1)

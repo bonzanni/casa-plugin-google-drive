@@ -37,6 +37,9 @@ DRIVE_CALLS = {
     "download_file": dict(fileId=FILE_ID),
     "send_file_to_chat": dict(fileId=FILE_ID),
     "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
+    # Sheets
+    "get_values": dict(spreadsheetId=FILE_ID, range="A1:C5"),
+    "get_spreadsheet": dict(spreadsheetId=FILE_ID),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data"}
 # The tools that ask neither Google nor the sign-in.
@@ -51,6 +54,14 @@ WRITE_CALLS = {
     "update_files": dict(items=[dict(fileId=FILE_ID, title="Renamed.md")]),
     "copy_file": dict(fileId=FILE_ID),
     "trash_file": dict(fileId=FILE_ID),
+    # Sheets
+    "update_values": dict(spreadsheetId=FILE_ID, range="A1", values=[["x"]]),
+    "append_values": dict(spreadsheetId=FILE_ID, range="A1", values=[["x"]]),
+    "update_formulas": dict(spreadsheetId=FILE_ID, range="A1", formulas=[["=1"]]),
+    "insert_dimension": dict(spreadsheetId=FILE_ID, sheetId=0, dimension="ROWS", startIndex=0, endIndex=1),
+    "batch_clear_values": dict(spreadsheetId=FILE_ID, ranges=["A1"]),
+    "copy_sheet_to_another_spreadsheet": dict(spreadsheetId=FILE_ID, sheetId=0, destinationSpreadsheetId=FILE_ID),
+    "update_spreadsheet": dict(spreadsheetId=FILE_ID, requests=[{"addSheet": {}}]),
 }
 # The two sharing tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_server_sharing.py.
 SHARE_CALLS = {

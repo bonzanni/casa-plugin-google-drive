@@ -53,7 +53,16 @@
       "mcp__plugin_google-drive_google-drive__allow_reading",
       "mcp__plugin_google-drive_google-drive__describe_edits",
       "mcp__plugin_google-drive_google-drive__add_comment_reply",
-      "mcp__plugin_google-drive_google-drive__resolve_comment_thread"
+      "mcp__plugin_google-drive_google-drive__resolve_comment_thread",
+      "mcp__plugin_google-drive_google-drive__get_values",
+      "mcp__plugin_google-drive_google-drive__get_spreadsheet",
+      "mcp__plugin_google-drive_google-drive__update_values",
+      "mcp__plugin_google-drive_google-drive__append_values",
+      "mcp__plugin_google-drive_google-drive__update_formulas",
+      "mcp__plugin_google-drive_google-drive__insert_dimension",
+      "mcp__plugin_google-drive_google-drive__batch_clear_values",
+      "mcp__plugin_google-drive_google-drive__copy_sheet_to_another_spreadsheet",
+      "mcp__plugin_google-drive_google-drive__update_spreadsheet"
     ],
     "profiles": {
       "read": [
@@ -69,7 +78,9 @@
         "download_file",
         "send_file_to_chat",
         "allow_reading",
-        "describe_edits"
+        "describe_edits",
+        "get_values",
+        "get_spreadsheet"
       ],
       "edit": [
         "search_files",
@@ -95,7 +106,16 @@
         "add_comment_reply",
         "resolve_comment_thread",
         "allow_reading",
-        "describe_edits"
+        "describe_edits",
+        "get_values",
+        "get_spreadsheet",
+        "update_values",
+        "append_values",
+        "update_formulas",
+        "insert_dimension",
+        "batch_clear_values",
+        "copy_sheet_to_another_spreadsheet",
+        "update_spreadsheet"
       ]
     },
     "protectedTools": [
@@ -226,6 +246,33 @@
           "result": "safe"
         },
         "resolve_comment_thread": {
+          "result": "safe"
+        },
+        "get_values": {
+          "result": "safe"
+        },
+        "get_spreadsheet": {
+          "result": "safe"
+        },
+        "update_values": {
+          "result": "safe"
+        },
+        "append_values": {
+          "result": "safe"
+        },
+        "update_formulas": {
+          "result": "safe"
+        },
+        "insert_dimension": {
+          "result": "safe"
+        },
+        "batch_clear_values": {
+          "result": "safe"
+        },
+        "copy_sheet_to_another_spreadsheet": {
+          "result": "safe"
+        },
+        "update_spreadsheet": {
           "result": "safe"
         }
       }

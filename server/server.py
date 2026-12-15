@@ -6,6 +6,7 @@ import inspect
 import mimetypes
 import os
 import secrets
+import sys
 import tempfile
 from pathlib import Path
 from typing import Annotated, Callable, Literal, NamedTuple
@@ -24,6 +25,7 @@ import content
 import drive_shape
 import outcomes
 import raw_edits
+import sheets_tools
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
@@ -1338,6 +1340,9 @@ async def resolve_comment_thread(
     arguments = {"fileId": fileId, "commentId": commentId, "operation": operation}
     what = "Resolving the comment thread" if operation == "RESOLVE" else "Reopening the comment thread"
     return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId)
+
+
+sheets_tools.register(sys.modules[__name__])
 
 
 def main() -> None:

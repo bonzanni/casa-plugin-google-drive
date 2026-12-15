@@ -37,6 +37,7 @@ from drive_shape import METADATA_ARGS
 from file_bytes import FALLBACK_NOTE, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed
 from helpers import run
 from test_file_bytes import ALLOW_ONCE, CLI_DOWNLOADED, ERR, NOT_FOUND, OUT, Rig, flags, serves
+from test_server_reads import DRIVE_READERS
 
 HERE = Path(__file__).parent
 MAX = casa_handoff.MAX_FILE_BYTES
@@ -1026,7 +1027,9 @@ def test_allow_reading_takes_what_the_relayed_read_gave(served, fake):
     ("read_file_content", {}, "The arguments do not fit read_file_content, so nothing was asked or read:"),
     ("download_file", {"fileId": 5}, "The arguments do not fit download_file, so nothing was asked or read:"),
 ])
-def test_allow_reading_refuses_before_any_call(served, fake, rig_of, tool, arguments, said):
+def test_allow_reading_refuses_before_any_call(served, fake, rig_of, tool, arguments, said, monkeypatch):
+    # Drive's readers: the stages' own readers are named by their own tests.
+    monkeypatch.setattr(server, "_READERS", {name: server._READERS[name] for name in DRIVE_READERS})
     rig = cli(rig_of)
     with pytest.raises(ValueError) as refused:
         allowed(tool, arguments)

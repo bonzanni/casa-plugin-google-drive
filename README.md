@@ -91,6 +91,9 @@ The seven marked ⚠️ are protected: each call needs your tap in Casa.
 | `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
+| `get_values`, `get_spreadsheet` | A Google Sheet's cells as they show; its tabs, or what each cell holds |
+| `update_values`, `append_values`, `update_formulas` | Write values, add rows, write formulas in a Sheet |
+| `insert_dimension`, `batch_clear_values`, `copy_sheet_to_another_spreadsheet`, `update_spreadsheet` | Insert rows or columns, clear cells, copy a tab; a Sheet's structure and looks |
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
 | `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment on any file; resolve or reopen a comment thread |

@@ -23,7 +23,7 @@ PROTECTED = DRIVE_PROTECTED | SHEETS_PROTECTED | DOCS_PROTECTED
 DRIVE_READ = {"search_files", "list_recent_files", "get_file_metadata", "get_file_permissions", "list_file_revisions",
               "list_shared_drives", "get_shared_drive_metadata", "get_folder_tree", "read_file_content",
               "download_file", "send_file_to_chat", "allow_reading", "describe_edits"}
-SHEETS_READ: set[str] = set()
+SHEETS_READ = {"get_values", "get_spreadsheet"}
 DOCS_READ: set[str] = set()
 READ = DRIVE_READ | SHEETS_READ | DOCS_READ
 

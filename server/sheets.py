@@ -53,7 +53,7 @@ _GRID_FIELDS = ["sheets.properties.sheetId", "sheets.properties.title", "sheets.
                 "sheets.data.rowData.values.effectiveFormat.numberFormat"]
 
 _FIRST_CELL = re.compile(r"(\$?[A-Za-z]*\$?)([0-9]+)(.*)", re.DOTALL)
-_CELL = re.compile(r"\$?([A-Z]+)\$?([1-9][0-9]*)")
+_CELL = re.compile(r"\$?([A-Za-z]+)\$?([1-9][0-9]*)")
 
 
 class SheetRefused(ValueError):
@@ -133,11 +133,12 @@ def workbook_fields(include_grid: bool) -> list[str]:
 
 
 def shown_workbook(answer: dict) -> dict:
-    """get_spreadsheet's `content` as it came within LIMIT; over it, only its size and how to narrow the request."""
+    """get_spreadsheet's `content` as it came within LIMIT; over it, only its size as it would have been served (the
+    third-party line included, as LIMIT counts it) and how to narrow the request."""
     content = answer["content"]
     if _fits(content):
         return content
-    size = len(json.dumps(content, ensure_ascii=False))
+    size = len(json.dumps(content, ensure_ascii=False)) + ROOM
     return {"too_long": size, "how_to_narrow": TOO_LONG.format(size=size, limit=LIMIT)}
 
 
@@ -221,12 +222,12 @@ def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
 
 
 def cell(a1: str) -> tuple[int, int]:
-    """One cell in A1 notation, `B3` or `$B$3`, as its row and column counted from zero; else SheetRefused."""
+    """One cell in A1 notation, `B3`, `b3` or `$B$3`, as its row and column counted from zero; else SheetRefused."""
     named = _CELL.fullmatch(a1)
     if named is None:
         raise SheetRefused(NOT_A_CELL.format(a1=json.dumps(a1, ensure_ascii=False)))
     letters, row = named.groups()
     column = 0
-    for letter in letters:
+    for letter in letters.upper():
         column = column * 26 + ord(letter) - ord("A") + 1
     return int(row) - 1, column - 1
