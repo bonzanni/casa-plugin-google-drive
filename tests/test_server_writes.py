@@ -757,6 +757,11 @@ def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(serve
     assert done("create_file", title="Empty", textContent="", contentMimeType=GOOGLE_DOC)["fileSize"] == "0"
     ((_, arguments, _),) = sent(fake)
     assert (arguments["textContent"], arguments["contentMimeType"]) == ("", GOOGLE_DOC)
+    # Google makes the Doc, and its receipt names its own size, not the 0 bytes sent (seen live).
+    fake.calls.clear()
+    fake.answers["create_file"] = dict(CONVERTED, fileSize="1")
+    got = done("create_file", title="empty-doc", textContent="", contentMimeType=GOOGLE_DOC)
+    assert (got["fileSize"], got["became"]) == ("1", GOOGLE_DOC)
     # Some text still goes by tool call.
     fake.calls.clear()
     fake.answers["create_file"] = dict(CREATED, fileSize="1")

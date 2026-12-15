@@ -161,6 +161,7 @@ class FileBytes:
     async def create(self, *, title: str, parent_id: str, mime_type: str, convert: bool,
                      data: bytes) -> tuple[Written, str]:
         """A new file with these bytes. The text is the reason the tool call carried it, "" when the CLI did."""
+        google_file_asked = convert or _is_google_type(mime_type)
         build, reason = await self.route()
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -170,9 +171,9 @@ class FileBytes:
                     return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
                 mime_type = mime_type.lower()           # Google's own spelling of its type
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
-            return await self._call_write("create_file", arguments, len(data), convert), reason
+            return await self._call_write("create_file", arguments, len(data), google_file_asked), reason
         return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
-                                  len(data), convert), ""
+                                  len(data), google_file_asked), ""
 
     async def revise(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> tuple[Written, str]:
         """A new revision of a file with these bytes. The text is as for `create`."""
@@ -201,7 +202,7 @@ class FileBytes:
         if size > TOOL_CALL_UPLOAD_LIMIT:
             return _too_large(UPLOAD_LIMIT_TEXT.format(size=size))
         arguments = {**_new_file(title, parent_id, mime_type, convert), "textContent": text}
-        return await self._call_write("create_file", arguments, size, convert)
+        return await self._call_write("create_file", arguments, size, convert or _is_google_type(mime_type))
 
     async def revise_text(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> Written:
         if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -336,7 +337,8 @@ def _new_file(title: str, parent_id: str, mime_type: str, convert: bool) -> dict
 
 
 def _is_google_type(mime_type: str) -> bool:
-    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive."""
+    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive. Asking for one
+    asks Google to make a Google file, as converting does: its size is not the bytes sent (see `outcomes`)."""
     return drive_shape.is_google_file(mime_type.lower())
 
 

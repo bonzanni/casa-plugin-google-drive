@@ -406,6 +406,7 @@ def test_an_unconverted_create_is_done_only_at_the_size_sent(rig):
 CREATES = ["a handoff file by the CLI", "a handoff file by tool call", "text"]
 # What Google answers to a create it was asked to convert: (its receipt, the outcome, the words).
 KEPT_BINARY = {**CREATED, "mimeType": "application/octet-stream"}
+MIXED_DOC = "Application/VND.Google-Apps.Document"     # MIME types are case-insensitive
 ASKED_TO_CONVERT = {
     "it became a Google file": (CONVERTED, Outcome.DONE, ""),
     "it became a Google file and no size is named": (
@@ -419,22 +420,25 @@ ASKED_TO_CONVERT = {
 }
 
 
-def created_as(rig_of, how: str, receipt: dict, convert: bool) -> tuple[Rig, Written]:
-    """A create of 35 bytes sent `how`, to which Google answers `receipt`."""
+def created_as(rig_of, how: str, receipt: dict, convert: bool, mime_type: str | None = None,
+               data: bytes = CURRENT) -> tuple[Rig, Written]:
+    """A create of `data` (35 bytes) sent `how`, to which Google answers `receipt`."""
+    typed = {"mime_type": mime_type} if mime_type else {}
     if how == "a handoff file by the CLI":
         rig = rig_of()
         rig.known()
         rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
-        written, why = create(rig, CURRENT, convert=convert)
-        assert why == "" and (rig.seen / "uploaded").read_bytes() == CURRENT
+        written, why = create(rig, data, convert=convert, **typed)
+        assert why == "" and (rig.seen / "uploaded").read_bytes() == data
     else:
         rig = no_build(rig_of, NO_PLATFORM)
         rig.google.answers["create_file"] = [receipt]
         if how == "text":
-            written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT, mime_type="text/markdown",
-                                                        convert=convert, text=CURRENT.decode()))
+            written = run(lambda: rig.files.create_text(title="Draft.md", parent_id=PARENT,
+                                                        mime_type=mime_type or "text/markdown", convert=convert,
+                                                        text=data.decode()))
         else:
-            written, why = create(rig, CURRENT, convert=convert)
+            written, why = create(rig, data, convert=convert, **typed)
             assert why == NO_PLATFORM
     return rig, written
 
@@ -465,6 +469,27 @@ def test_a_create_not_asked_to_convert_is_held_to_its_size_whatever_it_became(ri
     assert written.words == "The file's size reads 1 bytes and 35 were sent." and written.go_on is True
     rig, written = created_as(rig_of, how, KEPT_BINARY, convert=False)
     assert (written.outcome, written.receipt) == (Outcome.DONE, KEPT_BINARY)
+
+
+# An empty create of a Google type never goes by the CLI.
+@pytest.mark.parametrize("how,data", [pytest.param(how, data, id=f"{how}, {'empty' if not data else '35 bytes'}")
+                                      for how in CREATES for data in (CURRENT, b"")
+                                      if data or how != "a handoff file by the CLI"])
+def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how, data):
+    """Asking for a Google type asks Google to make a Google file, whose size is never the bytes sent (seen
+    live: an empty Doc's receipt named 1 byte). Unless Google kept the content as it came."""
+    receipt = dict(CONVERTED, fileSize="1")
+    for mime_type in (drive_shape.GOOGLE_DOC, MIXED_DOC):
+        rig, written = created_as(rig_of, how, receipt, convert=False, mime_type=mime_type, data=data)
+        assert (written.outcome, written.receipt) == (Outcome.DONE, receipt)
+    # What came back is no Google file: it is held to the size, as anything that is not one.
+    rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False,
+                              mime_type=drive_shape.GOOGLE_DOC, data=data)
+    assert written.outcome is Outcome.NOT_CONFIRMED
+    assert written.words == f"The file's size reads 6 bytes and {len(data)} were sent."
+    # Not a Google type: a size mismatch is still not confirmed.
+    rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False, data=data or b"x")
+    assert written.outcome is Outcome.NOT_CONFIRMED
 
 
 def test_an_upload_reads_the_plugins_copy_not_the_handoff_path(rig, tmp_path):
@@ -1069,9 +1094,6 @@ def test_an_empty_handoff_file_without_a_build_is_not_done_before_any_call(rig_o
     assert rig.google.calls == [("create_file", {
         "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_SHEET,
         "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
-
-
-MIXED_DOC = "Application/VND.Google-Apps.Document"     # MIME types are case-insensitive
 
 
 @pytest.mark.parametrize("cli", ["available", "unavailable"])
