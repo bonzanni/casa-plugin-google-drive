@@ -1199,6 +1199,8 @@ CARD_SUMMARIES = {
     "share_file_by_link": ('Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
                            ' as {role}'),
     "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+    "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
+    "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
 }
 # The place of a file in no folder, or at the top of My Drive.
 MY_DRIVE = "My Drive"
@@ -1274,6 +1276,68 @@ async def share_file_by_link(
     written = await _call_write("share_file", arguments, write="share_file_by_link")
     return await _finish(written, what="Sharing the file by link", target_id=fileId,
                          more={"note": AT_LEAST.format(role=role)})
+
+
+# ── Comments, behind a tap ─────────────────────────────────────────────────────────────────────
+#
+# A reply to a comment thread, and resolving or reopening one, on any Drive file: Google's two Drive tools under
+# Google's names, each one of Casa's protected tools, so Google's prompt is answered once (design B§5). The title on
+# the card is checked against the file just before the write (guard 4, as for a share); the folder is not asked for,
+# because a comment reaches only people who already have the file. Done only on the write's own receipt (guard 3),
+# and a write that is not confirmed is never sent again.
+
+TITLE_CHANGED = 'the file is now "{title}", not what was approved, so {nothing}. Read it again and ask again.'
+IN_THE_BIN = "the file is in the bin, so {nothing}."
+NO_REPLY = "no reply was sent"
+THREAD_AS_IT_WAS = "the thread was left as it was"
+
+D_COMMENTED_FILE_ID = GOOGLE_ARGUMENTS["add_comment_reply"]["fileId"]
+D_COMMENT_ID = "The ID of the comment thread: its commentId, as read_file_content with includeComments gave it."
+D_COMMENTED_TITLE = ("The file's title, exactly as read (get_file_metadata or read_file_content). The approval card"
+                     " shows it, and nothing is done if the file's title is now another.")
+
+
+async def _titled(fileId: str, current_title: str, nothing: str) -> FileFacts:
+    """The file as the card names it, read now. Refused when it is in the bin, or its title, compared exactly, is
+    another; the refusal says `nothing`, what was not done."""
+    facts = await _facts(fileId)
+    if facts.trashed:
+        _refuse(IN_THE_BIN.format(nothing=nothing))
+    if facts.title != current_title:
+        _refuse(TITLE_CHANGED.format(title=facts.title, nothing=nothing))
+    return facts
+
+
+@_tool
+async def add_comment_reply(
+        fileId: Annotated[str, Field(description=D_COMMENTED_FILE_ID)],
+        commentId: Annotated[str, Field(description=D_COMMENT_ID)],
+        replyContent: Annotated[str, Field(description=(
+            "The plain text of the reply, not empty. The approval card shows it."))],
+        current_title: Annotated[str, Field(description=D_COMMENTED_TITLE)]) -> str:
+    """Reply to a comment thread on a Drive file: a Google Doc, a Sheet or any other file. Protected: requires the user's tap-approval. commentId comes from read_file_content with includeComments. Google may mail people who follow the thread. Nothing is sent unless the file still has current_title and is not in the bin. The result is Google's receipt for the reply (its postId) with status "done"; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" sent no reply. One that begins "Not confirmed:" may have added it: read the comments again before trying again, or the reply may be there twice."""
+    with _nothing_sent():
+        _signin.require()
+        await _titled(fileId, current_title, NO_REPLY)
+    arguments = {"fileId": fileId, "commentId": commentId, "replyContent": replyContent}
+    return await _finish(await _call_write("add_comment_reply", arguments), what="Replying to the comment",
+                         target_id=fileId)
+
+
+@_tool
+async def resolve_comment_thread(
+        fileId: Annotated[str, Field(description=D_COMMENTED_FILE_ID)],
+        commentId: Annotated[str, Field(description=D_COMMENT_ID)],
+        operation: Annotated[Literal["RESOLVE", "REOPEN"], Field(description=(
+            "RESOLVE to resolve the thread, REOPEN to open a resolved one again."))],
+        current_title: Annotated[str, Field(description=D_COMMENTED_TITLE)]) -> str:
+    """Resolve a comment thread on a Drive file (operation RESOLVE), or open a resolved one again (REOPEN): a Google Doc, a Sheet or any other file. Protected: requires the user's tap-approval. commentId comes from read_file_content with includeComments. Google may mail people who follow the thread. Nothing is changed unless the file still has current_title and is not in the bin. The result has status "done"; outside says who can open the file when people outside the organisation can. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have changed the thread: read the comments again before trying again."""
+    with _nothing_sent():
+        _signin.require()
+        await _titled(fileId, current_title, THREAD_AS_IT_WAS)
+    arguments = {"fileId": fileId, "commentId": commentId, "operation": operation}
+    what = "Resolving the comment thread" if operation == "RESOLVE" else "Reopening the comment thread"
+    return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId)
 
 
 def main() -> None:

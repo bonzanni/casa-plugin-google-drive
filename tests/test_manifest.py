@@ -14,7 +14,8 @@ from test_served_tools import SERVED
 
 ROOT = Path(__file__).resolve().parent.parent
 # One set per stage: a stage adds its tools to its own sets.
-DRIVE_PROTECTED = {"share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data"}
+DRIVE_PROTECTED = {"share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data",
+                   "add_comment_reply", "resolve_comment_thread"}
 SHEETS_PROTECTED: set[str] = set()
 DOCS_PROTECTED: set[str] = set()
 PROTECTED = DRIVE_PROTECTED | SHEETS_PROTECTED | DOCS_PROTECTED
@@ -104,7 +105,7 @@ def test_every_tool_has_a_result_contract():
 
 
 def test_each_card_is_one_casa_can_fill():
-    """The three tools this server taps carry the server's own summaries; every summary fits Casa's 200
+    """The tools this server taps carry the server's own summaries; every summary fits Casa's 200
     characters and names only arguments every call gives."""
     summaries = {entry["name"]: entry["summary"] for entry in _manifest()["casa"]["protectedTools"]}
     assert {name: summaries[name] for name in server.CARD_SUMMARIES} == server.CARD_SUMMARIES
