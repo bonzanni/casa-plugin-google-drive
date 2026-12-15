@@ -20,8 +20,9 @@ VALUES = ("Google Sheets would change this text as if it were typed (a leading z
 FORMULAS = ("A formula starts with =, and these do not: {places}. Google would store them as plain values and report"
             " success. Use update_values for values; an empty text clears a cell and null leaves it as it is. Nothing"
             " was sent.")
-ONE_ROW = ("The first row of this range is too long to show. Ask for fewer columns; a cell too long to show by itself"
-           " comes only with the whole sheet: download_file as CSV or XLSX.")
+ONE_ROW = ("The first row of this range is too long to show here. Ask for fewer columns, or for that row alone:"
+           " {one_row}. A cell too long to come even by itself comes only with the whole sheet: download_file as CSV or"
+           " XLSX.")
 HISTORY = "What was deleted can be brought back from the spreadsheet's version history, in Sheets."
 
 
@@ -49,8 +50,9 @@ def test_text_sheets_would_change_is_refused_by_its_place(text):
     assert refused(sheets.check_values, [[text]]) == VALUES.format(places=f"Row 1, column 1 ({json.dumps(text)})")
 
 
-@pytest.mark.parametrize("value", ["1/2", "2026-04-03", "=SUM(1;2)", "0", "0,5", "'0612", "'+31612345678", "0612a",
-                                   "a+1", "12", "", " ", "１２", "0１２", 0, -5, 10.5, True, None])
+@pytest.mark.parametrize("value", ["1/2", "2026-04-03", "=SUM(1;2)", "0", "0,5", "0.50", "001-23", "'0612",
+                                   "'+31612345678", "0612a", "a+1", "12", "", " ", "１２", "0１２", 0, -5, 10.5, True,
+                                   None])
 def test_everything_else_passes(value):
     assert sheets.check_values([[value], ["x", value]]) is None
 
@@ -190,12 +192,13 @@ def test_a_row_too_long_to_show_is_not_shown_and_the_text_leads_on():
     answer = {"range": "'T1'!A1:B2", "values": [["x" * LIMIT, "y"], ["z"]]}
     assert sheets.shown_values(answer) == {
         "range": "'T1'!A1:B2", "values": [],
-        "more": ONE_ROW + " The range goes on: read 'T1'!A2:B2 for the rest."}
+        "more": ONE_ROW.format(one_row="'T1'!A1:B1") + " The range goes on: read 'T1'!A2:B2 for the rest."}
 
 
 def test_a_last_row_too_long_to_show_names_the_ways_out_only():
     answer = {"range": "'T1'!A1:B1", "values": [["x" * LIMIT, "y"]]}
-    assert sheets.shown_values(answer) == {"range": "'T1'!A1:B1", "values": [], "more": ONE_ROW}
+    assert sheets.shown_values(answer) == {"range": "'T1'!A1:B1", "values": [],
+                                           "more": ONE_ROW.format(one_row="'T1'!A1:B1")}
 
 
 def test_one_cell_too_long_in_one_column_is_no_dead_end():
@@ -206,6 +209,26 @@ def test_one_cell_too_long_in_one_column_is_no_dead_end():
     next_range = re.fullmatch(r".* The range goes on: read (.+) for the rest\.", got["more"])[1]
     assert next_range == "'L'!H2:H2"
     assert sheets.shown_values({"range": next_range, "values": [["42"]]}) == {"range": "'L'!H2:H2", "values": [["42"]]}
+
+
+def follow(answer: dict, cells: dict) -> dict:
+    """Every range the text of a row too long names, read from `cells` (range -> rows), and what each gives."""
+    named = re.findall(r"row alone: (.+?)\. A cell|read (.+) for the rest\.", answer["more"])
+    return {place: sheets.shown_values({"range": place, "values": cells[place]})
+            for pair in named for place in pair if place}
+
+
+def test_a_cell_that_fits_by_itself_is_reached_by_following_the_text():
+    """A1 fits alone (the limit to the character) but not beside the text that leads on: the text names that row
+    alone, then the rest, before the export."""
+    answer = {"range": "'L'!A1:A2", "values": [["x" * 23_800], ["42"]]}
+    got = sheets.shown_values(answer)
+    assert got["values"] == []
+    assert got["more"].index("'L'!A1:A1") < got["more"].index("download_file")
+    read = follow(got, {"'L'!A1:A1": [["x" * 23_800]], "'L'!A2:A2": [["42"]]})
+    assert read == {"'L'!A1:A1": {"range": "'L'!A1:A1", "values": [["x" * 23_800]]},
+                    "'L'!A2:A2": {"range": "'L'!A2:A2", "values": [["42"]]}}
+    assert len(server._ok(server._marked(read["'L'!A1:A1"]))) == LIMIT
 
 
 def test_a_long_row_after_short_ones_is_left_for_the_next_read():

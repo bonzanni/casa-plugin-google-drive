@@ -510,6 +510,9 @@ def test_the_value_tools_state_how_sheets_reads_text():
     for tool in ("update_values", "append_values"):
         own = inspect.cleandoc(getattr(sheets_tools, tool).own_doc)
         assert "2026-04-03" in own and "apostrophe" in own and "leading zero" in own, tool
+        # Only digits alone with a leading zero are refused; other text is read as typed.
+        assert "Only text of digits alone with a leading zero (00123, 0612345678)" in own, tool
+        assert '("0.50" becomes 0.5)' in own, tool
     assert "twice" in sheets_tools.append_values.own_doc
     assert "=SUM(1,2)" in sheets_tools.update_formulas.own_doc and "1.2" in sheets_tools.update_formulas.own_doc
 
@@ -646,3 +649,9 @@ def test_the_comment_tool_takes_the_cell_and_the_title_and_says_it_is_behind_a_t
     assert 'One that begins "Not confirmed:" may have' in tool.description
     assert len(tool.description) <= server.DESCRIPTION_LIMIT
     assert server.CARD_SUMMARIES["add_sheet_comment"] == 'Comment on {tab} {cell} in "{current_title}": {content}'
+
+
+def test_get_spreadsheet_says_its_own_fields_replace_the_cells_defaults():
+    own = inspect.cleandoc(sheets_tools.get_spreadsheet.own_doc)
+    assert "fields of your own replace them" in own
+    assert own.index("its number format") < own.index("fields of your own replace them")

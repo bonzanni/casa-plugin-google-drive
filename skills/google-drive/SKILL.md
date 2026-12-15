@@ -97,8 +97,9 @@ says where to read on.
   =SUM(A1;A2), as =SUM(1,2) gives 1.2 in a Dutch or German workbook, with no error. A decimal inside a
   formula is written the workbook's way, or better, put in a cell of its own.
 - **A text that must stay as it is** (a reference, a file number, a code like 1/2) gets an apostrophe in
-  front, or Sheets turns "00123" into 123 and "1/2" into a date. A text with a leading zero or a leading
-  + is refused for that reason.
+  front, or Sheets turns "00123" into 123, "0.50" into 0.5 and "1/2" into a date. Only text of digits
+  alone with a leading zero (00123) and text with a leading + are refused for that reason; other text,
+  such as "001-23", "0612a" or "0.50", is sent and read as typed.
 - **Read back before you report**, and look for #REF!, #NAME? and #VALUE!: what you tell the user comes
   from what the sheet shows then. `get_values` shows results only, and a date can look exactly like a
   text; whether a cell holds a formula, a text or a date is in `get_spreadsheet` with `includeGridData`

@@ -104,7 +104,9 @@ def test_the_skill_and_the_readme_say_where_comments_can_be_read():
 
 # What the texts said before Google Sheets could be edited; none of it holds now.
 SHEETS_BEFORE = ("No change inside a Google Doc or Sheet", "A Google Sheet reads as a description",
-                 "New comments cannot be written", "no new comments")
+                 "New comments cannot be written", "no new comments",
+                 # Only digits alone with a leading zero are refused, not every text that starts with 0.
+                 "A text with a leading zero or a leading + is refused", "refuses digits with a leading zero")
 
 
 def test_the_skill_and_the_readme_tell_sheets_as_they_are():
@@ -115,6 +117,8 @@ def test_the_skill_and_the_readme_tell_sheets_as_they_are():
     assert SHEETS_TOOLS <= named_in(SKILL)
     assert f"{sheets.LIMIT:,} characters" in skill and f"{sheets.LIMIT:,} characters" in readme
     assert "spreadsheet" in SKILL.read_text().split("---")[1]
+    for text in (skill, readme):
+        assert "digits alone with a leading zero" in text and '"0.50"' in text
 
 
 def test_a_comments_card_is_told_apart_by_the_files_link():
