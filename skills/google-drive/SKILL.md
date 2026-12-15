@@ -125,9 +125,10 @@ comments; it is for reading.
   adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
   requests of one batch ordered from the end of the document to the start.
 - **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
-- **New text follows the document**: its language, its style, its numbering. A clause added between two
-  headings that a list numbers gets its number; one added after the last gets none, and the result says
-  so: tell the user, who can number it by hand.
+- **New text follows the document**: its language, its style, its numbering. Where a list numbers the
+  headings, a new clause gets its number when its heading lands right before or right after a numbered
+  heading of its kind: to put a clause between two, give the next heading as `before_text`. Elsewhere it
+  gets none, and the result says so: tell the user, who can number it by hand.
 - **Text added is plain.** Looks, links and tables are `update_doc`'s work; a new document full of them is
   better made with `create_file` from Markdown or HTML.
 - **Comments** hang on words. Before you rewrite a commented passage, look at its comments: replacing all

@@ -59,7 +59,7 @@ class NewParagraph(TypedDict):
 
 
 D_DOCUMENT_ID = "The ID of the document, as read_doc and Drive's tools give it."
-D_TAB = "The ID of a tab, as read_doc lists it (t.0 is the first)."
+D_TAB = "The ID of a tab, as read_doc lists it."
 D_AFTER = "Add after the paragraph that holds this text, quoted as read_doc lists it; it must occur once."
 D_BEFORE = "Add before the paragraph that holds this text, quoted as read_doc lists it; it must occur once."
 D_AT_END = "true: add at the end of the body."
@@ -91,11 +91,14 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
                         confirm: str) -> str:
     """read_doc's call to Google and its listing, marked. A part after the first is refused unless the document is
     still at the revision of the first, which is not empty. The first part reads the file's details too: Drive's
-    title, which Google's read can give as "Untitled" for a document just made, and whether it is a Word file."""
+    title, which Google's read can give as "Untitled" for a document just made, and whether it is a Word file. A later
+    part has no title."""
     doc = _doc(await _app._call("read_doc", {"documentId": documentId}, confirm=confirm, service="docs"))
     if from_line and (not doc.revision or revision != doc.revision):
         raise ValueError(CHANGED)
     result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
+    if from_line:
+        del result["title"]
     facts = None if from_line else await _details(documentId, confirm=confirm)
     if facts:
         result["title"] = facts.title
@@ -162,7 +165,7 @@ async def add_to_doc(
         before_text: Annotated[str | None, Field(description=D_BEFORE)] = None,
         at_end: Annotated[bool, Field(description=D_AT_END)] = False,
         tabId: Annotated[str | None, Field(description=D_TAB_TO_ADD)] = None) -> str:
-    """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. A heading placed between two headings of its kind that a list numbers gets its number; after the last one it does not, and the result says so. Text is plain: looks, links and tables are update_doc's. The result gives how many were added and where. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
+    """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. Where a list numbers the headings, a new one gets its number when it is placed right after or right before a numbered heading of its kind, or an item of the same list; elsewhere it does not, and the result says so. Text is plain: looks, links and tables are update_doc's. The result gives how many were added and where. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
     return await _planned(documentId, lambda doc: doc_edits.plan_paragraphs(
         doc, paragraphs, after_text=after_text or "", before_text=before_text or "", at_end=at_end, tab=tabId or ""),
         what="Adding the text")

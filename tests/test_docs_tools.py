@@ -557,8 +557,9 @@ def test_a_long_document_comes_in_parts_of_one_revision(served, fakes, monkeypat
     assert more["revision"] == REVISION and more["from_line"] > 0
     second = json.loads(sdk("read_doc", dict(documentId=DOC_ID, from_line=more["from_line"],
                                              revision=more["revision"])))
-    assert second == {"content_origin": server.THIRD_PARTY,
-                      **doc_model.listing(doc_of(READ), from_line=more["from_line"])}
+    rest = doc_model.listing(doc_of(READ), from_line=more["from_line"])
+    del rest["title"]       # only the first part has Drive's, and Google's can be another
+    assert second == {"content_origin": server.THIRD_PARTY, **rest}
     assert fakes["docs"].calls == [READ_CALL, READ_CALL]
     # The file's details belong to the first part only.
     assert fakes["drive"].calls == [details_call(DOC_ID)]
@@ -697,7 +698,15 @@ def test_update_doc_names_every_kind_and_its_rules():
 
 def test_add_to_doc_says_where_a_numbered_heading_gets_its_number():
     own = inspect.cleandoc(docs_tools.add_to_doc.__doc__)
-    assert "between two headings" in own and "after the last" in own and "the result says so" in own
+    assert ("right after or right before a numbered heading of its kind" in own and "elsewhere it does not" in own
+            and "the result says so" in own)
+
+
+def test_no_text_gives_a_tab_a_fixed_id():
+    """A tab keeps its ID when it is moved, so t.0 need not be the first."""
+    for name in ("read_doc", "replace_in_doc", "add_to_doc", "add_image_to_doc"):
+        tool = descriptions()[name]
+        assert "t.0" not in tool.description + json.dumps(tool.input_schema)
 
 
 def test_the_image_tool_is_behind_the_tap_and_its_card_names_the_address():

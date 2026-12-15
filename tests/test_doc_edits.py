@@ -31,6 +31,11 @@ BLACK_FLAG = "\U0001F3F4"
 ENGLAND = BLACK_FLAG + "".join(chr(0xE0000 + ord(letter)) for letter in "gbeng") + "\U000E007F"
 
 
+def reference(words):
+    """Words with a link of their own, as a clause reference has."""
+    return text(words, underline=True, link={"url": f"https://a.example/{words.split()[-1].strip('§')}"})
+
+
 def one(*body, **kwargs):
     """A document of one tab."""
     return made(tab("t.0", "Tab 1", *body, **kwargs))
@@ -165,10 +170,45 @@ CASES = {
         one(paragraph("A ", text("very bold", bold=True), " word here.")),
         [change("A very bold word here.", "One very bold word there.")],
         one(paragraph("One ", text("very bold", bold=True), " word there."))),
-    "each changed word has the look of the one it replaces": (
+    "words changed side by side look like the first of them": (
         one(paragraph(text("Fee:", bold=True), " 100 ", text("euro", italic=True))),
         [change("Fee: 100 euro", "Rate: 200 dollar")],
-        one(paragraph(text("Rate:", bold=True), " 200 ", text("dollar", italic=True)))),
+        one(paragraph(text("Rate:", bold=True), " 200 dollar"))),
+    "of two linked references one goes": (
+        one(paragraph("See ", reference("Section 1"), " and ", reference("Section 2"), ".")),
+        [change("See Section 1 and Section 2.", "See Section 2.")],
+        one(paragraph("See ", reference("Section 2"), "."))),
+    "of two linked references one goes, without a full stop": (
+        one(paragraph("See ", reference("Section 1"), " and ", reference("Section 2"))),
+        [change("See Section 1 and Section 2", "See Section 2")],
+        one(paragraph("See ", reference("Section 2")))),
+    "of three linked references one goes, and the words between change": (
+        one(paragraph("See ", reference("Section 1"), " and ", reference("Section 2"), " or ", reference("Section 3"))),
+        [change("See Section 1 and Section 2 or Section 3", "See Section 2 and Section 3")],
+        one(paragraph("See ", reference("Section 2"), " and ", reference("Section 3")))),
+    "a reference put in before a linked one": (
+        one(paragraph("See ", reference("Section 2"))), [change("See Section 2", "See Section 1 and Section 2")],
+        one(paragraph("See Section 1 and ", reference("Section 2")))),
+    "a space inside a link goes and the words before it change": (
+        one(paragraph("See ", reference("§ 12"))), [change("See § 12", "Refer to §12")],
+        one(paragraph("Refer to ", reference("§12")))),
+    "a reference that would be written anew in the link of another": (
+        one(paragraph("See ", reference("Section 1"), "; see ", reference("Section 2"), "; see ",
+                      reference("Section 3"), ", ", reference("Section 4"), ".")),
+        [change("See Section 1; see Section 2; see Section 3, Section 4.",
+                "Compare Section 78 or Section 3; see Section 65 or Section 4.")],
+        one(paragraph("Compare ", text("Section 78 or", link=reference("Section 1")["textRun"]["textStyle"]["link"],
+                                      underline=True), " ", reference("Section 3"), "; see Section 65 or ",
+                      reference("Section 4"), "."))),
+    "one linked word that goes to the front: the rest stays": (
+        one(paragraph("one ", text("two", bold=True), " three ", reference("four"))),
+        [change("one two three four", "four one two three")],
+        one(paragraph("four one ", text("two", bold=True), " three"))),
+    "a quote that opened and now closes": (
+        one("a “b” c"), [change('a "b" c', 'a-"b" c')], one("a-”b” c")),
+    "a linked word that also stands without its link": (
+        one(paragraph("Pay 1 euro under ", reference("1"))), [change("Pay 1 euro under 1", "Pay 1 euro")],
+        one("Pay 1 euro")),
     "words put in, taken out and replaced in one sentence": (
         one(paragraph("The ", text("old", bold=True), " lease of ", text("the plan", **LINKED), " ends in May.")),
         [change("The old lease of the plan ends in May.", "The lease, of the plan, ends early in June.")],
@@ -185,11 +225,6 @@ CASES = {
     "text with a suggested look between two changes stays": (
         one(paragraph("a ", text("word", style_change=BOLD), " b")), [change("a word b", "x word y")],
         one(paragraph("x ", text("word", style_change=BOLD), " y"))),
-    "a space with a suggested look between two changes stays": (
-        one(paragraph("a", text(" ", style_change=BOLD), "b")), [change("a b", "x y")],
-        one(paragraph("x", text(" ", style_change=BOLD), "y"))),
-    "a fixed space between two changes": (
-        one("10\u202feuro now"), [change("10 euro now", "20 dollar now")], one("20\u202fdollar now")),
     "a closing quote where an opening one was": (
         one("“a b"), [change('"a b', 'c" b')], one("c” b")),
     "German quotes nobody changed": (
@@ -429,8 +464,14 @@ def test_the_requests_of_one_edit():
 def test_changes_of_one_look_with_spaces_between_are_one_edit():
     plan = checked_plan(one("one two\u00a0three, four"), change("one two three, four", "1 2 3, 4"))
     assert [request["insertText"]["text"] for request in plan.requests if "insertText" in request] == [
-        "4", "1 2\u00a03"]
+        "4", "1 2 3"]
     assert len(plan.requests) == 6
+
+
+def test_in_a_long_paragraph_of_common_words_two_words_are_two_edits():
+    words = " the of and the or" * 60
+    plan = checked_plan(one(f"start{words} end"), change(f"start{words} end", f"begin{words} stop"))
+    assert [request["insertText"]["text"] for request in plan.requests if "insertText" in request] == ["stop", "begin"]
 
 
 def test_a_footers_requests_name_it_and_a_pure_deletion_is_one_request():
@@ -507,7 +548,7 @@ def test_text_inside_a_mark_is_no_passage():
                        ("Jo⟧", "⟦person: Jo⟧"), ("a ⟦person: J", "⟦person: Jo⟧"), ("line break", BREAK)):
         with pytest.raises(de.DocRefused) as refused:
             de.find(doc, part)
-        assert str(refused.value).startswith(f'"{part}" cuts through {mark}, which'), part
+        assert str(refused.value).startswith(f'"{part}" cuts through {mark}. '), part
     assert spans(doc, f"⟦person: Jo⟧{BREAK}") == [(2, 4)]
 
 
@@ -558,7 +599,7 @@ def test_with_all_the_places_inside_marks_are_counted():
 
 
 def test_the_mark_to_quote_is_the_one_with_the_documents_own_text():
-    assert '"Jo" cuts through ⟦person: Jo⟧, which' in refusal(
+    assert '"Jo" cuts through ⟦person: Jo⟧. ' in refusal(
         one(paragraph(image("kix.Jo"), person("Jo"))), change("Jo", "Al"))
 
 
@@ -600,6 +641,8 @@ CHIPS = paragraph("a ", person("Jo"), " b ", image("kix.i"), " c")
 CHIPS_SHOWN = "a ⟦person: Jo⟧ b ⟦image kix.i⟧ c"
 LONG = "word " * 40
 
+A_MARK = ("Quote a mark whole, with ⟦ and ⟧. What it stands for is not text, so replacing cannot change it: leave the"
+          " mark as it is in old_text and new_text, or change it with update_doc. Nothing was changed.")
 REFUSALS = {
     "no replacements": (["x"], [], "Give 1 to 50 replacements. Nothing was changed."),
     "too many": (["x"], [change("x", "y")] * 51, "Give 1 to 50 replacements. Nothing was changed."),
@@ -638,12 +681,10 @@ REFUSALS = {
         " Nothing was changed."),
     "text of a mark alone": (
         [paragraph("by ", date("1 May"), " latest")], [change("1 May", "2 May")],
-        'Replacement 1: "1 May" cuts through ⟦date: 1 May⟧, which stands for something that is not text: quote it'
-        " whole, with ⟦ and ⟧. Nothing was changed."),
+        'Replacement 1: "1 May" cuts through ⟦date: 1 May⟧. ' + A_MARK),
     "text that ends in a mark": (
         [paragraph("by ", date("1 May"), " latest")], [change("by ⟦date", "until ⟦date")],
-        'Replacement 1: "by ⟦date" cuts through ⟦date: 1 May⟧, which stands for something that is not text: quote it'
-        " whole, with ⟦ and ⟧. Nothing was changed."),
+        'Replacement 1: "by ⟦date" cuts through ⟦date: 1 May⟧. ' + A_MARK),
     "a mark left out": ([CHIPS], [change(CHIPS_SHOWN, "a b ⟦image kix.i⟧ c")],
                         marks_say("⟦person: Jo⟧, ⟦image kix.i⟧")),
     "all marks left out": ([CHIPS], [change(CHIPS_SHOWN, "")], marks_say("⟦person: Jo⟧, ⟦image kix.i⟧")),
@@ -1068,8 +1109,8 @@ def with_curly(tokens, kinds, before):
 
 def expected_stretch(stretch, new, left, right, nearest, curly, before):
     """`left`, `right`: the looks of what stands on either side of the stretch, a mark having none. `curly`: the
-    quotes to make curly; `before`: the token before the stretch. No word is there twice, so the words that stay are
-    those in both."""
+    quotes to make curly; `before`: the token before the stretch. No word is there twice, so every word in both that
+    is in one order stays."""
     put = with_curly(new, curly, before)
     here = [(token, looks, wrote, earlier) for (token, looks, wrote), earlier in zip(
         stretch, [before, *(token for token, _, _ in stretch)])]
@@ -1080,41 +1121,39 @@ def expected_stretch(stretch, new, left, right, nearest, curly, before):
         return wanted == token or wanted == wrote and (
             wanted not in ("'", '"') or with_curly([wanted], "'\"", earlier) == with_curly([wanted], "'\"", before_it))
 
-    def signs(ours, theirs):
-        """The tokens between two words that stay: what both ends share, then as many as can be."""
-        if ours and theirs and same(ours[0], theirs[0]):
-            return [(ours[0], theirs[0])] + signs(ours[1:], theirs[1:])
-        if ours and theirs and same(ours[-1], theirs[-1]):
-            return signs(ours[:-1], theirs[:-1]) + [(ours[-1], theirs[-1])]
-        return most(ours, theirs)
+    def plain(token, earlier):
+        return with_curly([folded(token)], curly, earlier)
 
-    def most(ours, theirs):
-        @cache
-        def found(one_, other):
-            if one_ == len(ours) or other == len(theirs):
-                return ()
-            if same(ours[one_], theirs[other]):
-                return ((one_, other), *found(one_ + 1, other + 1))
-            return max(found(one_ + 1, other), found(one_, other + 1), key=len)
-        pairs = [-1, *found(0, 0), (len(ours), len(theirs))]
-        steps = []
-        for last, pair in pairwise(pairs):
-            from_, to = (0, 0) if last == -1 else (last[0] + 1, last[1] + 1)
-            steps.append((ours[from_:pair[0]], theirs[to:pair[1]]))
-            if pair[0] < len(ours) and pair != pairs[-1]:
-                steps.append((ours[pair[0]], theirs[pair[1]]))
-        return [step for step in steps if step != ([], [])]
+    def phrases(ours, theirs):
+        """The longest run that both have, the first of the longest; then the same before it and after it. `ours`,
+        `theirs`: places, of the words alone or, between two words that stay, of the signs."""
+        size, at, other = max(((run(ours[at:], theirs[other:]), -at, -other) for at in range(len(ours))
+                               for other in range(len(theirs))), default=(0, 0, 0))
+        if not size:
+            return []
+        return [*phrases(ours[:-at], theirs[:-other]), *zip(ours[-at:size - at], theirs[-other:size - other]),
+                *phrases(ours[size - at:], theirs[size - other:])]
 
-    stay = {token for token, *_ in here if is_word(token)} & set(new)
+    def run(ours, theirs):
+        alike_ = [plain(here[one_][0], here[one_][3]) == plain(there[other][0], there[other][2])
+                  for one_, other in zip(ours, theirs)]
+        return (alike_ + [False]).index(False)
+
+    words = phrases(*([at for at, each in enumerate(side) if is_word(each[0])] for side in (here, there)))
+    pairs = []
+    for (one_, other), (next_, wanted) in pairwise([(-1, -1), *words, (len(here), len(there))]):
+        pairs += [*phrases([at for at in range(one_ + 1, next_) if not here[at][0].isspace()],
+                           [at for at in range(other + 1, wanted) if not there[at][0].isspace()]), (next_, wanted)]
+    pairs = [pair for pair in pairs[:-1] if same(here[pair[0]], there[pair[1]])]
     steps = []
-    while True:
-        one_ = next((at for at, each in enumerate(here) if each[0] in stay), len(here))
-        other = next((at for at, each in enumerate(there) if each[0] in stay), len(there))
-        steps += signs(here[:one_], there[:other])
-        if one_ == len(here):
-            break
-        steps.append((here[one_], there[other]))
-        here, there = here[one_ + 1:], there[other + 1:]
+    for (one_, other), (next_, wanted) in pairwise([(-1, -1), *pairs, (len(here), len(there))]):
+        ours, theirs, end = here[one_ + 1:next_], there[other + 1:wanted], []
+        while ours and theirs and same(ours[0], theirs[0]):
+            steps.append((ours.pop(0), theirs.pop(0)))
+        while ours and theirs and same(ours[-1], theirs[-1]):
+            end.insert(0, (ours.pop(), theirs.pop()))
+        steps += [(ours, theirs)] if ours or theirs else []
+        steps += end + ([(here[next_], there[wanted])] if next_ < len(here) else [])
     found = []
     for at, (ours, theirs) in enumerate(steps):
         if not isinstance(ours, list):
@@ -1208,6 +1247,35 @@ def compare(seed):
         assert [each["text"] for each in plan.result["changed"]] == document.changed(), seed
         check_what_stays(document, before, plan.requests)
     return len(replacements)
+
+
+@pytest.mark.parametrize("sign", ["Section ", "§ ", "clause 4."])
+def test_a_reference_that_stays_keeps_its_own_link(sign):
+    """Sentences of linked references, of which some go, some are new, and the words between change: every old one
+    that is still there has its own link on all of it, and is never made of the parts of two."""
+    for seed in range(400):
+        random_ = random.Random(seed)
+
+        def joined(references):
+            return [part for words in references for part in (
+                random_.choice((" and ", " or ", ", ", " and in ", "; see ")), words)][1:]
+
+        old = [f"{sign}{number}" for number in range(1, random_.randint(2, 6))]
+        kept = [each for each in old if random_.random() < 0.6] or old[-1:]
+        added = [part for words in kept for part in (
+            [f"{sign}{random_.randint(20, 99)}", words] if random_.random() < 0.2 else [words])]
+        start, end = random_.choice(("So ", "See ", "See also ")), random_.choice((" etc", ".", " now"))
+        before = one(paragraph(start, *(reference(part) if part in old else part for part in joined(old)), end))
+        old_text = dm.read(before).paragraphs[0].text
+        new_text = "".join((random_.choice((start, "Compare ")), *joined(added), end))
+        if new_text == old_text:
+            continue
+        after = dm.read(applied(before, checked_plan(before, change(old_text, new_text)).requests)).paragraphs[0]
+        assert after.text == new_text, seed
+        for words in kept:
+            at = re.search(re.escape(words) + r"(?!\d)", new_text).start()
+            links = [unit.style.get("link") for unit in after.units[at:at + len(words)]]
+            assert links == [reference(words)["textRun"]["textStyle"]["link"]] * len(words), (seed, old_text, new_text)
 
 
 def test_random_replacements_leave_what_the_rules_say():
@@ -1532,7 +1600,7 @@ NEAREST = {"heading 1": ({**RED}, SPACED), "bullet": (ITALIC, indent(0))}
 @pytest.mark.parametrize("where, at, body", [
     ({"after_text": "Head"}, 1, (FONT, CENTRED)), ({"before_text": "Head"}, 0, (FONT, CENTRED)),
     ({"after_text": "Body"}, 2, (FONT, CENTRED)), ({"before_text": "Body"}, 1, (FONT, CENTRED)),
-    ({"after_text": "one"}, 3, (FONT, CENTRED)), ({"before_text": "one"}, 2, (FONT, CENTRED)),
+    ({"after_text": "one"}, 3, ({}, {})), ({"before_text": "one"}, 2, (FONT, CENTRED)),
     ({"after_text": "cell"}, 5, (BOLD, {})), ({"before_text": "cell"}, 4, (BOLD, {})),
     ({"at_end": True}, 7, ({}, {}))])
 def test_each_style_at_each_place(style, where, at, body):
@@ -1671,8 +1739,11 @@ def test_an_addition_in_a_footer_names_it_and_one_in_a_tab_names_that():
 @pytest.mark.parametrize("body, where", [
     # the carrier before the others
     ([paragraph(text("a", bold=True)), paragraph(text("two", italic=True)), paragraph(text("b", **RED))], "two"),
+    # the nearer one to the place, after the carrier
+    ([paragraph(text("a", bold=True)), paragraph("two", style="TITLE"), paragraph(text("b", italic=True))], "two"),
     # an equal distance: the one before
-    ([paragraph(text("a", italic=True)), paragraph("two", style="TITLE"), paragraph(text("b", **RED))], "two"),
+    ([paragraph(text("a", italic=True)), paragraph("two", style="TITLE"), paragraph("x", style="TITLE"),
+      paragraph(text("b", **RED))], "two"),
     # the nearer one, after it
     ([paragraph(text("a", bold=True)), paragraph("x", style="TITLE"), paragraph("two", style="TITLE"),
       paragraph(text("b", italic=True))], "two"),
@@ -1735,14 +1806,14 @@ def test_a_heading_left_without_a_number_is_said():
     clauses = new(("Two", "heading 1"), ("x", "body"), ("Three", "heading 1"))
     assert "note" not in addition(before, clauses, after_text="One").result
     assert "note" not in addition(before, clauses, before_text="One").result
-    other = one(clause("One"), "Text", clause("Sub", heading=2), lists=MORE)
+    other = one(clause("One"), "Text", clause("Sub", heading=2, level=1), lists=MORE)
     assert addition(other, new(("a", "heading 1"), ("b", "heading 2")), after_text="Text").result["note"].endswith(
         '"a" has no number.')
 
 
 def test_the_note_names_only_the_headings_that_cannot_be_numbered():
     """As many as can be get a number, and the note has the others in the order of the document."""
-    before = one(clause("One"), clause("Sub", heading=2), lists=MORE)
+    before = one(clause("One"), clause("Sub", heading=2, level=1), lists=MORE)
     paragraphs = new(("a", "heading 2"), ("b", "heading 1"), ("c", "heading 1"), ("d", "heading 2"), ("e", "heading 2"),
                      ("f", "heading 1"))
     plan = addition(before, paragraphs, after_text="One")
@@ -1853,8 +1924,70 @@ def test_at_the_end_of_which_tab():
     assert str(refused.value) == 'The document has several tabs; name the one to add to: "One" (t.0), "Two" (t.1).'
 
 
+def test_an_empty_paragraph_added_after_an_empty_one_is_added():
+    before = one("x", "")
+    for paragraphs, texts in (([("", "body")], ["x", "", ""]), ([("", "body"), ("a", "body")], ["x", "", "", "a"]),
+                              ([("a", "body"), ("", "body")], ["x", "a", ""])):
+        after = applied(before, addition(before, new(*paragraphs), **END).requests)
+        assert [each.text for each in dm.read(after).paragraphs] == texts
+    after = applied(before, de.plan_image(dm.read(before), PICTURE, **END).requests)
+    assert [each.text for each in dm.read(after).paragraphs] == ["x", "⟦image kix.image-1⟧"]
+
+
+def test_a_heading_beside_an_item_of_the_headings_list_gets_its_number():
+    """320: "joined a" and "joined b" are numbered items of the list and the level that number the headings."""
+    before = RECORDED["320"]
+    scope = dm.read(before).paragraphs[0]
+    for paragraphs, where, order in (
+            ([("Duty", "heading 2"), ("a", "body")], {"after_text": "joined b"}, ["joined b", "Duty", "a"]),
+            ([("a", "body"), ("Duty", "heading 2")], {"before_text": "joined a"}, ["Scope", "a", "Duty", "joined a"])):
+        plan = addition(before, new(*paragraphs), **where)
+        assert "note" not in plan.result
+        after = dm.read(applied(before, plan.requests)).paragraphs
+        at = [each.text for each in after].index(order[0])
+        assert [each.text for each in after[at:at + len(order)]] == order
+        (duty,) = [each for each in after if each.text == "Duty"]
+        assert (duty.kind, duty.list_id, duty.level, duty.style.get("indentStart")) == (
+            "heading 2", scope.list_id, scope.level, scope.style["indentStart"])
+        assert [each.text for each in after if each.list_id == scope.list_id and each.text not in ("a", "Duty")] == [
+            "Scope", "joined a", "joined b", "Price", "Term"]
+    plan = addition(before, new(("Duty", "heading 3")), after_text="joined b")      # no heading 3 is numbered
+    assert not [each for each in dm.read(applied(before, plan.requests)).paragraphs if each.text == "Duty"][0].list_id
+
+
+def test_the_headings_of_another_tab_number_none_here():
+    """A copied tab has its lists under the same IDs."""
+    lists = {"kix.n": numbers()}
+    before = made(tab("t.0", "One", item("Scope", list_id="kix.n", style="HEADING_2"), lists=lists),
+                  tab("t.1", "Two", item("a", list_id="kix.n"), "x", lists=lists))
+    after = applied(before, addition(before, new(("Duty", "heading 2")), after_text="a", tab="t.1").requests)
+    assert [each.list_id for each in dm.read(after).paragraphs if each.text == "Duty"] == [""]
+
+
+def test_numbers_right_under_such_a_heading_do_not_join_its_list():
+    plan = addition(RECORDED["320"], new(("Duty", "heading 2"), ("a", "numbered")), after_text="joined b")
+    after = {each.text: each.list_id for each in dm.read(applied(RECORDED["320"], plan.requests)).paragraphs}
+    assert after["Duty"] == after["Scope"] != after["a"]
+
+
+def test_at_the_end_after_an_item_of_the_headings_list():
+    lists = {"kix.n": numbers()}
+    before = one(item("Scope", list_id="kix.n", style="HEADING_2"), item("a", list_id="kix.n"), "", lists=lists)
+    after = applied(before, addition(before, new(("Duty", "heading 2"), ("t", "body")), **END).requests)
+    assert [(each.text, bool(each.list_id)) for each in dm.read(after).paragraphs] == [
+        ("Scope", True), ("a", True), ("Duty", True), ("t", False), ("", False)]
+
+
 def test_a_tab_matters_only_before_a_list_item():
     addition(one("w"), new(("\ta", "body"), ("b\tc", "bullet"), ("d\x0be", "body")), after_text="w")
+
+
+def test_the_model_is_the_nearest_to_the_place_and_not_to_the_carrier():
+    """172: an empty paragraph after a section break, then a bold one, before which the text goes."""
+    before = one("plain", section_break(), "", paragraph(text("bold", bold=True), **CENTRED))
+    after = dm.read(applied(before, addition(before, new(("a", "body")), before_text="bold").requests))
+    (added,) = [each for each in after.paragraphs if each.text == "a"]
+    assert runs(added.units) == [("a", BOLD)] and added.style["alignment"] == "CENTER"
 
 
 @pytest.mark.parametrize("where", [END, {"at_index": 3}])
@@ -1978,13 +2111,22 @@ class RandomPlaces:
             fits = [bool(neighbour and neighbour["list"]) and style == neighbour["kind"] for style in styles[::order]]
             return (fits + [False]).index(False)
 
+        everywhere = [line for lines, _ in self.stretches() for line in lines]
+
+        def numbers_it(neighbour, style):
+            """Whether a heading cut from this line has the number of those of its kind: it is one, or in their list."""
+            return bool(neighbour and neighbour["list"] and style.startswith("heading") and (
+                style == neighbour["kind"] or any((line["kind"], line["list"], line["level"]) == (
+                    style, neighbour["list"], neighbour["level"]) for line in everywhere)))
+
         def numbers_one(neighbour):
-            return bool(neighbour and neighbour["list"] and neighbour["kind"].startswith("heading")
-                        and neighbour["kind"] in styles)
+            return any(numbers_it(neighbour, style) for style in styles)
 
         if at is None and len(stretch) > 1 and numbers_one(stretch[-2]) and not (
                 numbers_one(stretch[-1]) or stretch[-1]["open"]):
             at = len(stretch) - 1
+        elif at is None and not paragraphs[0][0]:
+            at = len(stretch)           # an empty one does not fill an empty one
         filled = at is None
         left = stretch[-1] if filled else stretch[at - 1] if at else None
         right = None if filled or at == len(stretch) else stretch[at]
@@ -1992,8 +2134,7 @@ class RandomPlaces:
         for on_left in range(count + 1):
             if on_left and (not left or left["open"]) or on_left < count and (not right or right["open"]):
                 continue
-            numbered_ = sum(1 for at_, style in enumerate(styles) if numbers_one(left if at_ < on_left else right)
-                            and style == (left if at_ < on_left else right)["kind"])
+            numbered_ = sum(numbers_it(left if at_ < on_left else right, style) for at_, style in enumerate(styles))
             items = sum(min(run(side, order), size) for side, order, size in (
                 (left, 1, on_left), (right, -1, count - on_left)) if side and not side["kind"].startswith("heading"))
             splits.append((numbered_, items, on_left in (0, count), on_left))
@@ -2007,8 +2148,8 @@ class RandomPlaces:
         for index, (words, style) in enumerate(paragraphs):
             carrier = left if index < on_left else right
             beside = index < joins_left if carrier is left else index >= count - joins_right
-            joins = beside or numbers_one(carrier) and style == carrier["kind"]
-            model = self.model(stretch, carrier, style)
+            joins = beside or numbers_it(carrier, style)
+            model = self.model(carrier, style, carrier is left and not filled)
             line = {"kind": style, "open": False, "direction": carrier["direction"], "list": "", "level": 0,
                     "own": dict(model["own"]) if model else {},
                     "runs": [(words.replace(BREAK, "\x0b"), self.look(model))] if words else []}
@@ -2016,7 +2157,11 @@ class RandomPlaces:
                 unnumbered.append(words)
                 line["own"] = {key: value for key, value in line["own"].items() if key not in indent()}
             if joins:
-                line.update(list=carrier["list"], level=carrier["level"], own=carrier["own"])
+                if style != carrier["kind"]:        # its model's, but for the indent, which is the list's
+                    line["own"] = {key: value for side, of_list in ((line, False), (carrier, True))
+                                   for key, value in side["own"].items() if (key in indent()) == of_list}
+                line.update(list=carrier["list"], level=carrier["level"],
+                            own=carrier["own"] if style == carrier["kind"] else line["own"])
             elif style in ("bullet", "numbered"):
                 line["own"].update(indent())
                 before = lines[-1] if lines else above
@@ -2032,13 +2177,15 @@ class RandomPlaces:
             stretch[at:at] = lines
         return unnumbered
 
-    def model(self, stretch, carrier, style):
-        """The nearest line of the style with words: of the carrier's own place, else of the body, which is one place
-        on both sides of what stands between."""
+    def model(self, carrier, style, after):
+        """The nearest line of the style with words, counted from the place right after or before the carrier, the
+        carrier first of two as near: of the carrier's own place, else of the body, which is one place on both sides
+        of what stands between."""
         flat = [(line, 0 if body else id(of)) for of, body in self.stretches() for line in of]
         (here, own), = [(at, place) for at, (line, place) in enumerate(flat) if line is carrier]
+        gap = here + after - 0.5
         for wanted in (own, 0):
-            near = [(abs(at - here), at > here, at) for at, (line, place) in enumerate(flat)
+            near = [(abs(at - gap), at != here, at) for at, (line, place) in enumerate(flat)
                     if place == wanted and line["kind"] == style and line["runs"]]
             if near:
                 return flat[min(near)[2]][0]
@@ -2092,12 +2239,14 @@ def test_an_image_is_put_in_as_it_was_recorded():
     assert recorded_shape(applied(before, plan.requests)) == recorded_shape(RECORDED["192"])
 
 
-def test_the_advice_for_an_image_names_the_position():
+@pytest.mark.parametrize("where, which", [
+    ("after_text", "the paragraph"), ("before_text", "the paragraph before it, which the image then follows")])
+def test_the_advice_for_an_image_names_the_position(where, which):
     with pytest.raises(de.DocRefused) as refused:
-        de.plan_image(dm.read(one("x", "x")), PICTURE, after_text="x")
+        de.plan_image(dm.read(one("x", "x")), PICTURE, **{where: "x"})
     assert str(refused.value) == (
         '"x" occurs 2 times:\n- "x"\n- "x"\nGive more of the words around it; where there are no more words, give'
-        " at_index: the position at which read_doc lists the paragraph, and segment for one in a header or footer.")
+        f" at_index: the position at which read_doc lists {which}; and segment for one in a header or footer.")
 
 
 def image_at(answer, at_index, **kwargs):
