@@ -1,10 +1,10 @@
 """Changes to a Google Doc, planned from its text: pure functions, from a `doc_model.Doc` to Google's requests.
 
 The text is the address (design section 4). A passage is found in the text as `read_doc` lists it, and has to be there
-once; only the words that differ are touched, so chips, comments and formatting around them survive; new words get
-their look set outright, because Google gives inserted text the look of whatever stands before it. All positions come
-from one read, so the requests go from the end of each segment to its start and none moves another's. Whatever does
-not fit is refused in words, and then there is no plan at all.
+once; only the words that differ are touched, so chips, comments and formatting around and between them survive; new
+words get their look set outright, because Google gives inserted text the look of whatever stands before it. All
+positions come from one read, so the requests go from the end of each segment to its start and none moves another's.
+Whatever does not fit is refused in words, and then there is no plan at all.
 
 New paragraphs and images go into the gap between two paragraphs, or at an end (sections 5 and 6a). Google gives them
 the style and the list of the paragraph they are put into, so their own are set outright, after the document's nearest
@@ -13,6 +13,7 @@ paragraph of the same kind. The last part holds Google's raw update_doc to its r
 import json
 import re
 import unicodedata
+from array import array
 from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import groupby, pairwise, takewhile
@@ -31,6 +32,7 @@ PLACES = 10         # places, or paragraphs, that a message or a note names
 SHOWN_BREAK = "⟦line break⟧"
 REMOVED = "(paragraph removed)"
 EMPTIED = "(paragraph emptied; the image beside it stays)"
+EMPTIED_LAST = "(paragraph emptied; Google keeps the last paragraph, and one before a table or a break)"
 
 NOTHING = " Nothing was changed."
 HOW_MANY = f"Give 1 to {MOST} replacements."
@@ -41,8 +43,11 @@ NOT_FOUND = ("{text} is not in the document as read_doc lists it. Text copied fr
 SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
 _NO_MORE = "; where there are no more words, use update_doc with the position read_doc gives."
 MORE_WORDS = "Give more of the words around it" + _NO_MORE
-MORE_WORDS_FOR_IMAGE = "Give more of the words around it."          # update_doc puts in no images
+MORE_WORDS_FOR_IMAGE = ("Give more of the words around it; where there are no more words, give at_index: the position"
+                        " at which read_doc lists the paragraph.")
 MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one" + _NO_MORE
+CUTS_A_MARK = ("{text} cuts through {mark}, which stands for something that is not text: quote it whole, with ⟦ and"
+               " ⟧.")
 PLACES_OVERLAP = "{text}: its places overlap; give more of the words around it."
 OVERLAP = "{text} overlaps with replacement {other}."
 OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses for things that are not text. Change it"
@@ -59,6 +64,11 @@ ONE_ENTRY_EACH = "there is a line break in it; give one entry per paragraph."
 LEADING_TAB = "it starts with a tab; Google would make it a level."
 NO_SUCH_STYLE = 'there is no style "{style}" here. The styles: {styles}.'
 SAY_WHERE = "Say where: one of after_text, before_text or at_end."
+SAY_WHERE_FOR_IMAGE = "Say where: one of after_text, before_text, at_end or at_index."
+NOT_A_START = "No paragraph starts at {index}. Give the first number of its line in read_doc."
+SEVERAL_START = ("Several paragraphs start at {index}:\n{places}\nName the place by its text instead: after_text or"
+                 " before_text.")
+NO_IMAGE_IN_FOOTNOTE = "Google puts no image into a footnote."
 WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
 END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
@@ -129,6 +139,7 @@ class Match:
     paragraph: Paragraph
     first: int
     last: int
+    cut: str = ""       # a mark that the text looked for begins or ends inside: a place in the listing, not a passage
 
 
 @dataclass(frozen=True)
@@ -237,8 +248,9 @@ def _and_more(named: list, count: int) -> list:
 
 def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str = MORE_WORDS) -> list[Match]:
     """Where `text` stands in the document (or in the tab) as the listing shows it, within one paragraph and between
-    whole characters. It has to be there once, unless `every`; then its places may not overlap. `advice`: what the
-    refusal of a text with several places says to do."""
+    whole characters. It has to be there once, unless `every`; then its places may not overlap. A place that cuts
+    through a mark counts, as the reader of the listing sees it, and is none to change. `advice`: what the refusal of
+    a text with several places says to do."""
     if tab:
         _check_tab(doc, tab)
     wanted, matches = text.translate(_ALIKE), []
@@ -251,6 +263,9 @@ def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str
         places = _and_more([_place(doc, match) for match in matches[:PLACES]], len(matches))
         raise DocRefused(SEVERAL.format(text=_quoted(text), count=len(matches),
                                         places="\n".join(f"- {place}" for place in places), advice=advice))
+    cut, matches = matches[0].cut, [match for match in matches if not match.cut]
+    if not matches:
+        raise DocRefused(CUTS_A_MARK.format(text=_quoted(text), mark=cut))
     if any(one.paragraph is other.paragraph and other.first < one.last for one, other in pairwise(matches)):
         raise DocRefused(PLACES_OVERLAP.format(text=_quoted(text)))
     return matches
@@ -274,11 +289,15 @@ def _matches(paragraph: Paragraph, wanted: str) -> list[Match]:
     for text in shown:
         offsets.append(offsets[-1] + len(text))
     bounds = {offsets[at]: at for at in clusters([unit.text for unit in paragraph.units])}
+    inside = {place: at for at, text in enumerate(shown) for place in range(offsets[at] + 1, offsets[at + 1])}
     matches = []
     while start >= 0:
         end = start + len(wanted)
-        if start in bounds and end in bounds:
-            matches.append(Match(paragraph, bounds[start], bounds[end]))
+        if (start in bounds or start in inside) and (end in bounds or end in inside):
+            cut = next((shown[inside[place]] for place in (start, end) if place in inside), "")
+            first = bounds[start] if start in bounds else inside[start]
+            last = bounds[end] if end in bounds else inside[end] + 1
+            matches.append(Match(paragraph, first, last, cut))
         start = listed.find(wanted, start + 1)
     return matches
 
@@ -353,7 +372,7 @@ def _key(paragraph: Paragraph) -> tuple:
 
 
 def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
-    """What changes in one place: at most one edit in each stretch between its marks."""
+    """What changes in one place: the edits of each stretch between its marks."""
     units = match.paragraph.units
     if any(unit.text == "⟦" for unit in units[match.first:match.last]):
         raise DocRefused(OWN_SIGN)
@@ -364,9 +383,7 @@ def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
     starts, ends = [match.first, *(at + 1 for at in marks)], [*marks, match.last]
     edits = []
     for first, last, piece in zip(starts, ends, pieces):
-        edit = _edit(match, first, last, written[first - match.first:last - match.first], piece)
-        if edit:
-            edit = replace(edit, text=_curl(edit.text, curled, units[edit.first - 1].text if edit.first else ""))
+        for edit in _stretch_edits(match, first, last, written[first - match.first:last - match.first], piece, curled):
             check_text(edit.text, "new_text")
             if _touches_a_suggestion(edit):
                 raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))
@@ -418,40 +435,123 @@ def _curl(text: str, quotes: set[str], before: str) -> str:
     curled = []
     for character in text:
         if character in quotes:
-            opens = not before or before[-1].isspace() or (
-                unicodedata.category(before[-1]) in ("Ps", "Pi") and before[-1] not in _CURLY[character])
-            character = _AS_CURLY[character][0 if opens else 1]
+            character = _AS_CURLY[character][0 if _opens(character, before) else 1]
         curled.append(character)
         before = character
     return "".join(curled)
 
 
-def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> _Edit | None:
-    """The change that makes the units `first` up to `last`, a stretch without marks, read `new`. The words that old
-    and new share at either end stay; None when that is all of them. A stretch begins and ends between whole
-    characters, so its clusters are the paragraph's. An addition beside a link does not become part of it."""
-    paragraph = match.paragraph
-    units = paragraph.units
-    old = [unit.text for unit in units[first:last]]
+def _opens(quote: str, before: str) -> bool:
+    """Whether a straight quote after this text opens."""
+    return not before or before[-1].isspace() or (
+        unicodedata.category(before[-1]) in ("Ps", "Pi") and before[-1] not in _CURLY[quote])
+
+
+def _stretch_edits(match: Match, first: int, last: int, written: list[str], new: str, quotes: set[str]) -> list[_Edit]:
+    """The changes that make the units `first` up to `last`, a stretch without marks, read `new`: one for each part
+    that differs, between two words or signs that stay. A stretch begins and ends between whole characters, so its
+    clusters are the paragraph's."""
+    units = match.paragraph.units
+    before = units[first - 1].text if first else ""
+    old, curled = [unit.text for unit in units[first:last]], _curl(new, quotes, before)
     old_words, new_words = _words(old), _words(new)
+    stay = _stay(_compared(old_words, old, written, old, before), _compared(new_words, new, new, curled, before))
+    edits = []
+    for (old_at, new_at), (old_next, new_next) in pairwise([(-1, -1), *stay, (len(old_words), len(new_words))]):
+        start = first + (old_words[old_at][1] if old_at >= 0 else 0)
+        end = first + old_words[old_next - 1][1] if old_next > old_at + 1 else start
+        come = new_words[new_at + 1:new_next]
+        if end > start or come:
+            edits.append(_edit(match, first, last, start, end, curled[come[0][0]:come[-1][1]] if come else ""))
+    return _as_one(units, edits)
 
-    def stays(old_word, new_word):
-        (start, end), (new_start, new_end) = old_word, new_word
-        return end - start == new_end - new_start and all(
-            new[new_start + at] in (old[start + at], written[start + at]) for at in range(end - start))
 
-    shortest, head, tail = min(len(old_words), len(new_words)), 0, 0
-    while head < shortest and stays(old_words[head], new_words[head]):
+def _compared(words: list[tuple[int, int]], texts, written, around, before: str) -> list[tuple[str, str, bool]]:
+    """Per word or sign of `texts`: the text, what the agent wrote for it, and whether it is a word. One of old and
+    one of new are the same when either of the first two is; a straight quote written for a curly one only where both
+    open or both close, as what stands before them (in `around`, the first one after `before`) has it."""
+    compared = []
+    for start, end in words:
+        wrote = "".join(written[start:end])
+        if wrote in _AS_CURLY:
+            wrote += " opens" if _opens(wrote, around[start - 1] if start else before) else " closes"
+        compared.append(("".join(texts[start:end]), wrote, bool(_WORD.match(texts[start]))))
+    return compared
+
+
+def _stay(old: list[tuple], new: list[tuple]) -> list[tuple[int, int]]:
+    """What stays, as pairs of indexes: as many words as old and new share in one order, and between two of them the
+    signs they share."""
+    old, new = list(enumerate(old)), list(enumerate(new))
+    words = _longest([each for each in old if each[1][2]], [each for each in new if each[1][2]])
+    stay = []
+    for (old_at, new_at), (old_next, new_next) in pairwise([(-1, -1), *words, (len(old), len(new))]):
+        stay += _longest(old[old_at + 1:old_next], new[new_at + 1:new_next])
+        stay.append((old_next, new_next))
+    return stay[:-1]
+
+
+def _longest(old: list[tuple], new: list[tuple]) -> list[tuple[int, int]]:
+    """A longest run of pairs, in order on both sides, that are the same: what both ends share, then the most there
+    can be between, the earliest first."""
+    def same(ours, theirs):
+        return ours[1][0] == theirs[1][0] or ours[1][1] == theirs[1][1]
+
+    head, tail, shortest = 0, 0, min(len(old), len(new))
+    while head < shortest and same(old[head], new[head]):
         head += 1
-    while tail < shortest - head and stays(old_words[-1 - tail], new_words[-1 - tail]):
+    while tail < shortest - head and same(old[-1 - tail], new[-1 - tail]):
         tail += 1
-    gone, come = old_words[head:len(old_words) - tail], new_words[head:len(new_words) - tail]
-    if not gone and not come:
-        return None
-    start = first + (old_words[head - 1][1] if head else 0)
-    end = first + gone[-1][1] if gone else start
-    if gone:
-        model = next((units[first + at] for at, _ in gone if _WORD.match(old[at])), units[start])
+    ends = [(ours[0], theirs[0]) for ours, theirs in zip(old[:head], new[:head])], [
+        (ours[0], theirs[0]) for ours, theirs in zip(old[len(old) - tail:], new[len(new) - tail:])]
+    old, new = old[head:len(old) - tail], new[head:len(new) - tail]
+    most = [array("I", bytes(4 * (len(new) + 1)))]          # from the last row up: how many pairs from here on
+    for ours in reversed(old):
+        (text, wrote, _), below, right, row = ours[1], most[-1], 0, array("I", [0])
+        for at in range(len(new) - 1, -1, -1):
+            theirs = new[at][1]
+            if text == theirs[0] or wrote == theirs[1]:
+                right = below[at + 1] + 1
+            elif below[at] > right:
+                right = below[at]
+            row.append(right)
+        row.reverse()
+        most.append(row)
+    most.reverse()
+    pairs, at, other = [], 0, 0
+    while at < len(old) and other < len(new):
+        if same(old[at], new[other]):
+            pairs.append((old[at][0], new[other][0]))
+            at, other = at + 1, other + 1
+        elif most[at + 1][other] >= most[at][other + 1]:
+            at += 1
+        else:
+            other += 1
+    return ends[0] + pairs + ends[1]
+
+
+def _as_one(units, edits: list[_Edit]) -> list[_Edit]:
+    """The edits of a stretch, those of one look with nothing but spaces of that look between them made one."""
+    joined = []
+    for edit in edits:
+        last = joined[-1] if joined else None
+        between = units[last.last:edit.first] if last else ()
+        if last and last.look == edit.look and not edit.mixed and all(
+                unit.text.translate(_ALIKE) == " " and not unit.suggested and _look(unit) == edit.look
+                for unit in between):
+            text = last.text + "".join(unit.text for unit in between) + edit.text
+            joined[-1] = replace(last, last=edit.last, text=text)
+        else:
+            joined.append(edit)
+    return joined
+
+
+def _edit(match: Match, first: int, last: int, start: int, end: int, text: str) -> _Edit:
+    """The units `start` up to `end` of the stretch `first` up to `last` make way for `text`. An addition beside a
+    link does not become part of it."""
+    paragraph, units = match.paragraph, match.paragraph.units
+    if end > start:
+        model = next((unit for unit in units[start:end] if _WORD.match(unit.text)), units[start])
     elif start > first:
         model = units[start - 1]
     elif start < last:
@@ -459,15 +559,14 @@ def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> 
     else:
         model = _nearest_text(match, start)
     look = _look(model) if model else {}
-    if not gone and "link" in look and not _inside_a_link(units, start):
+    if start == end and "link" in look and not _inside_a_link(units, start):
         after_it = start < last and "link" not in units[start].style
         look = _look(units[start]) if after_it else {key: look[key] for key in look if key not in _LINK_LOOK}
     looks = [_look(unit) for unit in units[start:end] if not unit.text.isspace()]
-    return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end,
-                 text=new[come[0][0]:come[-1][1]] if come else "", look=look,
-                 line_end=not new and (first, last) == (0, len(units))
+    return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end, text=text, look=look,
+                 line_end=not text and (start, end) == (0, len(units))
                  and not paragraph.end_must_stay and not paragraph.image_beside,
-                 mixed=bool(come) and any(each != looks[0] for each in looks))
+                 mixed=bool(text) and any(each != looks[0] for each in looks))
 
 
 def _look(unit: Unit) -> dict:
@@ -579,9 +678,8 @@ def _result(doc: Doc, edits: list[_Edit]) -> dict:
 def _reads(paragraph: Paragraph, edits: list[_Edit]) -> str:
     if any(edit.line_end for edit in edits):
         return REMOVED
-    if paragraph.image_beside and any((edit.first, edit.last, edit.text) == (0, len(paragraph.units), "")
-                                      for edit in edits):
-        return EMPTIED
+    if any((edit.first, edit.last, edit.text) == (0, len(paragraph.units), "") for edit in edits):
+        return EMPTIED if paragraph.image_beside else EMPTIED_LAST
     shown = [_shown(unit) for unit in paragraph.units]
     for edit in sorted(edits, key=lambda edit: (edit.passage, edit.first), reverse=True):
         shown[edit.first:edit.last] = [edit.text.replace(LINE_BREAK, SHOWN_BREAK)]
@@ -613,7 +711,7 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
     groups, where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS)
     additions = [_addition(doc, group) for group in groups]
     result = {"added": len(new), "where": where}
-    unnumbered = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for _, texts in additions for text in texts]
+    unnumbered = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for _, texts in reversed(additions) for text in texts]
     if unnumbered:
         them, have = ("them", "have") if len(unnumbered) > 1 else ("it", "has")
         names = ", ".join(_and_more(unnumbered[:PLACES], len(unnumbered)))
@@ -621,18 +719,46 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
     return Plan([request for requests, _ in additions for request in requests], result)
 
 
-def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "", at_end: bool = False, tab: str = "",
-               width: float = 0, height: float = 0) -> Plan:
-    """The requests that add an image in a paragraph of its own, placed as body text is; `width` and `height` in
-    points, 0 for one not given."""
+def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "", at_end: bool = False,
+               at_index: int | None = None, tab: str = "", width: float = 0, height: float = 0) -> Plan:
+    """The requests that add an image in a paragraph of its own, placed as body text is, or, with `at_index`, in the
+    empty paragraph that starts there; `width` and `height` in points, 0 for one not given."""
     _check_address(url)
-    (group,), where = _groups(doc, [("body", "")], after_text, before_text, at_end, tab, MORE_WORDS_FOR_IMAGE)
+    if [bool(after_text), bool(before_text), bool(at_end), at_index is not None].count(True) != 1:
+        raise DocRefused(SAY_WHERE_FOR_IMAGE)
+    new = [("body", "")]
+    if at_index is None:
+        (group,), where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS_FOR_IMAGE)
+    else:
+        paragraph = _starting_at(doc, at_index, tab)
+        if paragraph.units:
+            (group,), where = _beside(doc, paragraph, new, after=True)
+        else:
+            _check_end(paragraph)
+            group, where = _Group(paragraph, "into", []), f"in the empty paragraph at {at_index}"
     size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))
             if points}
     image = {"uri": url, "location": {"index": group.start, **_segment(group.carrier)},
              **({"objectSize": size} if size else {})}
     requests, _ = _addition(doc, group)
     return Plan([*requests, {"insertInlineImage": image}], {"added": 1, "where": where})
+
+
+def _starting_at(doc: Doc, index: int, tab: str) -> Paragraph:
+    """The one paragraph of the tab that starts at a position and can take an image. Every header and footer counts
+    its positions for itself."""
+    tab = _one_tab(doc, tab)
+    kinds = _segment_kinds(doc)
+    found = [each for each in doc.paragraphs if each.tab == tab and each.start == index]
+    if not found:
+        raise DocRefused(NOT_A_START.format(index=index))
+    found = [each for each in found if kinds.get(each.segment) != "footnote"]
+    if not found:
+        raise DocRefused(NO_IMAGE_IN_FOOTNOTE)
+    if len(found) > 1:
+        places = "\n".join(f"- {_place(doc, Match(each, 0, len(each.units)))}" for each in found)
+        raise DocRefused(SEVERAL_START.format(index=index, places=places))
+    return found[0]
 
 
 def plan_image_swap(doc: Doc, url: str, image_id: str) -> Plan:
@@ -679,27 +805,39 @@ def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool
             left, right = before, left
     else:
         (match,) = find(doc, after_text or before_text, tab=tab, advice=advice)
-        left, right = _gap(doc, match.paragraph, after=bool(after_text))
-        words = _quoted("".join(_shown(unit) for unit in match.paragraph.units))
-        where = f"{'after' if after_text else 'before'} {words}"
-    if at_end and not right and not left.units:
-        groups = [_Group(left, "into", new)]
-    else:
-        groups = _hung(new, left, right)
-    for group in groups:
-        if group.carrier.end_suggested:
-            words = _quoted("".join(_shown(unit) for unit in group.carrier.units))
-            raise DocRefused(END_SUGGESTED.format(text=words))
-    return groups, where
+        return _beside(doc, match.paragraph, new, after=bool(after_text))
+    if right or left.units:
+        return _hung(new, left, right), where
+    _check_end(left)
+    return [_Group(left, "into", new)], where
 
 
-def _end_of_body(doc: Doc, tab: str) -> Paragraph:
-    """The last paragraph of the tab's body."""
+def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool) -> tuple[list[_Group], str]:
+    """The new paragraphs in the gap after, or before, this one, and where that is."""
+    words = _quoted("".join(_shown(unit) for unit in anchor.units))
+    return _hung(new, *_gap(doc, anchor, after=after)), f"{'after' if after else 'before'} {words}"
+
+
+def _check_end(paragraph: Paragraph) -> None:
+    """Refuses a paragraph that new ones cannot be cut from."""
+    if paragraph.end_suggested:
+        words = _quoted("".join(_shown(unit) for unit in paragraph.units))
+        raise DocRefused(END_SUGGESTED.format(text=words))
+
+
+def _one_tab(doc: Doc, tab: str) -> str:
+    """The tab given, or the only one."""
     if tab:
         _check_tab(doc, tab)
     elif len(doc.tabs) > 1:
         raise DocRefused(WHICH_TAB.format(tabs=", ".join(f'"{title}" ({tab_id})' for tab_id, title in doc.tabs)))
-    return [each for each in doc.paragraphs if _is_body(each) and each.tab == (tab or doc.tabs[0][0])][-1]
+    return tab or doc.tabs[0][0]
+
+
+def _end_of_body(doc: Doc, tab: str) -> Paragraph:
+    """The last paragraph of the tab's body."""
+    tab = _one_tab(doc, tab)
+    return [each for each in doc.paragraphs if _is_body(each) and each.tab == tab][-1]
 
 
 def _gap(doc: Doc, anchor: Paragraph, *, after: bool) -> tuple[Paragraph | None, Paragraph | None]:
@@ -722,20 +860,24 @@ def _is_body(paragraph: Paragraph) -> bool:
 
 
 def _hung(new: list, left: Paragraph | None, right: Paragraph | None) -> list[_Group]:
-    """The new paragraphs on their carriers. Beside a heading that is in a list, with a new heading of its kind among
-    them, they hang on it, so that each of those gets its number; on the one before the gap when both are such. Else
-    they hang on the one before it. Either way those at the other end that are of the kind of a list there join that
-    list, the one before the gap first. So a gap gives the same requests from whichever side it is named."""
-    if not left:
-        return [_Group(right, "before", new)]
+    """The new paragraphs on their carriers: the first of them on the one before the gap, the rest on the one after
+    it. The cut is where most headings get a number, each from a numbered heading of its kind that carries it; then
+    where most items join a list beside them; then where all have one carrier; then the one before the gap. One whose
+    line end is in a suggestion carries none. So a gap gives the same requests from whichever side it is named."""
     styles = [style for style, _ in new]
-    first = len(new)                                # how many hang on the one before
-    if right and _numbers_one_of(right, styles) and not _numbers_one_of(left, styles):
-        first = _joining(left, styles)
-    elif right and _joining(left, styles) < len(new) and not (
-            _numbers_one_of(left, styles) and left.kind == right.kind):
-        first -= _joining(right, styles[::-1])
-    return [group for group in (_Group(right, "before", new[first:]), _Group(left, "after", new[:first])) if group.new]
+    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not left.end_suggested)
+            and (at == len(new) or right and not right.end_suggested)]
+    if not cuts:
+        _check_end(left or right)
+
+    def fit(at):
+        before, after = styles[:at], styles[at:]
+        numbered = [style for neighbour, own in ((left, before), (right, after)) for style in own
+                    if _is_numbered_heading(neighbour) and style == neighbour.kind]
+        return len(numbered), _joining(left, before) + _joining(right, after[::-1]), at in (0, len(new)), at
+
+    at = max(cuts, key=fit)
+    return [group for group in (_Group(right, "before", new[at:]), _Group(left, "after", new[:at])) if group.new]
 
 
 def _numbers_one_of(neighbour: Paragraph, styles: list[str]) -> bool:
@@ -748,8 +890,8 @@ def _is_numbered_heading(paragraph: Paragraph) -> bool:
 
 
 def _joining(neighbour: Paragraph, styles: list[str]) -> int:
-    """How many of these, from the first on, are of the neighbour's kind when it is in a list."""
-    return len(list(takewhile(lambda style: neighbour.list_id and style == neighbour.kind, styles)))
+    """How many of these, from the first on, are items of the neighbour's kind when it is an item of a list."""
+    return len(list(takewhile(lambda style: style in _PRESETS and style == neighbour.kind, styles)))
 
 
 def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:

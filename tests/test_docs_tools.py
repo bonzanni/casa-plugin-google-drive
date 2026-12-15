@@ -224,7 +224,7 @@ def test_a_note_of_the_plan_reaches_the_agent_as_it_is(served, fakes):
 
 
 def test_words_of_several_looks_replaced_are_named_in_the_note(served, fakes):
-    replacements = [{"old_text": "very bold word", "new_text": "quite strong term"}]
+    replacements = [{"old_text": "very bold word", "new_text": "term"}]
     plan = doc_edits.plan_replacements(doc_of(READ), replacements)
     fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
     fakes["docs"].answers["update_doc"] = done(len(plan.requests))
