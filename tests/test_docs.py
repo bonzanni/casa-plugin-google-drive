@@ -3,11 +3,12 @@ import re
 from pathlib import Path
 
 import server
+import sheets
 from cli_builds import SOURCES
 from drive_config import CONFIG
 from helpers import run
 from test_manifest import PROTECTED
-from test_served_tools import SERVED
+from test_served_tools import SERVED, SHEETS_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "google-drive" / "SKILL.md"
@@ -98,3 +99,18 @@ def test_the_skill_and_the_readme_say_where_comments_can_be_read():
     for path in (SKILL, README):
         text = " ".join(path.read_text().split())
         assert "Google Docs, Sheets and Slides" in text and "comment on any file" not in text, path.name
+
+
+# What the texts said before Google Sheets could be edited; none of it holds now.
+SHEETS_BEFORE = ("No change inside a Google Doc or Sheet", "A Google Sheet reads as a description",
+                 "New comments cannot be written", "no new comments")
+
+
+def test_the_skill_and_the_readme_tell_sheets_as_they_are():
+    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+    for text in (skill, readme):
+        for before in SHEETS_BEFORE:
+            assert before not in text, before
+    assert SHEETS_TOOLS <= named_in(SKILL)
+    assert f"{sheets.LIMIT:,} characters" in skill and f"{sheets.LIMIT:,} characters" in readme
+    assert "spreadsheet" in SKILL.read_text().split("---")[1]
