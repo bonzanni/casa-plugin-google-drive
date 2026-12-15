@@ -39,9 +39,9 @@ from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NO_PLATFORM, NO_START, UNLISTED, Build, Builds
 from cli_run import RunDirs
 from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, FOLDER_HOLDS_NO_CONTENT,
-                        NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
-                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
-                        DownloadTooBig, FileBytes, TextTooLarge, check_start)
+                        GOOGLE_TYPE_NEEDS_CONVERSION, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
+                        TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT,
+                        Downloaded, DownloadFailed, DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
 from outcomes import WRONG_TYPE, Outcome, Written
 
@@ -355,6 +355,10 @@ def test_the_fixed_values():
         " made with Google's file-transfer program, and {reason}. Give some text, or for an empty Google Doc give"
         " contentMimeType application/vnd.google-apps.document and no textContent. Run setup_google_drive to try"
         " installing it.")
+    assert GOOGLE_TYPE_NEEDS_CONVERSION == (
+        "Google makes a Google file of content only by converting it: give the content's own type as"
+        " contentMimeType (such as text/plain, text/csv or text/markdown, or leave it empty) and"
+        " convertToGoogleType true.")
     assert FOLDER_HOLDS_NO_CONTENT == ("A folder holds no content. To make a folder, give neither textContent nor"
                                        " handoff_path.")
     assert EMPTY_FILE_NEEDS_CLI == (
@@ -483,11 +487,10 @@ def test_a_create_not_asked_to_convert_that_became_a_google_file_is_not_confirme
     assert (written.outcome, written.receipt) == (Outcome.DONE, KEPT_BINARY)
 
 
-# An empty create of a Google type never goes by the CLI.
-@pytest.mark.parametrize("how,data", [pytest.param(how, data, id=f"{how}, {'empty' if not data else '35 bytes'}")
-                                      for how in CREATES for data in (CURRENT, b"")
-                                      if data or how != "a handoff file by the CLI"])
-def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how, data):
+# A create of a Google type is empty (content of one is refused), and an empty one never goes by the CLI.
+@pytest.mark.parametrize("how", [how for how in CREATES if how != "a handoff file by the CLI"])
+def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how):
+    data = b""
     """Asking for a Google type asks Google to make a Google file, whose size is never the bytes sent (seen
     live: an empty Doc's receipt named 1 byte). Unless Google kept the content as it came."""
     receipt = dict(CONVERTED, fileSize="1")
@@ -524,17 +527,22 @@ RECEIVED = {"a Doc": drive_shape.GOOGLE_DOC, "a DOC, upper case": drive_shape.GO
             "TEXT/MARKDOWN": "TEXT/MARKDOWN", "application/pdf": "application/pdf"}
 # The route, and the content it carries: 35 bytes, or an empty text (by the CLI unless the type is Google's).
 ROUTES = {"text by tool call": CURRENT, "a handoff file by tool call": CURRENT, "a handoff file by the CLI": CURRENT,
-          "an empty text": b""}
+          "an empty text": b"", "an empty handoff file by tool call": b""}
 
 
 def google(kind: str) -> bool:
     return kind.lower().startswith(drive_shape.GOOGLE_PREFIX)
 
 
-def expected(requested: str, convert: bool, received: str) -> str:
+def expected(requested: str, convert: bool, received: str, data: bytes, by_cli: bool) -> str:
     """The table, written out apart from the code that decides it: "made" (done whatever the size),
-    "size" (done only at the size sent) or "wrong" (not confirmed whatever the size)."""
+    "size" (done only at the size sent), "wrong" (not confirmed whatever the size), or refused before
+    anything is written: "convert" (content of a Google type) or "no cli" (an empty file without the CLI)."""
     asked, got = requested.lower(), received.lower()
+    if data and google(asked):
+        return "convert"
+    if not data and not google(asked) and not by_cli:
+        return "no cli"
     if google(asked):
         return "made" if got == asked else "wrong"
     if convert and google(got) and got != drive_shape.FOLDER:
@@ -552,6 +560,7 @@ def test_a_creates_receipt_is_held_to_what_was_asked(rig_of, route, requested, c
     size = len(data) if same_size else len(data) + 1
     receipt = dict(CONVERTED, mimeType=kind, fileSize=str(size))
     by_cli = route == "a handoff file by the CLI" or (route == "an empty text" and not google(mime_type))
+    held = expected(mime_type, convert, kind, data, by_cli)
     if by_cli:
         rig = rig_of()
         rig.known()
@@ -563,7 +572,12 @@ def test_a_creates_receipt_is_held_to_what_was_asked(rig_of, route, requested, c
         written, _ = create(rig, data, mime_type=mime_type, convert=convert)
     else:
         written = create_text(rig, data.decode(), mime_type=mime_type, convert=convert)
-    held = expected(mime_type, convert, kind)
+    if held in ("convert", "no cli"):
+        assert (written.outcome, written.receipt, written.said_by) == (Outcome.NOT_DONE, None, "")
+        assert written.words == (GOOGLE_TYPE_NEEDS_CONVERSION if held == "convert" else
+                                 EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM))
+        assert rig.transfers() == [] and rig.google.calls == [] and rig.signin.asked == []
+        return
     if held == "made" or (held == "size" and same_size):
         assert (written.outcome, written.receipt) == (Outcome.DONE, receipt)
     else:
@@ -572,6 +586,28 @@ def test_a_creates_receipt_is_held_to_what_was_asked(rig_of, route, requested, c
                                  f"The file's size reads {size} bytes and {len(data)} were sent.")
     # One write, by the one route.
     assert (len(rig.transfers()), len(rig.google.calls)) == ((1, 0) if by_cli else (0, 1))
+
+
+@pytest.mark.parametrize("convert", [False, True], ids=["kept", "convert"])
+@pytest.mark.parametrize("given", ["a handoff file, with a build", "a handoff file, without a build",
+                                   "text, with a build", "text, without a build"])
+def test_content_of_a_google_type_is_not_done_before_anything_is_written(rig_of, given, convert):
+    """Google refuses content given a Google type (seen live: "Creating a first party item with content
+    requires an external mime type."); it makes a Google file of content only by converting it."""
+    rig = rig_of()
+    if "without" in given:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    else:
+        rig.known()
+    for mime_type in (drive_shape.GOOGLE_DOC, MIXED_DOC, drive_shape.GOOGLE_SHEET):
+        if given.startswith("text"):
+            written = create_text(rig, "Hello from Casa", mime_type=mime_type, convert=convert)
+        else:
+            written, why = create(rig, CURRENT, mime_type=mime_type, convert=convert)
+            assert why == ""
+        assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+        assert written.words == GOOGLE_TYPE_NEEDS_CONVERSION
+    assert rig.google.calls == [] and rig.starts() == [] and rig.signin.asked == []
 
 
 # How content of the folder type is given: (the route, the content).

@@ -930,7 +930,8 @@ async def create_file(
             "The content's type. Left empty it is taken from the handoff file's name, and is text/plain for"
             " textContent. With no content it is the kind of file to make: application/vnd.google-apps.folder"
             " for a folder, application/vnd.google-apps.document or application/vnd.google-apps.spreadsheet for"
-            " an empty Google Doc or Sheet."))] = "",
+            " an empty Google Doc or Sheet. Content is never given a Google type: to make a Google Doc or Sheet of"
+            " it, give its own type (or leave this empty) and convertToGoogleType true."))] = "",
         convertToGoogleType: Annotated[bool, Field(description=(
             "True to let Google turn the content into a Google Doc or Sheet (text, HTML or Markdown becomes a Doc,"
             " CSV a Sheet). Left false, the file keeps its type."))] = False) -> str:

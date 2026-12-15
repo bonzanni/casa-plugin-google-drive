@@ -54,6 +54,9 @@ EMPTY_TEXT_NEEDS_CLI = ("Google's tool call takes no empty content except for it
 EMPTY_FILE_NEEDS_CLI = ("This file is empty, and Google's tool call takes no empty content except for its own file"
                         " types, so it can only be uploaded with Google's file-transfer program, and {reason}. Run"
                         " setup_google_drive to try installing it.")
+GOOGLE_TYPE_NEEDS_CONVERSION = ("Google makes a Google file of content only by converting it: give the content's own"
+                                " type as contentMimeType (such as text/plain, text/csv or text/markdown, or leave it"
+                                " empty) and convertToGoogleType true.")
 FOLDER_HOLDS_NO_CONTENT = "A folder holds no content. To make a folder, give neither textContent nor handoff_path."
 OLD_REVISION_NEEDS_CLI = "An older version can only be downloaded with Google's file-transfer program, and {reason}."
 FALLBACK_NOTE = ("Moved inside the tool call because {reason}; its limits apply (7,000,000 bytes up, about 10 MB down,"
@@ -164,6 +167,8 @@ class FileBytes:
         """A new file with these bytes. The text is the reason the tool call carried it, "" when the CLI did."""
         if _is_folder_type(mime_type):
             return _refused(FOLDER_HOLDS_NO_CONTENT), ""
+        if data and _is_google_type(mime_type):
+            return _refused(GOOGLE_TYPE_NEEDS_CONVERSION), ""
         build, reason = await self.route()
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -194,6 +199,8 @@ class FileBytes:
         size = len(text.encode("utf-8"))        # bytes, never the number of characters
         if size and _is_folder_type(mime_type):
             return _refused(FOLDER_HOLDS_NO_CONTENT)
+        if size and _is_google_type(mime_type):
+            return _refused(GOOGLE_TYPE_NEEDS_CONVERSION)
         if size == 0 and _is_google_type(mime_type):
             mime_type = mime_type.lower()               # Google's own spelling of its type
         elif size == 0:
