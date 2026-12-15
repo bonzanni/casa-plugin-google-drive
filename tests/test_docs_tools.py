@@ -336,21 +336,24 @@ def test_a_plan_refused_sends_no_write(served, fakes, refusal):
     assert update_doc_calls(fakes) == [] and fakes["docs"].calls == [READ_CALL]
 
 
-# An image that is not the one approved: (Drive's details changed, the refusal after "Not done: ").
+# An image that is not the one approved: (Drive's details changed, the call's arguments changed, the refusal after
+# "Not done: ").
 NOT_APPROVED = {
-    "renamed since": ({"title": "stage3-final"},
+    "renamed since": ({"title": "stage3-final"}, {},
                       server.TITLE_CHANGED.format(title="stage3-final", nothing="nothing was added")),
-    "in the bin": ({"trashed": True}, server.IN_THE_BIN.format(nothing="nothing was added")),
+    "in the bin": ({"trashed": True}, {}, server.IN_THE_BIN.format(nothing="nothing was added")),
+    "an empty title on the card": ({}, {"current_title": ""},
+                                   server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
 }
 
 
 @pytest.mark.parametrize("case", IMAGES)
 @pytest.mark.parametrize("change", list(NOT_APPROVED))
 def test_an_image_for_a_document_that_is_not_the_one_approved_is_not_sent(served, fakes, case, change):
-    now, said = NOT_APPROVED[change]
+    now, changed, said = NOT_APPROVED[change]
     fakes["drive"].files[DOC_ID].update(now)
     set_answers(fakes, case)
-    assert sdk_error("add_image_to_doc", CASES[case][1]) == f"Not done: {said}"
+    assert sdk_error("add_image_to_doc", {**CASES[case][1], **changed}) == f"Not done: {said}"
     assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
 
 
@@ -360,6 +363,40 @@ def test_an_expired_sign_in_at_the_read_sends_no_write(served, fakes, case):
     fakes["docs"].answers["read_doc"] = GoogleSignInNeeded("Sign in again: setup_google_drive.")
     assert sdk_error(tool, arguments) == "Not done: Sign in again: setup_google_drive."
     assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
+
+
+def without_revision(answer: dict, revision) -> dict:
+    """The read with its revision empty, or gone when `revision` is None."""
+    answer = copy.deepcopy(answer)
+    del answer["content"]["revisionId"]
+    answer["content"].update({} if revision is None else {"revisionId": revision})
+    return answer
+
+
+@pytest.mark.parametrize("revision", [None, ""])
+@pytest.mark.parametrize("case", PLANNED)
+def test_a_read_without_a_revision_sends_no_write(served, fakes, case, revision):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case, read=without_revision(READ, revision))
+    assert sdk_error(tool, arguments) == f"Not done: {docs_tools.NO_REVISION}"
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_update_doc_takes_no_empty_revision(served, fakes):
+    said = sdk_error("update_doc", dict(documentId=DOC_ID, requests=[INSERT], revision=""))
+    assert "revision" in said and "at least 1 character" in said
+    assert no_calls(fakes)
+
+
+NOT_DATA = {"text": "not data"}
+
+
+@pytest.mark.parametrize("case", PLANNED)
+def test_a_read_that_is_not_data_sends_no_write_and_says_so(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case, read=NOT_DATA)
+    assert sdk_error(tool, arguments) == "Not done: " + server.UNREADABLE.format(tool="read_doc")
+    assert fakes["docs"].calls == [READ_CALL]
 
 
 def test_a_replaced_image_keeps_its_place_and_its_size(served, fakes):
@@ -506,6 +543,50 @@ def test_reading_on_in_another_revision_is_refused(served, fakes, revision):
     assert fakes["drive"].calls == []
 
 
+def test_reading_on_in_a_document_without_a_revision_is_refused(served, fakes):
+    fakes["docs"].answers["read_doc"] = without_revision(READ, "")
+    for given in ({}, {"revision": ""}):
+        assert sdk_error("read_doc", dict(documentId=DOC_ID, from_line=3, **given)) == docs_tools.CHANGED
+    # allow_reading passes an empty revision on as it is.
+    with pytest.raises(ValueError, match="^The document has changed since the first part"):
+        run(server.allow_reading, tool="read_doc", arguments={"documentId": DOC_ID, "from_line": 3, "revision": ""})
+    assert fakes["drive"].calls == []
+
+
+def test_from_line_is_never_below_zero(served, fakes):
+    said = sdk_error("read_doc", dict(documentId=DOC_ID, from_line=-1))
+    assert "from_line" in said and "greater than or equal to 0" in said
+    assert no_calls(fakes)
+
+
+def test_a_read_that_is_not_data_is_not_passed_on(served, fakes):
+    fakes["docs"].answers["read_doc"] = NOT_DATA
+    assert sdk_error("read_doc", dict(documentId=DOC_ID)) == server.UNREADABLE.format(tool="read_doc")
+    assert fakes["drive"].calls == []
+
+
+@pytest.mark.parametrize("failure", [GoogleToolError("File not found."), GoogleUnavailable("Google did not answer."),
+                                     KeyError("viewUrl")])
+def test_the_listing_is_kept_when_the_details_cannot_be_read(served, fakes, failure):
+    """The details only add the Word note; without them the listing is still the read's."""
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID] = failure
+    got = json.loads(sdk("read_doc", dict(documentId=WORD_ID)))
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(WORD))}
+
+
+def test_an_ended_sign_in_at_the_details_still_shows(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID] = GoogleSignInNeeded("Sign in again: setup_google_drive.")
+    assert sdk_error("read_doc", dict(documentId=WORD_ID)) == "Sign in again: setup_google_drive."
+
+
+def test_googles_question_at_the_details_is_relayed(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID] = ConfirmationRequired("get_file_metadata", {}, ["ALLOW_ONCE"], "Google asks.")
+    assert json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["status"] == "needs_permission"
+
+
 def test_an_unknown_tab_is_named_with_the_tabs_there_are(served, fakes):
     fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
     assert sdk_error("read_doc", dict(documentId=DOC_ID, tabId="t.nope")) == doc_model.NO_SUCH_TAB.format(
@@ -548,10 +629,10 @@ def descriptions() -> dict:
 @pytest.mark.parametrize("tool", TOOLS)
 def test_each_tool_is_described_in_its_own_words_first(tool):
     served = descriptions()[tool]
-    own = inspect.cleandoc(getattr(docs_tools, tool).own_doc if tool in ("read_doc", "update_doc")
+    own = inspect.cleandoc(getattr(docs_tools, tool).own_doc if tool == "update_doc"
                            else getattr(docs_tools, tool).__doc__)
     assert own and served.description.startswith(own) and len(served.description) <= server.DESCRIPTION_LIMIT
-    if tool in ("read_doc", "update_doc"):
+    if tool == "update_doc":
         assert served.description == f"{own} {google_args.DESCRIPTIONS[tool]}"
     else:
         assert served.description == own
@@ -584,6 +665,14 @@ def test_the_image_tool_is_behind_the_tap_and_its_card_names_the_address():
     assert "fetches" in tool.description and "whole address" in tool.description
     assert server.CARD_SUMMARIES["add_image_to_doc"] == 'Add the image at {image_url} to "{current_title}"'
     assert {"documentId", "image_url", "current_title"} == set(tool.input_schema["required"])
+
+
+def test_read_doc_is_described_in_its_own_words_alone():
+    """Google's text says it returns JSON, which the listing is not; its words on documentId are right."""
+    tool = descriptions()["read_doc"]
+    assert "JSON" not in tool.description and google_args.DESCRIPTIONS["read_doc"] not in tool.description
+    described = tool.input_schema["properties"]["documentId"]["description"]
+    assert described == google_args.ARGUMENTS["read_doc"]["documentId"]
 
 
 def test_read_doc_joins_the_reads_allow_reading_runs():

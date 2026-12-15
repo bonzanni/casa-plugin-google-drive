@@ -13,6 +13,7 @@ The tools reach the server only through `_app`, so that this module never import
 is `__main__`, and an import would build a second one."""
 from typing import Annotated
 
+from casa_google_signin import ConfirmationRequired, GoogleSignInNeeded
 from pydantic import ConfigDict, Field, with_config
 from typing_extensions import NotRequired, TypedDict
 
@@ -20,6 +21,7 @@ import doc_edits
 import doc_model
 import raw_edits
 from drive_shape import GOOGLE_DOC
+from google_args import ARGUMENTS as GOOGLE_ARGUMENTS
 from outcomes import NotConfirmed
 
 _app = None         # the server module, set by `register`
@@ -34,6 +36,8 @@ WORD_FILE = "This is a Word file: it can be read here but not edited in place."
 REPLACES_ALONE = ("Give replaces without after_text, before_text, at_end, width and height: a replaced image keeps"
                   " its place and its size.")
 NOTHING_ADDED = "nothing was added"
+NO_REVISION = ("Google's read of the document gave no revision to tie the change to, so nothing was sent. Try"
+               " again.")
 
 _ERRORS = ' An error that begins "Not done:" {nothing}. One that begins "Not confirmed:" may have {done}.'
 
@@ -61,27 +65,46 @@ D_TAB_TO_ADD = D_TAB + " Where to look for the text, or whose end; at_end needs 
 
 # ── read_doc ───────────────────────────────────────────────────────────────────────────────────
 
-async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False, from_line: int = 0,
-                        revision: str | None = None, *, confirm: str) -> str:
+def _doc(answer: dict) -> doc_model.Doc:
+    """Google's read_doc answer as a Doc; an answer that is not data is not passed on."""
+    if not isinstance(answer.get("content"), dict):
+        raise ValueError(_app.UNREADABLE.format(tool="read_doc"))
+    return doc_model.read(answer)
+
+
+async def _is_word_file(documentId: str, *, confirm: str) -> bool:
+    """Whether the file's details name another type than a Google Doc. Details that cannot be read only leave the
+    note out, unless Google asks first or the sign-in has ended."""
+    try:
+        return (await _app._facts(documentId, confirm=confirm)).mime_type != GOOGLE_DOC
+    except (ConfirmationRequired, GoogleSignInNeeded):
+        raise
+    except Exception:
+        return False
+
+
+async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False,
+                        from_line: Annotated[int, Field(ge=0)] = 0, revision: str | None = None, *,
+                        confirm: str) -> str:
     """read_doc's call to Google and its listing, marked. A part after the first is refused unless the document is
-    still at the revision of the first; the first part says when the file is a Word file, from its details."""
-    answer = await _app._call("read_doc", {"documentId": documentId}, confirm=confirm, service="docs")
-    doc = doc_model.read(answer)
-    if from_line and revision != doc.revision:
+    still at the revision of the first, which is not empty; the first part says when the file is a Word file, from
+    its details."""
+    doc = _doc(await _app._call("read_doc", {"documentId": documentId}, confirm=confirm, service="docs"))
+    if from_line and (not doc.revision or revision != doc.revision):
         raise ValueError(CHANGED)
     result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
-    if not from_line and (await _app._facts(documentId, confirm=confirm)).mime_type != GOOGLE_DOC:
+    if not from_line and await _is_word_file(documentId, confirm=confirm):
         result["note"] = WORD_FILE
     return _app._ok(_app._marked(result))
 
 
 async def read_doc(
-        documentId: str,
+        documentId: Annotated[str, Field(description=GOOGLE_ARGUMENTS["read_doc"]["documentId"])],
         tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is listed.")] = None,
         styles: Annotated[bool, Field(description=(
             "true: also the font, size, weight, colour and spacing of each style in use, and the looks of the"
             " text."))] = False,
-        from_line: Annotated[int, Field(description=(
+        from_line: Annotated[int, Field(ge=0, description=(
             "Where to read on, as more.from_line of the part before gave it; with its revision."))] = 0,
         revision: Annotated[str | None, Field(description=(
             "With from_line: more.revision of the part before."))] = None) -> str:
@@ -99,15 +122,17 @@ async def _write(documentId: str, requests: list, revision: str, *, what: str, s
     return await _app._finish(written, what=what, target_id=documentId, show=show, look=LOOK_AT_DOC)
 
 
-async def _planned(documentId: str, plan_of, *, what: str, current_title: str = "") -> str:
-    """A text tool: the document read without answering Google, the plan made from that read and, for a tool behind
-    the tap, the title on the card checked; then the plan's requests written with the read's revision. Not
-    confirmed, it says to read before sending them again."""
+async def _planned(documentId: str, plan_of, *, what: str, tapped: bool = False, current_title: str = "") -> str:
+    """A text tool: the document read without answering Google, a read without a revision refused, the plan made
+    from that read and, for a tool behind the tap, the title on the card checked; then the plan's requests written
+    with the read's revision. Not confirmed, it says to read before sending them again."""
     with _app._nothing_sent():
         _app._signin.require()
-        doc = doc_model.read(await _app._read("read_doc", {"documentId": documentId}, service="docs"))
+        doc = _doc(await _app._read("read_doc", {"documentId": documentId}, service="docs"))
+        if not doc.revision:
+            _app._refuse(NO_REVISION)
         plan = plan_of(doc)
-        if current_title:
+        if tapped:
             await _app._titled(documentId, current_title, NOTHING_ADDED)
     try:
         return await _write(documentId, plan.requests, doc.revision, what=what, show=lambda receipt: plan.result)
@@ -165,12 +190,12 @@ async def add_image_to_doc(
             return doc_edits.plan_image(doc, image_url, after_text=after_text or "", before_text=before_text or "",
                                         at_end=at_end, tab=tabId or "", width=width or 0, height=height or 0)
     return await _planned(documentId, plan_of, what="Replacing the image" if replaces else "Adding the image",
-                          current_title=current_title)
+                          tapped=True, current_title=current_title)
 
 
 async def update_doc(
         documentId: str, requests: list[dict],
-        revision: Annotated[str, Field(description=(
+        revision: Annotated[str, Field(min_length=1, description=(
             "The revision of the read_doc the requests' positions come from."))]) -> str:
     pairs = []      # each request as its kind and its object, once checked
     with _app._nothing_sent():
@@ -196,11 +221,12 @@ update_doc.__doc__ = (
 
 
 def register(app) -> None:
-    """Serve the five tools from the server module `app`: read_doc and update_doc described as Google's tools of the
-    same name, the other three in their own words; and let allow_reading run read_doc."""
+    """Serve the five tools from the server module `app`: update_doc described as Google's tool of the same name, the
+    other four in their own words (Google's text says read_doc gives JSON, which the listing is not); and let
+    allow_reading run read_doc."""
     global _app
     _app = app
-    app._tool(app._google_described(read_doc))
+    app._tool(read_doc)
     app._tool(replace_in_doc)
     app._tool(add_to_doc)
     app._tool(add_image_to_doc)
