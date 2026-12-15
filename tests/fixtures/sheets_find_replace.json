@@ -1,0 +1,17 @@
+{
+  "content": {
+    "commentUpdateState": "NO_UPDATES_REQUESTED",
+    "replies": [
+      {
+        "findReplace": {
+          "occurrencesChanged": 4,
+          "rowsChanged": 2,
+          "sheetsChanged": 1,
+          "valuesChanged": 4
+        }
+      }
+    ],
+    "spreadsheetId": "1sheet",
+    "status": "success"
+  }
+}

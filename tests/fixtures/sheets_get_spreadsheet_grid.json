@@ -1,0 +1,576 @@
+{
+  "content": {
+    "sheets": [
+      {
+        "data": [
+          {
+            "rowData": [
+              {
+                "values": [
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 10.5
+                    },
+                    "formattedValue": "10.5",
+                    "userEnteredValue": {
+                      "formulaValue": "=SUM(A8:A9)"
+                    }
+                  },
+                  {},
+                  {
+                    "effectiveValue": {
+                      "errorValue": {
+                        "message": "Please use a desktop web browser to allow access to fetch data from external urls.",
+                        "type": "REF"
+                      }
+                    },
+                    "formattedValue": "#REF!",
+                    "userEnteredValue": {
+                      "formulaValue": "=IMPORTDATA(\"https://www.iana.org/domains/root/db\")"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "1234567890123456"
+                    },
+                    "formattedValue": "1234567890123456",
+                    "userEnteredValue": {
+                      "stringValue": "1234567890123456"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "errorValue": {
+                        "message": "Please use a desktop web browser to allow access to fetch data from external urls.",
+                        "type": "REF"
+                      }
+                    },
+                    "formattedValue": "#REF!",
+                    "userEnteredValue": {
+                      "formulaValue": "=IMAGE(\"https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png\")"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 123456789012345
+                    },
+                    "formattedValue": "123456789012345",
+                    "userEnteredValue": {
+                      "numberValue": 123456789012345
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "plain"
+                    },
+                    "formattedValue": "plain",
+                    "userEnteredValue": {
+                      "stringValue": "plain"
+                    }
+                  },
+                  {},
+                  {
+                    "effectiveValue": {
+                      "errorValue": {
+                        "message": "Please use a desktop web browser to allow access to fetch data from external urls.",
+                        "type": "REF"
+                      }
+                    },
+                    "formattedValue": "#REF!",
+                    "userEnteredValue": {
+                      "formulaValue": "=IMPORTXML(\"https://example.com\",\"//h1\")"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "-5 apples"
+                    },
+                    "formattedValue": "-5 apples",
+                    "userEnteredValue": {
+                      "stringValue": "-5 apples"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "12345678901234567890"
+                    },
+                    "formattedValue": "12345678901234567890",
+                    "userEnteredValue": {
+                      "stringValue": "12345678901234567890"
+                    }
+                  },
+                  {},
+                  {
+                    "effectiveValue": {
+                      "errorValue": {
+                        "message": "Unknown function: 'NOPE'.",
+                        "type": "NAME"
+                      }
+                    },
+                    "formattedValue": "#NAME?",
+                    "userEnteredValue": {
+                      "formulaValue": "=NOPE(1)"
+                    }
+                  },
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "x"
+                    },
+                    "formattedValue": "x",
+                    "userEnteredValue": {
+                      "formulaValue": "=HYPERLINK(\"https://example.com\",\"x\")"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "errorValue": {
+                        "message": "Formula parse error.",
+                        "type": "ERROR"
+                      }
+                    },
+                    "formattedValue": "#ERROR!",
+                    "userEnteredValue": {
+                      "formulaValue": "+31 6 1234"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46054
+                    },
+                    "formattedValue": "1/2",
+                    "userEnteredValue": {
+                      "numberValue": 46054
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "-"
+                    },
+                    "formattedValue": "-",
+                    "userEnteredValue": {
+                      "stringValue": "-"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46115
+                    },
+                    "formattedValue": "3/4/2026",
+                    "userEnteredValue": {
+                      "numberValue": 46115
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 0.5208333333333334
+                    },
+                    "formattedValue": "12:30",
+                    "userEnteredValue": {
+                      "numberValue": 0.5208333333333334
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46115
+                    },
+                    "formattedValue": "2026-04-03",
+                    "userEnteredValue": {
+                      "numberValue": 46115
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "1.5.2026"
+                    },
+                    "formattedValue": "1.5.2026",
+                    "userEnteredValue": {
+                      "stringValue": "1.5.2026"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "10,5"
+                    },
+                    "formattedValue": "10,5",
+                    "userEnteredValue": {
+                      "stringValue": "10,5"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46115
+                    },
+                    "formattedValue": "2026/04/03",
+                    "userEnteredValue": {
+                      "numberValue": 46115
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 10.5
+                    },
+                    "formattedValue": "10.5",
+                    "userEnteredValue": {
+                      "numberValue": 10.5
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46154
+                    },
+                    "formattedValue": "12-5",
+                    "userEnteredValue": {
+                      "numberValue": 46154
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "1.234,56"
+                    },
+                    "formattedValue": "1.234,56",
+                    "userEnteredValue": {
+                      "stringValue": "1.234,56"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 31612345678
+                    },
+                    "formattedValue": "31612345678",
+                    "userEnteredValue": {
+                      "numberValue": 31612345678
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "€ 12,50"
+                    },
+                    "formattedValue": "€ 12,50",
+                    "userEnteredValue": {
+                      "stringValue": "€ 12,50"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 0.5
+                    },
+                    "formattedValue": "0.5",
+                    "userEnteredValue": {
+                      "numberValue": 0.5
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 0.25
+                    },
+                    "formattedValue": "25%",
+                    "userEnteredValue": {
+                      "numberValue": 0.25
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 1234.5
+                    },
+                    "formattedValue": "1,234.50",
+                    "userEnteredValue": {
+                      "numberValue": 1234.5
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 46388
+                    },
+                    "formattedValue": "Jan 2027",
+                    "userEnteredValue": {
+                      "numberValue": 46388
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "numberValue": 5
+                    },
+                    "formattedValue": "£5",
+                    "userEnteredValue": {
+                      "numberValue": 5
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 2
+                    },
+                    "formattedValue": "2",
+                    "userEnteredValue": {
+                      "formulaValue": "=1+1"
+                    }
+                  },
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {},
+                  {
+                    "effectiveValue": {
+                      "stringValue": "@x"
+                    },
+                    "formattedValue": "@x",
+                    "userEnteredValue": {
+                      "stringValue": "@x"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "NL00ABNA0123456789"
+                    },
+                    "formattedValue": "NL00ABNA0123456789",
+                    "userEnteredValue": {
+                      "stringValue": "NL00ABNA0123456789"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "boolValue": true
+                    },
+                    "formattedValue": "TRUE",
+                    "userEnteredValue": {
+                      "boolValue": true
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "stringValue": "a@b"
+                    },
+                    "formattedValue": "a@b",
+                    "userEnteredValue": {
+                      "stringValue": "a@b"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 31612345678
+                    },
+                    "formattedValue": "31612345678",
+                    "userEnteredValue": {
+                      "formulaValue": "+31612345678"
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 100000
+                    },
+                    "formattedValue": "1.00E+05",
+                    "userEnteredValue": {
+                      "numberValue": 100000
+                    }
+                  }
+                ]
+              },
+              {
+                "values": [
+                  {
+                    "effectiveValue": {
+                      "numberValue": 10.5
+                    },
+                    "formattedValue": "10.5",
+                    "userEnteredValue": {
+                      "numberValue": 10.5
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "properties": {
+          "title": "T1"
+        }
+      }
+    ]
+  }
+}

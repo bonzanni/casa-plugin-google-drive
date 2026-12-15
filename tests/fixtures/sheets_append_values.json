@@ -1,0 +1,14 @@
+{
+  "content": {
+    "spreadsheetId": "1sheet",
+    "status": "success",
+    "tableRange": "Untitled!A1:C3",
+    "updates": {
+      "spreadsheetId": "1sheet",
+      "updatedCells": 3,
+      "updatedColumns": 3,
+      "updatedRange": "Untitled!A4:C4",
+      "updatedRows": 1
+    }
+  }
+}

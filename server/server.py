@@ -6,6 +6,7 @@ import inspect
 import mimetypes
 import os
 import secrets
+import sys
 import tempfile
 from pathlib import Path
 from typing import Annotated, Callable, Literal, NamedTuple
@@ -24,6 +25,7 @@ import content
 import drive_shape
 import outcomes
 import raw_edits
+import sheets_tools
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
@@ -1202,6 +1204,7 @@ CARD_SUMMARIES = {
     "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
     "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
     "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
+    "add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}',
 }
 # The place of a file in no folder, or at the top of My Drive.
 MY_DRIVE = "My Drive"
@@ -1341,6 +1344,9 @@ async def resolve_comment_thread(
     what = "Resolving the comment thread" if operation == "RESOLVE" else "Reopening the comment thread"
     return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId,
                          look=LOOK_AT_COMMENTS)
+
+
+sheets_tools.register(sys.modules[__name__])
 
 
 def main() -> None:

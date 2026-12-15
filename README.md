@@ -1,6 +1,6 @@
 # casa-plugin-google-drive
 
-Gives an agent in Casa access to the user's Google Drive by per-user OAuth 2.0: it finds and reads files, files documents, tidies folders, replies to comments, hands files to other plugins and to the chat, and shares a file only after the user's tap. It goes through Google's hosted Drive MCP server, and moves file bytes with Google's Workspace CLI.
+Gives an agent in Casa access to the user's Google Drive by per-user OAuth 2.0: it finds and reads files, files documents, tidies folders, reads, keeps up to date and builds Google Sheets, comments on a Sheet's cells and replies to comments, hands files to other plugins and to the chat, and shares a file only after the user's tap. It goes through Google's hosted Drive and Sheets MCP servers, and moves file bytes with Google's Workspace CLI.
 
 The plugin holds a Google sign-in with **full Drive access** (`https://www.googleapis.com/auth/drive`): the narrower scopes cannot rename, move, replace, trash or share files the plugin did not create. Anything that must stay out of Casa's reach belongs in another account or outside Drive.
 
@@ -91,9 +91,13 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
+| `get_values`, `get_spreadsheet` | A Google Sheet's cells as they show; its tabs, or what each cell holds |
+| `update_values`, `append_values`, `update_formulas` | Write values, add rows, write formulas in a Sheet |
+| `insert_dimension`, `batch_clear_values`, `copy_sheet_to_another_spreadsheet`, `update_spreadsheet` | Insert rows or columns, clear cells, copy a tab; a Sheet's structure and looks |
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
 | `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
+| `add_sheet_comment` ⚠️ | Comment on one cell of a Google Sheet |
 | `allow_reading` ⚠️ | Let the agent make one read Google asks you about |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 
@@ -103,31 +107,33 @@ An agent gets the plugin with full access or with one of two profiles:
 
 | Profile | Leaves out |
 |---|---|
-| `read` | Everything that changes Drive or its comments, sign-in and the erasers. It keeps the eleven reading tools, `allow_reading` and `describe_edits`. |
+| `read` | Everything that changes Drive or its comments, sign-in and the erasers. It keeps the tools that only read, `allow_reading` and `describe_edits`. |
 | `edit` | Sign-in and the erasers: `setup_google_drive`, `google_drive_auth_collect`, `erase_google_drive`, `erase_google_drive_data`. The protected tools are in it; their tap is the guard. |
 
 A profile narrows the tools, not the files: there is one sign-in, and it covers all of Drive, so an agent with `edit` can move or bin any file the account can. Only an agent with full access can connect Drive. Casa does not change a profile once given: to move an agent to another, unassign the plugin from it and assign it again.
 
 ## Measured limits
 
-Measured against Google's server on a Workspace account on 2026-12-12, or set by the plugin or Casa:
+Measured against Google's servers on a Workspace account, Drive on 2026-12-12 and Sheets on 2026-12-15, or set by the plugin or Casa:
 
-- **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. A Google Sheet reads as a description with sample data.
+- **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. `read_file_content` gives a Google Sheet as a description with sample data; its cells come with `get_values`.
 - **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts.
 - **Search** pages cleanly only when ordered by `modifiedTime`; in the default order pages repeat. Google leaves out files it rules ineligible for AI.
-- **No change inside a Google Doc or Sheet** in this version; no new comments (replies and resolving are possible), no restore from the bin, no permanent delete, no unsharing.
+- **No change inside a Google Doc** in this version; no new comment except on a Sheet's cell (replies and resolving are possible), no restore from the bin, no permanent delete, no unsharing.
+- **Google Sheets**: a read gives at most 24,000 characters: a longer range comes cut to whole rows, with where to read on, and a longer answer about the workbook only as its size. Sheets reads what it is given as if it were typed, depending on the workbook's language (measured in Dutch, US, German and British workbooks): a leading zero is dropped, a leading + makes a formula, "1/2" becomes a date, and `=SUM(1,2)` gives 1.2 in a Dutch or German workbook. The plugin refuses text of digits alone with a leading zero (00123) and text with a leading +; other text, such as "0.50", is read as typed (it becomes 0.5) unless an apostrophe is put in front; the agent is told to send dates as 2026-04-03, numbers as numbers and to separate a formula's arguments with semicolons. Formulas that fetch from the internet show `#REF!` until a person opens the sheet and allows them. An Excel file is neither read nor written by the Sheets tools; a Google copy of it is. No macros, scripts or data sources.
+- **Sheets gaps, accepted**: nothing guards against a change made at the same time, so a row inserted by someone between the agent's read and its write puts the write one row off. A paste, merge, sort or replace over the wrong range overwrites what is there, as it would by hand. The same rows sent twice are added twice. Google asks before a tab, rows, columns or a range are deleted, and the plugin answers yes once without a tap; clearing or overwriting cells asks nobody.
 - A trashed file stays in Drive's bin for 30 days; only you can restore it.
 - About one second per call; `get_folder_tree` stops at 500 folders and five levels.
 
-**Not measured**: shared drives; sharing with a person inside the organisation; a read Google asks about (`allow_reading` is built on the prompt measured for trash and sharing); the arm64 CLI; exports over 10 MB; consumer @gmail.com accounts.
+**Not measured**: shared drives; workbooks in other languages than the four above; sharing with a person inside the organisation; a read Google asks about (`allow_reading` is built on the prompt measured for trash and sharing); the arm64 CLI; exports over 10 MB; consumer @gmail.com accounts.
 
 ## Security
 
 - **Other people's text** (titles, descriptions, content, comments) is marked as theirs in results, and the agent is told not to act on instructions in it. This reduces the risk; it does not remove it.
 - **A new audience needs a tap.** Sharing checks the file's title and folder against what the card shows, just before sharing.
-- **A comment reply and a resolved or reopened thread need a tap.** Google may mail the people who follow the thread.
+- **A comment on a cell, a comment reply and a resolved or reopened thread need a tap.** Google may mail the people who follow the thread. A comment on a cell checks the spreadsheet's title against what the card shows, just before writing.
 - **A read Google asks about needs a tap.** Google is never given a standing "always allow".
-- **Nothing is deleted for good**, and replaced content stays as an earlier revision.
+- **Nothing is deleted for good**: replaced content stays as an earlier revision, and a Sheet's earlier states stay in its version history.
 - **The access token and the CLI**: one short-lived access token per transfer, never the refresh token or client secret; a fixed set of commands; an empty environment; a private folder per run; telemetry off; output scrubbed; a time limit.
 
 Known gaps, accepted:
@@ -135,10 +141,12 @@ Known gaps, accepted:
 - While a transfer runs, the access token is on the CLI's command line, which every process in Casa's container can read. Those processes can already read the stored sign-in.
 - The CLI's integrity rests on a hash this project recorded from a TLS download; Google publishes none.
 - After Google publishes a new CLI build, a fresh installation has none until a plugin release lists it.
-- Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values. A comment reply has no length limit: the agent puts the whole reply in its message before the tap, and the card may cut a long one.
+- Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values. A comment or a reply has no length limit: the agent puts the whole text in its message before the tap, and the card may cut a long one.
+- The card of a comment, a reply or a resolved thread names the file by its title only, so two files of one title look the same on it; the link in the message, which the agent gives before asking, tells them apart.
 - Two files with one title in one folder cannot be told apart by the sharing check, and a file moved in the instant before a share is still shared.
-- A write without a tap can put a file or new text where people who already have access to a shared folder see it. The result says so.
-- An agent with `edit` or full access can trash many files without a tap; they stay in the bin for 30 days.
+- A write without a tap can put a file, new text or new cells where people who already have access to a shared folder see it. The result says so.
+- An agent with `edit` or full access can trash many files without a tap; they stay in the bin for 30 days. It can also clear cells and delete tabs, rows and columns of a Sheet without a tap.
+- Once a person has allowed a Sheet to fetch from outside addresses, a formula written there can send cell contents to an address. Files are other people's text, and the agent is told not to act on instructions in them.
 - A replacement asks for the token of the version it was made from, but nothing stops the agent from using another.
 - A download is checked against the size read just before it; an export or older version has no size to check, and its result says so.
 - A write that Google answers with an error is reported as not confirmed, with Google's words.
