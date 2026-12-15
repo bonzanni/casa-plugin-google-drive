@@ -19,6 +19,7 @@ EXAMPLE = {"sheets": "addSheet", "docs": "insertText"}
 # A kind on the list that takes fields, and one that does not, per service.
 WITH_FIELDS = {"sheets": "repeatCell", "docs": "updateTextStyle"}
 PLAIN = {"sheets": "addSheet", "docs": "insertText"}
+NAME_THEM = 'Name the fields you mean; "*" is refused.'
 
 
 def refused(service: str, requests) -> str:
@@ -160,6 +161,21 @@ def test_a_kind_with_a_note_has_it_before_googles_text():
     assert described("sheets", ["mergeCells", "addSheet"]) == {
         "mergeCells": NOTES["sheets"]["mergeCells"] + "\n\n" + KINDS["sheets"]["mergeCells"],
         "addSheet": KINDS["sheets"]["addSheet"]}
+
+
+def test_a_kind_that_takes_fields_says_that_star_is_refused_after_the_note_and_before_googles_text():
+    """Google's text offers "*", which check refuses."""
+    assert described("sheets", ["repeatCell"])["repeatCell"] == "\n\n".join(
+        (NOTES["sheets"]["repeatCell"], NAME_THEM, KINDS["sheets"]["repeatCell"]))
+    assert described("docs", ["updateTableCellStyle"])["updateTableCellStyle"] == (
+        NAME_THEM + "\n\n" + KINDS["docs"]["updateTableCellStyle"])
+    said = 0
+    for service in ("sheets", "docs"):
+        for kind, text in described(service, list(ALLOWED[service])).items():
+            takes_fields = "`fields`" in KINDS[service][kind]
+            assert (NAME_THEM in text) == takes_fields, kind
+            said += takes_fields
+    assert said == 25
 
 
 def test_described_refuses_a_kind_not_on_the_list_as_check_does_without_the_request():

@@ -55,6 +55,8 @@ NOTES = {
         "createHeader": _FIRST_TAB,
         "createFooter": _FIRST_TAB}}
 
+# Before Google's text of every kind that takes fields: Google's text offers "*", which check refuses.
+NAME_THEM = 'Name the fields you mean; "*" is refused.'
 NO_REQUESTS = "Give at least one request."
 NOT_ONE_KIND = 'Request {at} must be an object with exactly one kind of edit in it, such as {{"{example}": {{...}}}}.'
 NOT_AN_OBJECT = "Request {at} ({kind}): its value must be an object."
@@ -99,12 +101,18 @@ def check(service: str, requests: list) -> list[tuple[str, dict]]:
         raise RawEditRefused(f"{refused}{NOTHING_SENT}") from None
 
 
+def _text(service: str, kind: str) -> str:
+    google = KINDS[service][kind]
+    parts = (NOTES[service].get(kind), NAME_THEM if "`fields`" in google else None, google)
+    return "\n\n".join(part for part in parts if part)
+
+
 def described(service: str, kinds: list[str]) -> dict[str, str]:
-    """Google's text for each of `kinds`, after the plugin's note and a blank line where it has one. A kind not on
-    the list is refused as `check` refuses it."""
+    """Google's text for each of `kinds`, after the plugin's note where it has one and, for a kind whose text has
+    a fields parameter, NAME_THEM; a blank line between them. A kind not on the list is refused as `check`
+    refuses it."""
     for kind in kinds:
         if kind not in ALLOWED[service]:
             sentence = _not_sent(service, kind)
             raise RawEditRefused(sentence[0].upper() + sentence[1:])
-    return {kind: "\n\n".join(text for text in (NOTES[service].get(kind), KINDS[service][kind]) if text)
-            for kind in kinds}
+    return {kind: _text(service, kind) for kind in kinds}

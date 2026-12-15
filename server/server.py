@@ -273,7 +273,7 @@ async def _file_transfer() -> dict:
 
 @_tool
 async def setup_google_drive() -> str:
-    """Connect Google Drive: hands an authorization link to Casa, which posts it in the user's chat (the result carries only Casa's reference, in auth_url), or reports why no link was needed, with auth_url null. Also installs Google's file-transfer program, or tries again, and says in file_transfer whether files move through it. Takes no arguments and is safe to run repeatedly."""
+    """Connect Google Drive: hands an authorization link to Casa, which posts it in the user's chat (the result carries only Casa's reference, in auth_url), or reports why no link was needed, with auth_url null. Also installs Google's file-transfer program, or tries again, and says in file_transfer whether files move through it. Takes no arguments and is safe to run repeatedly. The Google Cloud project needs six APIs switched on: drive.googleapis.com, drivemcp.googleapis.com, sheets.googleapis.com, sheetsmcp.googleapis.com, docs.googleapis.com and docsmcp.googleapis.com. When one is off, Google's refusal says which."""
     result = _signin.setup()
     return _ok({**result, "file_transfer": await _file_transfer()})
 
@@ -581,7 +581,7 @@ async def _read_or_relay(tool: str, arguments: dict) -> str:
 
 @_tool
 async def allow_reading(tool: str, arguments: dict) -> str:
-    """Ask the user to let the assistant read one Drive file Google held back, then read it, once. Pass the tool and arguments a read_file_content, get_file_metadata or download_file result gave when Google asked first. Protected: requires the user's tap-approval."""
+    """Ask the user to let you read one Drive file Google held back, then read it, once. Pass the tool and arguments that a read's needs_permission result gave. Protected: requires the user's tap-approval."""
     reader = _READERS.get(tool)
     if reader is None:
         raise ValueError(NOT_A_READ.format(tool=tool, readers=", ".join(sorted(_READERS))))
@@ -668,7 +668,7 @@ async def get_shared_drive_metadata(sharedDriveId: str) -> str:
 # ── Google's text about kinds of edit ──────────────────────────────────────────────────────────
 
 KINDS_LIMIT = 10
-KINDS_COUNT = "Give 1 to 10 kinds."
+KINDS_COUNT = f"Give 1 to {KINDS_LIMIT} kinds."
 
 
 @_tool
