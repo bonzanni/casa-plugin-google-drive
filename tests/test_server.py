@@ -145,9 +145,9 @@ def test_googles_tools_carry_googles_descriptions():
     tools = {t.name: t for t in run(server.mcp.list_tools)}
     for name in ("search_files", "list_recent_files", "get_file_metadata", "get_file_permissions",
                  "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata", "read_file_content"):
-        assert tools[name].description.startswith(google_args.DESCRIPTIONS[name])
+        assert google_args.DESCRIPTIONS[name][:100] in tools[name].description
         for argument, described in google_args.ARGUMENTS[name].items():
-            assert tools[name].input_schema["properties"][argument]["description"] == described
+            assert tools[name].input_schema["properties"][argument]["description"].startswith(described)
 
 
 # ── The runtime: built when a sign-in comes into service, dropped when it leaves ───────────────

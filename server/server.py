@@ -101,12 +101,28 @@ def _refuse_undeclared(tool) -> None:
     tool.parameters = strict.model_json_schema(by_alias=True)
 
 
-def _google_described(fn):
-    """Give `fn` Google's own description of the Google tool of the same name,
-    followed by `fn`'s docstring, and its parameters Google's descriptions of
-    them (google_args.py); a plugin-only parameter keeps none. Applied under
-    @_tool, so the served schema carries them."""
-    described = GOOGLE_ARGUMENTS[fn.__name__]
+DESCRIPTION_LIMIT = 2_000   # Casa's Claude Code shows the model a tool's description up to 2,048 characters
+
+
+def _google_described(fn=None, *, rest_in: str = ""):
+    """Describe `fn` as the Google tool of the same name: `fn`'s own docstring first, then Google's description
+    of the tool, and `fn`'s parameters with Google's descriptions of them (google_args.py); a plugin-only
+    parameter keeps none. Applied under @_tool, so the served schema carries them; the docstring as written is
+    kept in `fn.own_doc`.
+
+    A description stays within DESCRIPTION_LIMIT, so it arrives whole. When it would not, Google's part ends
+    after its last full sentence that fits, and Google's whole text follows the own description of the
+    parameter `rest_in`; with no `rest_in` that is an error at import. Used bare or as
+    `@_google_described(rest_in="<parameter>")`."""
+    if fn is None:
+        return functools.partial(_google_described, rest_in=rest_in)
+    described = dict(GOOGLE_ARGUMENTS[fn.__name__])
+    own, google = inspect.cleandoc(fn.__doc__ or ""), GOOGLE_DESCRIPTIONS[fn.__name__]
+    if len(own) + 1 + len(google) > DESCRIPTION_LIMIT:
+        if not rest_in:
+            raise AssertionError(f"{fn.__name__}: the description is over {DESCRIPTION_LIMIT} characters")
+        described[rest_in] = " ".join(part for part in (described.get(rest_in, ""), google) if part)
+        google = google[:google.rfind(". ", 0, DESCRIPTION_LIMIT - len(own) - 1) + 1]
     signature = inspect.signature(fn)
     parameters = [
         p.replace(annotation=Annotated[p.annotation, Field(description=described[p.name])])
@@ -115,8 +131,8 @@ def _google_described(fn):
     fn.__signature__ = signature.replace(parameters=parameters)
     fn.__annotations__ = {**fn.__annotations__,
                           **{p.name: p.annotation for p in parameters}}
-    fn.__doc__ = " ".join(part for part in (GOOGLE_DESCRIPTIONS[fn.__name__], inspect.cleandoc(fn.__doc__ or ""))
-                          if part)
+    fn.own_doc = fn.__doc__ or ""
+    fn.__doc__ = " ".join(part for part in (own, google) if part)
     return fn
 
 
@@ -343,11 +359,11 @@ async def _search(tool: str, arguments: dict) -> str:
 
 
 @_tool
-@_google_described
+@_google_described(rest_in="query")
 async def search_files(query: str = "", orderBy: str = "", pageSize: int | None = None, pageToken: str = "",
                        excludeContentSnippets: bool | None = None, includeExternalityState: bool | None = None,
                        includeRichMetadata: bool | None = None, snippetVerbosity: str = "") -> str:
-    """Only an orderBy on modifiedTime ("modifiedTime desc" or "modifiedTime") pages: in any other order the result is Google's first page, without nextPageToken, and a pageToken is refused."""
+    """Only an orderBy on modifiedTime ("modifiedTime desc" or "modifiedTime") pages: in any other order the result is Google's first page, without nextPageToken, and a pageToken is refused. Query syntax in short: title contains 'x', fullText contains 'x', mimeType = '...', parentId = 'id', 'id' in ancestors, modifiedTime > '2026-01-31T00:00:00Z', joined with and, or, not; all of it is in query's description."""
     return await _search("search_files", _given(locals()))
 
 
@@ -576,7 +592,7 @@ async def get_file_metadata(fileId: str, excludeContentSnippets: bool | None = N
 
 
 @_tool
-@_google_described
+@_google_described(rest_in="fileId")
 async def read_file_content(
         fileId: str, includeComments: bool = False,
         offset: Annotated[Offset, Field(description=(
