@@ -22,6 +22,7 @@ _app = None         # the server module, set by `register`
 # Where to look after a write that is not confirmed (server._finish's `look`).
 LOOK_AT_CELLS = "read the cells: get_values"
 LOOK_AT_WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
+LOOK_AT_DESTINATION = "read the destination's tabs: get_spreadsheet with destinationSpreadsheetId"
 
 WHOLE_GRID = "Give ranges with includeGridData: the cells of a whole workbook do not fit in one answer."
 
@@ -71,8 +72,15 @@ get_values.__doc__ = (
 
 async def get_spreadsheet(spreadsheetId: str, ranges: list[str] | None = None, includeGridData: bool = False,
                           fields: list[str] | None = None, commentsIncluded: bool = False) -> str:
-    """Without fields: the spreadsheet's title, its locale and its tabs, each with its ID (sheetId) and size. With includeGridData and ranges: for each cell what was typed (a formula, a text, a number), what it shows and its number format; a date is a number with a date format. includeGridData needs ranges or fields. An answer over 24,000 characters is not shown: the result gives its size and how to narrow the request. If Google asks the user first, the result says how: allow_reading."""
     return await _app._read_or_relay("get_spreadsheet", _app._given(locals()))
+
+
+get_spreadsheet.__doc__ = (
+    "Without fields: the spreadsheet's title, its locale and its tabs, each with its ID (sheetId) and size. With"
+    " includeGridData and ranges: for each cell what was typed (a formula, a text, a number), what it shows and its"
+    " number format; a date is a number with a date format. includeGridData needs ranges or fields." + QUOTE_THE_TAB
+    + " An answer over 24,000 characters is not shown: the result gives its size and how to narrow the request. If"
+    " Google asks the user first, the result says how: allow_reading.")
 
 
 async def _write(tool: str, arguments: dict, *, what: str, check=None, show=sheets.receipt, count: int = 1,
@@ -134,7 +142,7 @@ async def insert_dimension(spreadsheetId: str, sheetId: int, dimension: Literal[
 insert_dimension.__doc__ = (
     "Insert empty rows or columns into the tab with this sheetId, from startIndex to endIndex, counted from 0, the"
     " end excluded. What was below or to the right moves on: read again before the next write." + _RECEIPT
-    + _ERRORS.format(nothing="inserted nothing", done="inserted them: read the tab before trying again"))
+    + _ERRORS.format(nothing="inserted nothing", done="inserted them: look (get_values) before trying again"))
 
 
 async def batch_clear_values(spreadsheetId: str, ranges: list[str]) -> str:
@@ -149,15 +157,16 @@ batch_clear_values.__doc__ = (
 
 async def copy_sheet_to_another_spreadsheet(spreadsheetId: str, sheetId: int, destinationSpreadsheetId: str) -> str:
     return await _write("copy_sheet_to_another_spreadsheet", dict(locals()), what="Copying the tab",
-                        target_id=destinationSpreadsheetId, look=LOOK_AT_WORKBOOK)
+                        target_id=destinationSpreadsheetId, look=LOOK_AT_DESTINATION)
 
 
 copy_sheet_to_another_spreadsheet.__doc__ = (
     "Copy the tab with this sheetId into another spreadsheet, or the same one, as a new tab there. The result is"
     ' Google\'s receipt with status "done" and the new tab\'s sheetId; outside says who can open the destination'
     " when people outside the organisation can."
-    + _ERRORS.format(nothing="copied nothing", done="made the copy: look at the destination's tabs before trying"
-                                                   " again, or there may be two"))
+    + _ERRORS.format(nothing="copied nothing", done="made the copy: look (get_spreadsheet with"
+                                                   " destinationSpreadsheetId) before trying again, or there may be"
+                                                   " two"))
 
 
 async def update_spreadsheet(spreadsheetId: str, requests: list[dict]) -> str:

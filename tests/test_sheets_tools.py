@@ -61,8 +61,9 @@ WRITES = {
 # Where each write says to look when it is not confirmed.
 CELLS = "read the cells: get_values"
 WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
+DESTINATION = "read the destination's tabs: get_spreadsheet with destinationSpreadsheetId"
 LOOKS = {"update_values": CELLS, "append_values": CELLS, "update_formulas": CELLS, "insert_dimension": CELLS,
-         "batch_clear_values": CELLS, "copy_sheet_to_another_spreadsheet": WORKBOOK, "update_spreadsheet": WORKBOOK}
+         "batch_clear_values": CELLS, "copy_sheet_to_another_spreadsheet": DESTINATION, "update_spreadsheet": WORKBOOK}
 READS = ("get_values", "get_spreadsheet")
 # What Google says when it asks the user first.
 ASKS = ["ALLOW_ONCE", "DENY_ONCE"]
@@ -424,18 +425,22 @@ def test_a_workbook_just_over_the_limit_gives_its_size_as_served(served, fakes):
 
 # ── Guard 6: a read never answers Google; allow_reading answers that one read once ─────────────
 
+# Per case: the read, its arguments, Google's answer, and what Google is sent both times.
 RELAYED = {
-    "get_values": (dict(spreadsheetId=SHEET_ID, range="A1:C5"), GET_VALUES,
+    "get_values": ("get_values", dict(spreadsheetId=SHEET_ID, range="A1:C5"), GET_VALUES,
                    {"spreadsheetId": SHEET_ID, "range": "A1:C5"}),
-    "get_spreadsheet": (dict(spreadsheetId=SHEET_ID), TABS,
+    "get_spreadsheet": ("get_spreadsheet", dict(spreadsheetId=SHEET_ID), TABS,
                         {"spreadsheetId": SHEET_ID, "includeGridData": False, "commentsIncluded": False,
                          "fields": sheets.workbook_fields(False)}),
+    "get_spreadsheet with comments": ("get_spreadsheet", dict(spreadsheetId=SHEET_ID, commentsIncluded=True), TABS,
+                                      {"spreadsheetId": SHEET_ID, "includeGridData": False, "commentsIncluded": True,
+                                       "fields": [*sheets.workbook_fields(False), "comments"]}),
 }
 
 
-@pytest.mark.parametrize("tool", READS)
-def test_a_read_google_asks_about_is_relayed_then_allowed_once(served, fakes, tool):
-    arguments, answer, google = RELAYED[tool]
+@pytest.mark.parametrize("case", list(RELAYED))
+def test_a_read_google_asks_about_is_relayed_then_allowed_once(served, fakes, case):
+    tool, arguments, answer, google = RELAYED[case]
     fakes["sheets"].answers[tool] = [ConfirmationRequired(tool, google, ASKS, "Google asks first."),
                                      copy.deepcopy(answer)]
     relayed = json.loads(sdk(tool, arguments))
@@ -477,6 +482,12 @@ def test_each_write_says_what_its_two_errors_mean(tool):
     assert 'An error that begins "Not done:"' in own and 'One that begins "Not confirmed:" may have' in own
 
 
+@pytest.mark.parametrize("tool", ["insert_dimension", "copy_sheet_to_another_spreadsheet"])
+def test_a_write_says_in_its_description_where_its_error_says_to_look(tool):
+    look = LOOKS[tool].split(": ", 1)[1]
+    assert f"({look}) before trying again" in getattr(sheets_tools, tool).own_doc
+
+
 def test_the_raw_tool_names_every_kind_it_takes():
     own = inspect.cleandoc(sheets_tools.update_spreadsheet.own_doc)
     assert own.endswith("Kinds: " + ", ".join(raw_edits.ALLOWED["sheets"]) + ".")
@@ -485,7 +496,7 @@ def test_the_raw_tool_names_every_kind_it_takes():
         assert fact in own.split("Kinds: ")[0], fact
 
 
-@pytest.mark.parametrize("tool", ["get_values", "update_values", "update_formulas", "append_values",
+@pytest.mark.parametrize("tool", ["get_values", "get_spreadsheet", "update_values", "update_formulas", "append_values",
                                   "batch_clear_values"])
 def test_the_range_tools_say_to_quote_a_tabs_name(tool):
     """A bare Q1 is the cell Q1 of the first tab; 'Q1' is the tab (measured)."""
