@@ -872,7 +872,8 @@ def test_an_address_no_socket_can_be_made_for_is_a_failed_try(tmp_path, monkeypa
 
     class Socket(socket.socket):
         def __init__(self, family=-1, *args, **kwargs):
-            made.append(family)
+            if kwargs.get("fileno") is None:            # not the one the listener's accept() wraps
+                made.append(family)
             if family == socket.AF_INET6:
                 raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
             super().__init__(family, *args, **kwargs)

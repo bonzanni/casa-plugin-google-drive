@@ -108,6 +108,7 @@ def test_the_three_outcomes_and_the_fixed_lines():
     assert {outcome.name: outcome.value for outcome in Outcome} == {
         "DONE": "done", "NOT_DONE": "not done", "NOT_CONFIRMED": "not confirmed"}
     assert outcomes.CHECK_LINE == CHECK and outcomes.TWIN_LINE == TWIN
+    assert outcomes.CHECK_LINE == outcomes.CHECK.format(look=outcomes.LOOK)
     assert issubclass(NotDone, ValueError) and issubclass(NotConfirmed, ValueError)
     assert not issubclass(NotDone, NotConfirmed) and not issubclass(NotConfirmed, NotDone)
     assert Written(Outcome.DONE, {}, "", True).said_by == "Google"
@@ -967,3 +968,16 @@ def test_the_recorded_error_bodies_have_no_backslash_and_are_passed_on_as_record
     # JSON that is the whole of what was printed, without a backslash: written again without its tokens.
     printed = json.dumps({"error": {"message": "No.", "etag": SENTINEL}})
     assert outcomes.cli_words(cli(exit_code=1, stderr=printed)) == json.dumps({"error": {"message": "No."}})
+
+
+def test_a_not_confirmed_write_says_where_to_look_for_it():
+    w = Written(Outcome.NOT_CONFIRMED, None, "", False)
+    for look in ("", outcomes.LOOK):
+        with pytest.raises(NotConfirmed) as raised:
+            outcomes.raise_unless_done(w, what="Doing it", look=look)
+        assert str(raised.value) == f"Not confirmed: Doing it. Google gave no usable answer. {CHECK}"
+    with pytest.raises(NotConfirmed) as raised:
+        outcomes.raise_unless_done(w, what="Doing it", twin_risk=True, look="read the cells")
+    assert str(raised.value) == ("Not confirmed: Doing it. Google gave no usable answer. If those words say why Google"
+                                 " refused, nothing was changed. Otherwise the change may have happened: look (read the"
+                                 f" cells) before trying again. {TWIN}")

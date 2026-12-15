@@ -103,6 +103,19 @@ def test_a_done_write_shows_what_show_makes_of_the_receipt(served, fakes):
     assert [call[0] for call in fakes["drive"].calls] == ["get_file_metadata"]
 
 
+def test_a_done_write_whose_receipt_show_cannot_shape_is_still_done(served, fakes):
+    """A write that is done never reads as an error: when `show` fails on the receipt, the receipt is shown as
+    it came."""
+    fakes["drive"].answers["get_file_metadata"] = {"id": "s1", "title": "Index", "viewUrl": "https://example.com/s1",
+                                                   "mimeType": "application/vnd.google-apps.spreadsheet"}
+    written = Written(Outcome.DONE, {"status": "success", "updatedRange": "A!A1"}, "", True)
+    server._signin.require()
+    got = json.loads(run(server._finish, w=written, what="Writing the cells", target_id="s1",
+                         show=lambda receipt: {"cells": receipt["updatedCells"]}, more={"spreadsheetId": "s1"}))
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", "updatedRange": "A!A1",
+                   "spreadsheetId": "s1"}
+
+
 def test_the_clients_are_built_once_in_service_and_go_when_the_sign_in_goes(served, fakes):
     assert server._services == {}
     server._signin.require()

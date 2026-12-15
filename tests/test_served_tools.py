@@ -8,11 +8,12 @@ DRIVE_TOOLS = {
     "search_files", "list_recent_files", "get_file_metadata", "get_file_permissions", "list_file_revisions",
     "list_shared_drives", "get_shared_drive_metadata", "get_folder_tree", "read_file_content", "download_file",
     "send_file_to_chat", "create_file", "upload_file_revision", "edit_text_file", "update_file", "update_files",
-    "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits"}
+    "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits",
+    "add_comment_reply", "resolve_comment_thread"}
 SHEETS_TOOLS: set[str] = set()
 DOCS_TOOLS: set[str] = set()
 SERVED = DRIVE_TOOLS | SHEETS_TOOLS | DOCS_TOOLS
-NOT_SERVED = {"download_file_content", "request_access", "add_comment_reply", "resolve_comment_thread"}
+NOT_SERVED = {"download_file_content", "request_access"}
 
 
 def test_every_google_tool_is_served_or_listed_as_not_served():
