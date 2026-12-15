@@ -92,3 +92,9 @@ def test_the_readme_and_set_up_name_the_six_apis():
     setup = next(tool for tool in run(server.mcp.list_tools) if tool.name == "setup_google_drive").description
     for api in APIS:
         assert f"`{api}`" in readme and api in setup, api
+
+
+def test_the_skill_and_the_readme_say_where_comments_can_be_read():
+    for path in (SKILL, README):
+        text = " ".join(path.read_text().split())
+        assert "Google Docs, Sheets and Slides" in text and "comment on any file" not in text, path.name

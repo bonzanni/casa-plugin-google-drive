@@ -275,6 +275,9 @@ def test_the_tools_say_they_are_behind_a_tap_and_what_their_errors_mean(served, 
     described = next(t for t in run(server.mcp.list_tools) if t.name == tool).description
     assert "Protected: requires the user's tap-approval." in described
     assert "commentId comes from read_file_content with includeComments" in described
+    # Google gives comments for its own three kinds only; a comment on any other file is the user's, in Drive.
+    assert "Google Docs, Sheets and Slides only" in described and "any other file" not in described
+    assert "for the user to answer in Drive" in described
     assert "Google may mail people who follow the thread" in described
     assert 'An error that begins "Not done:"' in described and 'One that begins "Not confirmed:"' in described
     assert len(described) <= server.DESCRIPTION_LIMIT

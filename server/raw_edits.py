@@ -61,7 +61,8 @@ NO_REQUESTS = "Give at least one request."
 NOT_ONE_KIND = 'Request {at} must be an object with exactly one kind of edit in it, such as {{"{example}": {{...}}}}.'
 NOT_AN_OBJECT = "Request {at} ({kind}): its value must be an object."
 NOT_SENT = "this plugin does not send {kind}. {why}"
-SPELLED = "Kinds are spelled as describe_edits and this tool's description spell them."
+# For a kind the plugin does not know: the kinds there are, as Google's catalogue spells them.
+SPELLED = {service: "The kinds are: " + ", ".join(sorted(kinds)) + "." for service, kinds in ALLOWED.items()}
 NAME_THE_FIELDS = ('Request {at} ({kind}): name the fields you mean in fields, separated by commas. Whatever fields'
                    ' covers without a value is emptied, so "*" would clear everything the request does not give.')
 NOTHING_SENT = " Nothing was sent."
@@ -73,7 +74,7 @@ class RawEditRefused(ValueError):
 
 
 def _not_sent(service: str, kind: str) -> str:
-    return NOT_SENT.format(kind=kind, why=INSTEAD[service].get(kind, SPELLED))
+    return NOT_SENT.format(kind=kind, why=INSTEAD[service].get(kind, SPELLED[service]))
 
 
 def _kind_of(service: str, at: int, request) -> tuple[str, dict]:
