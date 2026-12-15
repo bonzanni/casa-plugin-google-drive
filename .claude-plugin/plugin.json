@@ -146,7 +146,7 @@
       },
       {
         "name": "add_image_to_doc",
-        "summary": "Add the image at {image_url} to \"{current_title}\""
+        "summary": "Put an image in \"{current_title}\", as a new one or in the place of another: {image_url}"
       },
       {
         "name": "add_comment_reply",

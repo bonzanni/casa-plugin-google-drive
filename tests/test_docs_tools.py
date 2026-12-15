@@ -39,6 +39,8 @@ TITLE, REVISION, AFTER = READ["content"]["title"], READ["content"]["revisionId"]
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 URL = "https://example.org/images/logo.png"
 IMAGE_ID = "kix.ef7lz2kmc0au"
+FOOTER = "kix.nc1jp4r8aedl"                             # the footer's ID, as read_doc lists it
+CARD = 'Put an image in "{current_title}", as a new one or in the place of another: {image_url}'
 # Google's words for a write planned on an older revision (raw 036), with the revision replaced.
 STALE = f"The required revision ID '{REVISION}' does not match the latest revision."
 LOOK = "read the document: read_doc"
@@ -82,6 +84,13 @@ CASES = {
                          dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, at_end=True, width=120.0),
                          lambda doc: doc_edits.plan_image(doc, URL, at_end=True, width=120),
                          "Adding the image"),
+    "add_image_to_doc, into an empty paragraph": (
+        "add_image_to_doc", dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, at_index=30, revision=REVISION),
+        lambda doc: doc_edits.plan_image(doc, URL, at_index=30), "Adding the image"),
+    "add_image_to_doc, after a footer's paragraph": (
+        "add_image_to_doc", dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, at_index=0, segment=FOOTER,
+                                 revision=REVISION, height=20.0),
+        lambda doc: doc_edits.plan_image(doc, URL, at_index=0, segment=FOOTER, height=20), "Adding the image"),
     "add_image_to_doc, replacing": ("add_image_to_doc",
                                     dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, replaces=IMAGE_ID),
                                     lambda doc: doc_edits.plan_image_swap(doc, URL, IMAGE_ID),
@@ -319,6 +328,9 @@ PLAN_REFUSALS = {
     "no place": ("add_to_doc", dict(after_text=None, at_end=False), doc_edits.SAY_WHERE),
     "an address that is not https": ("add_image_to_doc", dict(image_url="http://example.org/a.png"),
                                      doc_edits.OPEN_ADDRESS),
+    "a segment without a position": ("add_image_to_doc", dict(segment=FOOTER), doc_edits.SEGMENT_ALONE),
+    "a position no paragraph starts at": ("add_image_to_doc, into an empty paragraph", dict(at_index=29),
+                                          doc_edits.NOT_A_START.format(part="the body", index=29)),
     "an image there is not": ("add_image_to_doc, replacing", dict(replaces="kix.nope"),
                               doc_edits.NO_SUCH_IMAGE.format(image="kix.nope", images=IMAGE_ID)),
 }
@@ -401,10 +413,28 @@ def test_a_read_that_is_not_data_sends_no_write_and_says_so(served, fakes, case)
 
 def test_a_replaced_image_keeps_its_place_and_its_size(served, fakes):
     for changed in (dict(at_end=True), dict(after_text="Body after."), dict(before_text="Body after."),
+                    dict(at_index=0), dict(at_index=30, revision=REVISION), dict(segment=FOOTER),
                     dict(width=100.0), dict(height=50.0)):
         arguments = {**CASES["add_image_to_doc, replacing"][1], **changed}
         assert sdk_error("add_image_to_doc", arguments) == f"Not done: {docs_tools.REPLACES_ALONE}"
     assert no_calls(fakes)
+
+
+def test_a_position_needs_the_revision_it_was_read_in(served, fakes):
+    at_a_position = {key: value for key, value in CASES["add_image_to_doc, into an empty paragraph"][1].items()
+                     if key != "revision"}
+    for given in ({}, {"revision": ""}):
+        arguments = {**at_a_position, **given}
+        assert sdk_error("add_image_to_doc", arguments) == f"Not done: {docs_tools.REVISION_WITH_INDEX}"
+    assert no_calls(fakes)
+
+
+def test_a_position_from_an_older_read_is_refused_before_anything_is_sent(served, fakes):
+    """The position is a number of one read: in another revision it may name another paragraph."""
+    set_answers(fakes, "add_image_to_doc, into an empty paragraph")
+    arguments = {**CASES["add_image_to_doc, into an empty paragraph"][1], "revision": "rev-0"}
+    assert sdk_error("add_image_to_doc", arguments) == f"Not done: {docs_tools.POSITION_MOVED}"
+    assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
 
 
 def test_tied_to_the_revision_of_its_read_even_when_the_document_moved_on(served, fakes):
@@ -587,6 +617,17 @@ def test_googles_question_at_the_details_is_relayed(served, fakes):
     assert json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["status"] == "needs_permission"
 
 
+def test_the_first_part_gives_drives_title(served, fakes):
+    """Google's read says "Untitled" for a document just made (327), Drive has its title: the one the card checks."""
+    untitled = copy.deepcopy(READ)
+    untitled["content"]["title"] = "Untitled"
+    fakes["docs"].answers["read_doc"] = [copy.deepcopy(untitled), copy.deepcopy(untitled)]
+    assert json.loads(sdk("read_doc", dict(documentId=DOC_ID)))["title"] == TITLE
+    fakes["drive"].files[DOC_ID] = GoogleUnavailable("Google did not answer.")
+    assert json.loads(sdk("read_doc", dict(documentId=DOC_ID)))["title"] == "Untitled"
+    assert fakes["drive"].calls == [details_call(DOC_ID)] * 2
+
+
 def test_an_unknown_tab_is_named_with_the_tabs_there_are(served, fakes):
     fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
     assert sdk_error("read_doc", dict(documentId=DOC_ID, tabId="t.nope")) == doc_model.NO_SUCH_TAB.format(
@@ -663,8 +704,20 @@ def test_the_image_tool_is_behind_the_tap_and_its_card_names_the_address():
     tool = descriptions()["add_image_to_doc"]
     assert "Protected: requires the user's tap-approval." in tool.description
     assert "fetches" in tool.description and "whole address" in tool.description
-    assert server.CARD_SUMMARIES["add_image_to_doc"] == 'Add the image at {image_url} to "{current_title}"'
+    assert server.CARD_SUMMARIES["add_image_to_doc"] == CARD
     assert {"documentId", "image_url", "current_title"} == set(tool.input_schema["required"])
+    # The card reads the same for a new image and a replaced one: the message says which.
+    assert "where the image goes or which one it replaces" in tool.description
+
+
+def test_the_image_tool_says_how_to_name_a_position():
+    tool = descriptions()["add_image_to_doc"]
+    properties = tool.input_schema["properties"]
+    assert "first number of a paragraph's line in read_doc" in properties["at_index"]["description"]
+    assert "empty paragraph" in properties["at_index"]["description"]
+    assert "--- header kix." in properties["segment"]["description"]
+    assert "the body" in properties["segment"]["description"]
+    assert "at_index" in properties["revision"]["description"]
 
 
 def test_read_doc_is_described_in_its_own_words_alone():
@@ -682,5 +735,7 @@ def test_read_doc_joins_the_reads_allow_reading_runs():
 def test_replace_in_doc_states_the_rules_an_agent_needs():
     own = inspect.cleandoc(docs_tools.replace_in_doc.__doc__)
     for fact in ("as listed", "within one paragraph", "occur once", "all: true", "smallest piece", "⟦ ⟧",
-                 "all are made, or none"):
+                 "all are made, or none", "as many as fit", "Google keeps", "an image beside it"):
         assert fact in own, fact
+    assert "each changed paragraph" not in own
+    assert "how many were added and where" in inspect.cleandoc(docs_tools.add_to_doc.__doc__)

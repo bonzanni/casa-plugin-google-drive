@@ -12,7 +12,8 @@ DOCS_TAPPED = {"add_image_to_doc"}
 TAPPED = DRIVE_TAPPED | SHEETS_TAPPED | DOCS_TAPPED
 # Each stage's cards, as the server writes them.
 SHEETS_CARDS = {"add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}'}
-DOCS_CARDS = {"add_image_to_doc": 'Add the image at {image_url} to "{current_title}"'}
+DOCS_CARDS = {"add_image_to_doc": 'Put an image in "{current_title}", as a new one or in the place of another:'
+                                     ' {image_url}'}
 # What a protected tool's description says; the word alone is no sign: kinds such as addProtectedRange hold it.
 PROTECTED = "Protected: requires the user's tap-approval."
 

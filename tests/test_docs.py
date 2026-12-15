@@ -146,7 +146,10 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
     for word in ("suggestion", "read_file_content", "version history"):
         assert word in docs, word
     limits = " ".join(readme_text.split("- **Google Docs**")[1].split("\n- ")[0].split())
-    assert f"{doc_model.LIMIT:,} characters" in limits
+    assert f"{doc_model.LIMIT:,} characters" in limits and "comes whole" in limits
+    # What a result does not promise: every changed paragraph; the card does not say which image.
+    assert "each changed paragraph" not in docs and "counts the rest" in docs
+    assert "which one it replaces" in docs.split("- **An image**")[1]
 
 
 def test_the_chain_to_a_signed_pdf_stands_once():

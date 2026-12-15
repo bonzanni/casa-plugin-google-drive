@@ -133,13 +133,16 @@ comments; it is for reading.
 - **Comments** hang on words. Before you rewrite a commented passage, look at its comments: replacing all
   of it removes the comment's anchor, and the Docs tools do not see comments, so nothing warns you.
 - **An image** needs an https address anyone can open; Google fetches it the moment the change is sent, so
-  put the whole address in your message before asking. An image that is only in Drive or in the chat has
+  put the whole address in your message before asking, and say where the image goes or which one it
+  replaces: the card reads the same for both. Where no words name the place (an empty cell, a header),
+  give the position read_doc lists, with its revision. An image that is only in Drive or in the chat has
   no such address: it comes in with a document made from Word or HTML.
 - **Suggestions** (tracked changes) cannot be made: Google does not accept them yet. When the user wants
   changes proposed rather than made, list them in chat, or edit a copy (`copy_file`) and leave the original
   as it is. A change that touches someone's pending suggestion is refused; open suggestions are the user's
   to settle before the document is signed or sent.
-- **Look at what changed.** The result shows each changed paragraph as it now reads. The text is looked up
+- **Look at what changed.** The result shows the changed paragraphs as they now read, as many as fit,
+  and counts the rest: read the document for those. The text is looked up
   when you write, so if someone moved those words since your read, the change is where they now stand. A
   document someone is typing in can refuse your edits several times in a row: read again, then try again.
 - **Deleting** a section, a table or a tab: Google asks nobody. What is lost comes back only from the
