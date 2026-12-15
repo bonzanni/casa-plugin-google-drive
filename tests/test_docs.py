@@ -6,17 +6,23 @@ import server
 from cli_builds import SOURCES
 from drive_config import CONFIG
 from helpers import run
+from test_manifest import PROTECTED
+from test_served_tools import SERVED
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "google-drive" / "SKILL.md"
 README = ROOT / "README.md"
 
-PROTECTED = ("share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data")
 # Tools of Casa and of other plugins that the skill names in its chains.
-ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "share_inbound_file"}
+ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "send_pdf_to_chat", "share_inbound_file"}
 # Casa's own settings that the README names.
 CASA_SETTINGS = {"public_url"}
 # Words of a result or a status that the skill quotes; they are not tools.
+# The APIs the Google Cloud project needs switched on.
+APIS = ("drive.googleapis.com", "drivemcp.googleapis.com", "sheets.googleapis.com", "sheetsmcp.googleapis.com",
+        "docs.googleapis.com", "docsmcp.googleapis.com")
+# Words that would tie the plugin to one agent or one job; it is generic.
+ROLE_WORDS = ("Ellen", "resident", "finance")
 RESULT_WORDS = {"auth_url", "casa_delivery", "file_transfer", "content_origin", "needs_permission",
                 "handoff_path", "shared_places", "redirect_uri", "redirect_uri_mismatch"}
 
@@ -25,7 +31,7 @@ def test_readme_names_the_settings_the_protected_tools_and_the_cli_address():
     text = README.read_text()
     for setting in ("CLIENT_ID", "CLIENT_SECRET", "USER_EMAIL"):
         assert f"{CONFIG.env_prefix}_{setting}" in text
-    for tool in PROTECTED:
+    for tool in sorted(PROTECTED):
         assert f"`{tool}`" in text
     for address in SOURCES.values():
         assert address in text
@@ -62,4 +68,33 @@ def test_every_tool_the_readme_names_exists():
     named = named_in(README)
     assert named - served - arguments - RESULT_WORDS - ELSEWHERE - CASA_SETTINGS == set()
     assert CASA_SETTINGS <= named
-    assert len(named & served) == 25
+    assert named & served == SERVED
+
+
+def served_texts() -> list[str]:
+    """Every description the server serves: of each tool, and of each of its arguments."""
+    texts = []
+    for tool in run(server.mcp.list_tools):
+        texts.append(tool.description)
+        texts += [argument.get("description", "") for argument in tool.input_schema.get("properties", {}).values()]
+    return texts
+
+
+def test_nothing_shipped_names_a_role():
+    manifest = ROOT / ".claude-plugin" / "plugin.json"
+    for text in (SKILL.read_text(), README.read_text(), manifest.read_text(), *served_texts()):
+        for word in ROLE_WORDS:
+            assert word.lower() not in text.lower(), (word, text[:80])
+
+
+def test_the_readme_and_set_up_name_the_six_apis():
+    readme = README.read_text()
+    setup = next(tool for tool in run(server.mcp.list_tools) if tool.name == "setup_google_drive").description
+    for api in APIS:
+        assert f"`{api}`" in readme and api in setup, api
+
+
+def test_the_skill_and_the_readme_say_where_comments_can_be_read():
+    for path in (SKILL, README):
+        text = " ".join(path.read_text().split())
+        assert "Google Docs, Sheets and Slides" in text and "comment on any file" not in text, path.name

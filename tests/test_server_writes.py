@@ -367,9 +367,9 @@ def test_a_batch_item_takes_no_setting_either(served, fake, name):
 def test_no_served_text_argument_is_read_as_json():
     """An argument typed `str | None` is parsed as JSON by the SDK before the tool sees it."""
     for tool in run(server.mcp.list_tools):
-        for parameter in inspect.signature(getattr(server, tool.name)).parameters.values():
+        for parameter in inspect.signature(server.TOOLS[tool.name]).parameters.values():
             assert parameter.annotation != (str | None), (tool.name, parameter.name)
-    assert {name: inspect.signature(getattr(server, tool)).parameters[name].default
+    assert {name: inspect.signature(server.TOOLS[tool]).parameters[name].default
             for tool, name in (("create_file", "textContent"), ("edit_text_file", "new_text"),
                                ("update_file", "title"), ("update_file", "description"))} == {
         "textContent": None, "new_text": None, "title": None, "description": None}

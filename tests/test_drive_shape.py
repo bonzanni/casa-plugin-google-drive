@@ -7,6 +7,7 @@ import pytest
 
 import drive_shape as ds
 import google_args
+import google_kinds
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -129,12 +130,31 @@ def test_text_and_google_kinds():
     assert ds.METADATA_ARGS == {"includeRichMetadata": True, "includeExternalityState": True}
 
 
-def test_every_google_tool_has_descriptions(monkeypatch):
-    """google_args.py is what its docstring's code makes of the recorded tools/list."""
+def made_by(module, monkeypatch):
+    """What the code in `module`'s docstring makes, run from the repo's root."""
     monkeypatch.chdir(Path(__file__).parents[1])
-    code = textwrap.dedent(google_args.__doc__.split(":\n\n", 1)[1])
     made = {}
-    exec(code, made)
-    tools = {t["name"] for t in load("tools_list")["tools"]}
-    assert set(google_args.ARGUMENTS) == set(google_args.DESCRIPTIONS) == tools
+    exec(textwrap.dedent(module.__doc__.split(":\n\n", 1)[1]), made)
+    return made
+
+
+def test_every_google_tool_has_descriptions(monkeypatch):
+    """google_args.py is what its docstring's code makes of the recorded tools/lists: Drive's, Sheets' and Docs'."""
+    made = made_by(google_args, monkeypatch)
+    names = [t["name"] for name in ("tools_list", "sheets_tools_list", "docs_tools_list") for t in load(name)["tools"]]
+    assert len(names) == len(set(names)) == 18 + 9 + 2
+    assert set(google_args.ARGUMENTS) == set(google_args.DESCRIPTIONS) == set(names)
     assert google_args.ARGUMENTS == made["arguments"] and google_args.DESCRIPTIONS == made["descriptions"]
+    assert google_args.DESCRIPTIONS["update_spreadsheet"] == "Applies one or more updates to the spreadsheet."
+    assert google_args.DESCRIPTIONS["update_doc"] == (
+        "Updates a document using batch update requests. It accepts a `documents.batchUpdate` request (as JSON).")
+
+
+def test_the_kinds_are_what_the_docstring_makes_of_the_catalogues(monkeypatch):
+    made = made_by(google_kinds, monkeypatch)
+    assert google_kinds.KINDS == made["kinds"]
+    assert len(google_kinds.KINDS["sheets"]) == 74 and len(google_kinds.KINDS["docs"]) == 48
+    assert list(google_kinds.KINDS["sheets"])[0] == "updateSpreadsheetProperties"
+    assert google_kinds.KINDS["docs"]["deleteTab"].startswith("Deletes a document tab.")
+    assert google_kinds.KINDS["docs"]["deleteSuggestion"].endswith("ID of the suggestion to delete.")
+    assert "Escaping" not in google_kinds.KINDS["docs"]["deleteSuggestion"]

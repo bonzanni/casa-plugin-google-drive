@@ -24,6 +24,10 @@ from test_file_bytes import BUILD, Rig, takes
 
 HERE = Path(__file__).parent
 FILE_ID = "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3"
+# The reads allow_reading runs, one set per stage: a stage adds its own.
+DRIVE_READERS = {"read_file_content", "get_file_metadata", "download_file"}
+SHEETS_READERS: set[str] = set()
+DOCS_READERS: set[str] = set()
 LIMITS = "7,000,000 bytes up, about 10 MB down, no older versions"
 
 
@@ -173,6 +177,26 @@ def test_the_mark_comes_first_and_is_the_plugins(served, fake):
     assert result == {"content_origin": server.THIRD_PARTY, "permissions": []}
 
 
+def test_a_result_carries_its_characters_as_they_are(served, fake):
+    """So that the agent can quote from it: "Zoë" in the text, not an escape."""
+    people = {"permissions": [{"displayName": "Zoë Ünal 😀", "role": "reader"}]}
+    fake.answers["get_file_permissions"] = copy.deepcopy(people)
+    text = run(server.get_file_permissions, fileId=FILE_ID)
+    assert "Zoë Ünal 😀" in text and "\\u" not in text
+    assert json.loads(text) == {"content_origin": server.THIRD_PARTY, **people}
+
+
+def test_a_result_utf8_cannot_carry_is_written_with_escapes(served, fake):
+    """Half a surrogate pair, as in a text Google cut, cannot be written as UTF-8: the whole result is then
+    written in the escaped form, and still reads as what Google gave."""
+    people = {"permissions": [{"displayName": "Zoë \ud83d", "role": "reader"}]}
+    fake.answers["get_file_permissions"] = copy.deepcopy(people)
+    text = run(server.get_file_permissions, fileId=FILE_ID)
+    assert text.isascii() and "\\u00eb" in text and "\\ud83d" in text
+    text.encode("utf-8")
+    assert json.loads(text) == {"content_origin": server.THIRD_PARTY, **people}
+
+
 # ── Paging ─────────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("order", ["modifiedTime desc", "modifiedTime", "modifiedTime asc"])
@@ -239,7 +263,7 @@ def test_a_read_never_answers_google(served, fake):
     assert list(shown)[0] == "content_origin"
     assert shown["contentSnippet"] == METADATA["contentSnippet"]    # a field FileFacts does not have
     assert shown["resourceUri"] == METADATA["resourceUri"] and "etag" not in shown
-    assert set(server._READERS) == {"read_file_content", "get_file_metadata", "download_file"}
+    assert set(server._READERS) == DRIVE_READERS | SHEETS_READERS | DOCS_READERS
 
 
 @pytest.mark.parametrize("tool", set(READS) - {"get_file_metadata"})

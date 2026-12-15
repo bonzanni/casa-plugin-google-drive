@@ -50,7 +50,10 @@
       "mcp__plugin_google-drive_google-drive__trash_file",
       "mcp__plugin_google-drive_google-drive__share_file",
       "mcp__plugin_google-drive_google-drive__share_file_by_link",
-      "mcp__plugin_google-drive_google-drive__allow_reading"
+      "mcp__plugin_google-drive_google-drive__allow_reading",
+      "mcp__plugin_google-drive_google-drive__describe_edits",
+      "mcp__plugin_google-drive_google-drive__add_comment_reply",
+      "mcp__plugin_google-drive_google-drive__resolve_comment_thread"
     ],
     "profiles": {
       "read": [
@@ -65,7 +68,34 @@
         "read_file_content",
         "download_file",
         "send_file_to_chat",
-        "allow_reading"
+        "allow_reading",
+        "describe_edits"
+      ],
+      "edit": [
+        "search_files",
+        "list_recent_files",
+        "get_file_metadata",
+        "get_file_permissions",
+        "list_file_revisions",
+        "list_shared_drives",
+        "get_shared_drive_metadata",
+        "get_folder_tree",
+        "read_file_content",
+        "download_file",
+        "send_file_to_chat",
+        "create_file",
+        "upload_file_revision",
+        "edit_text_file",
+        "update_file",
+        "update_files",
+        "copy_file",
+        "trash_file",
+        "share_file",
+        "share_file_by_link",
+        "add_comment_reply",
+        "resolve_comment_thread",
+        "allow_reading",
+        "describe_edits"
       ]
     },
     "protectedTools": [
@@ -80,6 +110,14 @@
       {
         "name": "allow_reading",
         "summary": "Let the assistant read a Drive file from outside your organisation ({tool})"
+      },
+      {
+        "name": "add_comment_reply",
+        "summary": "Reply to a comment on \"{current_title}\": {replyContent}"
+      },
+      {
+        "name": "resolve_comment_thread",
+        "summary": "{operation} a comment thread on \"{current_title}\""
       },
       {
         "name": "erase_google_drive",
@@ -179,6 +217,15 @@
           "result": "safe"
         },
         "allow_reading": {
+          "result": "safe"
+        },
+        "describe_edits": {
+          "result": "safe"
+        },
+        "add_comment_reply": {
+          "result": "safe"
+        },
+        "resolve_comment_thread": {
           "result": "safe"
         }
       }

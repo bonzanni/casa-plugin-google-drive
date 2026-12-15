@@ -1,15 +1,20 @@
-"""Google's own argument and tool descriptions, per tool, from the recorded tools/list.
+"""Google's own argument and tool descriptions, per tool, from the recorded tools/lists of
+Drive, Sheets and Docs.
 
 Each is Google's description with its whitespace normalised; an argument that
 takes Google's values or one of its objects also gets "Takes:" and those
 values, or the object's fields with Google's descriptions of them (output-only
-fields left out). Generated from tests/fixtures/tools_list.json, from the
-repo's root, by the code below (test_every_google_tool_has_descriptions runs
-it too); the module is this docstring, then `body`:
+fields left out). update_spreadsheet and update_doc keep only their first
+paragraph: the rest lists the kinds of edit, which are in google_kinds.py.
+Generated from tests/fixtures/tools_list.json, sheets_tools_list.json and
+docs_tools_list.json, from the repo's root, by the code below
+(test_every_google_tool_has_descriptions runs it too); the module is this
+docstring, then `body`:
 
     import json, pprint
 
-    tools = json.load(open("tests/fixtures/tools_list.json"))["tools"]
+    tools = [t for name in ("tools_list", "sheets_tools_list", "docs_tools_list")
+             for t in json.load(open(f"tests/fixtures/{name}.json"))["tools"]]
     schemas = {t["name"]: t["inputSchema"] for t in tools}
 
     def text(p):
@@ -33,7 +38,11 @@ it too); the module is this docstring, then `body`:
     arguments = {tool: {name: described(p, s.get("$defs", {}))
                         for name, p in s.get("properties", {}).items() if text(p)}
                  for tool, s in schemas.items()}
-    descriptions = {t["name"]: " ".join(t["description"].split()) for t in tools}
+    def kept(t):
+        long = t["name"] in ("update_spreadsheet", "update_doc")
+        return t["description"].split(chr(10) * 2)[0] if long else t["description"]
+
+    descriptions = {t["name"]: " ".join(kept(t).split()) for t in tools}
     body = "ARGUMENTS = " + pprint.pformat(arguments, width=116, sort_dicts=False) + chr(10) * 2 + "DESCRIPTIONS = " + pprint.pformat(descriptions, width=116, sort_dicts=False)
 """
 
@@ -213,7 +222,112 @@ ARGUMENTS = {'add_comment_reply': {'commentId': 'Required. The ID of the comment
                                   'write operation.',
                           'fileId': 'Required. The ID of the file to update with a new revision.',
                           'textContent': 'Optional UTF-8 text content to upload. Either base64Content or '
-                                         'textContent must be set, but not both.'}}
+                                         'textContent must be set, but not both.'},
+ 'get_values': {'range': 'Required. The [A1 notation or R1C1 '
+                         'notation](https://developers.google.com/workspace/sheets/api/guides/concepts) of the '
+                         'range to retrieve values from.',
+                'spreadsheetId': 'Required. The ID of the spreadsheet to retrieve data from.'},
+ 'get_spreadsheet': {'commentsIncluded': 'Optional. If true, comments will be included in the response. By '
+                                         'default, comments are not included.',
+                     'fields': 'Optional. A field mask to specify which properties to return of the Spreadsheets '
+                               'API, see https://developers.google.com/workspace/sheets/api/guides/field-masks for '
+                               'more on how to use the field masks. IMPORTANT: Use hierarchical paths based on the '
+                               'response JSON structure of the Sheets API. - For example, to get the sheet title '
+                               "and ID, use 'sheets.properties.sheetId' and 'sheets.properties.title' instead of "
+                               "'title,sheetId'. - Only include the fields you need. - To get tables, use: "
+                               "'sheets.tables' or 'sheets.properties'. - To get sheet titles and IDs, use: "
+                               "'sheets.properties.sheetId' and 'sheets.properties.title'.",
+                     'includeGridData': 'True if grid data should be returned.',
+                     'ranges': 'Optional. The [A1 notation or R1C1 '
+                               'notation](https://developers.google.com/workspace/sheets/api/guides/concepts) of '
+                               'the ranges to retrieve from the spreadsheet. If not specified, the entire '
+                               'spreadsheet is returned.',
+                     'spreadsheetId': 'Required. The ID of the spreadsheet to request.'},
+ 'update_spreadsheet': {'requests': 'Required. A list of updates to apply to the spreadsheet. Each request should '
+                                    'be a valid spreadsheets.batchUpdate Request object, using the schema '
+                                    'documented in: '
+                                    'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/request '
+                                    'Requests will be applied in the order they are specified. If any request is '
+                                    'not valid, no requests will be applied.',
+                        'spreadsheetId': 'Required. The ID of the spreadsheet to update.',
+                        'writeControl': 'Optional. Provides control over how write requests are executed. Takes: '
+                                        '{"requiredRevisionId": string (The revision ID of the spreadsheet that '
+                                        'the write request will be applied to. If this is not the latest revision '
+                                        'of the document, the request will not be processed and will return a 400 '
+                                        'bad request error. When a required revision ID is returned in a response, '
+                                        'it indicates the revision ID of the spreadsheet after the request was '
+                                        'applied.)}.'},
+ 'update_values': {'range': 'Required. The [A1 '
+                            'notation](https://developers.google.com/workspace/sheets/api/guides/concepts) of the '
+                            'values to update.',
+                   'spreadsheetId': 'Required. The ID of the spreadsheet to update.',
+                   'values': 'Required. The data that was read or to be written. This is an array of arrays, the '
+                             'outer array representing all the data and each inner array representing a row. Each '
+                             'item in the inner array corresponds with one cell. Supported value types are: bool, '
+                             'string, and double. Null values will be skipped. To set a cell to an empty value, '
+                             'set the string value to an empty string.'},
+ 'update_formulas': {'formulas': 'Required. The formulas to write. This is a 2D array of arrays, the outer array '
+                                 'representing all the rows and each inner array representing a row of cells. Each '
+                                 'cell value should be a formula string starting with `=` (for example, '
+                                 '`"=A1+B1"`). Null values will be skipped. To clear a cell, set its string value '
+                                 'to an empty string.',
+                     'range': 'Required. The [A1 '
+                              'notation](https://developers.google.com/workspace/sheets/api/guides/concepts) of '
+                              'the range to update formulas in.',
+                     'spreadsheetId': 'Required. The ID of the spreadsheet to update.'},
+ 'insert_dimension': {'dimension': 'Required. The dimension to insert. Takes: "DIMENSION_UNSPECIFIED" | "COLUMNS" '
+                                   '| "ROWS".',
+                      'endIndex': 'Required. The 0-based end index of the insertion (exclusive).',
+                      'inheritFromBefore': 'Whether dimension properties should be extended from the dimensions '
+                                           'before or after the newly inserted dimensions. True to inherit from '
+                                           'the dimensions before (in which case the start index must be greater '
+                                           'than 0), and false to inherit from the dimensions after.',
+                      'sheetId': 'Required. The ID of the sheet to insert into.',
+                      'spreadsheetId': 'Required. The ID of the spreadsheet to update.',
+                      'startIndex': 'Required. The 0-based start index of the insertion (inclusive).'},
+ 'copy_sheet_to_another_spreadsheet': {'destinationSpreadsheetId': 'Required. The ID of the spreadsheet to copy '
+                                                                   'the sheet to.',
+                                       'sheetId': 'Required. The ID of the sheet to copy.',
+                                       'spreadsheetId': 'Required. The ID of the spreadsheet containing the sheet '
+                                                        'to copy.'},
+ 'batch_clear_values': {'ranges': 'Required. The ranges to clear, in [A1 notation or R1C1 '
+                                  'notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell).',
+                        'spreadsheetId': 'Required. The ID of the spreadsheet to update.'},
+ 'append_values': {'range': 'Required. The [A1 notation or R1C1 '
+                            'notation](https://developers.google.com/workspace/sheets/api/guides/concepts#cell) of '
+                            'a range to search for a logical table of data. Values are appended after the last row '
+                            'of the table.',
+                   'spreadsheetId': 'Required. The ID of the spreadsheet to update.',
+                   'values': 'Required. The values to append.'},
+ 'read_doc': {'commentsIncluded': 'Optional. If true, comments will be included in the response. By default, '
+                                  'comments are not included.',
+              'documentId': 'Required. The ID of the document to read. This is the same as file_id from Drive '
+                            'tools.'},
+ 'update_doc': {'documentId': 'Required. The ID of the document to update. This is the same as file_id from Drive '
+                              'tools.',
+                'requests': 'A list of updates to apply to the document. Each request should be a valid '
+                            'documents.batchUpdate Request object, using the schema documented in: '
+                            'https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/request '
+                            'Requests will be applied in the order they are specified. If any request is not '
+                            'valid, no requests will be applied.',
+                'writeControl': 'Optional. Provides control over how write requests are executed. Takes: '
+                                '{"requiredRevisionId": string (The revision ID of the document that the write '
+                                'request will be applied to. If this is not the latest revision of the document, '
+                                'the request will not be processed and will return a 400 bad request error. When a '
+                                'required revision ID is returned in a response, it indicates the revision ID of '
+                                'the document after the request was applied. Only one of this field or '
+                                'targetRevisionId should be set.), "targetRevisionId": string (The target revision '
+                                'ID of the document that the write request will be applied to. If collaborator '
+                                'changes have occurred after the target revision ID was retrieved, the changes may '
+                                'produce a different result than if they were applied to the target revision ID. '
+                                'When a target revision ID is specified, the write request is applied based on the '
+                                'target revision ID and the revision ID of the document is incremented by 1. If '
+                                "you don't specify a target revision ID, the write request is applied to the "
+                                'latest revision ID and the revision ID of the document is incremented by 1. When '
+                                'a target revision ID is returned in a response, it indicates the revision ID of '
+                                'the document after the request was applied. Only one of this field or '
+                                'requiredRevisionId should be set.), "writeMode": "WRITE_MODE_UNSPECIFIED" | '
+                                '"EDIT" | "SUGGEST" (Optional. The write mode of the request.)}.'}}
 
 DESCRIPTIONS = {'add_comment_reply': 'Call this tool to reply to a comment thread in a Google Drive file.',
  'copy_file': 'Call this tool to copy an existing File in Google Drive. The tool allows specifying a new title and '
@@ -356,4 +470,70 @@ DESCRIPTIONS = {'add_comment_reply': 'Call this tool to reply to a comment threa
                          'the `base64Content` field and base64 encode the data. The `contentMimeType` field is '
                          'required and should match the type of the content being uploaded. If the file is not '
                          'found, try using other tools like `search_files` to find the file the user is attempting '
-                         'to update.'}
+                         'to update.',
+ 'get_values': 'Returns a range of values from a spreadsheet. Corresponds to spreadsheets.values.get in the REST '
+               'API: https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/get '
+               'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to retrieve data from. - '
+               '`range` (string, required): The A1 notation or R1C1 notation of the range to retrieve values from '
+               '(e.g. `"Sheet1!A1:B10"`).',
+ 'get_spreadsheet': 'Returns the spreadsheet content for the given spreadsheet. Returns titles, sheet names, grid '
+                    'properties, and other metadata for the given spreadsheet ID. Also returns full grid data if '
+                    'requested. Corresponds to spreadsheets.get in the REST API: '
+                    'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/get Schema: '
+                    '- `spreadsheetId` (string, required): The ID of the spreadsheet to request. - '
+                    '`includeGridData` (boolean, optional): True if grid data should be returned. Defaults to '
+                    'false. - `fields` (array of strings, optional): Field masks specifying which properties to '
+                    'return (e.g. `["sheets.properties.sheetId", "sheets.properties.title"]`). - '
+                    '`commentsIncluded` (boolean, optional): If true, comments will be included in the response. '
+                    'Defaults to false. - `ranges` (array of strings, optional): The A1 or R1C1 ranges to retrieve '
+                    'from the spreadsheet. If not specified, the entire spreadsheet is returned.',
+ 'update_spreadsheet': 'Applies one or more updates to the spreadsheet.',
+ 'update_values': 'Sets values in a range of a spreadsheet. Corresponds to spreadsheets.values.update in the REST '
+                  'API: '
+                  'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/update '
+                  'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to update. - `range` '
+                  '(string, required): The A1 notation of the values to update (e.g. `"Sheet1!A1:B2"`). - `values` '
+                  '(array of arrays, required): 2D array of cell values. Supported value types are: boolean, '
+                  'string, and number (float/int).',
+ 'update_formulas': 'Sets formulas in a range of a spreadsheet. Corresponds to spreadsheets.values.update in the '
+                    'REST API: '
+                    'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/update '
+                    'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to update. - `range` '
+                    '(string, required): The A1 notation of the range to update formulas in (e.g. '
+                    '`"Sheet1!C1:C2"`). - `formulas` (array of arrays, required): 2D array of formula strings '
+                    '(e.g. `[["=A1+B1"], ["=A2+B2"]]`).',
+ 'insert_dimension': 'Inserts rows or columns in a sheet at a particular index. Corresponds to an '
+                     'InsertDimensionRequest in the spreadsheets.batchUpdate REST API: '
+                     'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/request '
+                     'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to update. - '
+                     '`sheetId` (integer, required): The ID of the sheet to insert into. - `dimension` (string, '
+                     'required): `"ROWS"` or `"COLUMNS"`. - `startIndex` (integer, required): The 0-based start '
+                     'index of the insertion (inclusive). - `endIndex` (integer, required): The 0-based end index '
+                     'of the insertion (exclusive). - `inheritFromBefore` (boolean, optional): Whether dimension '
+                     'properties should be extended from the dimensions before (`true`) or after (`false`).',
+ 'copy_sheet_to_another_spreadsheet': 'Copies a single sheet from a spreadsheet to another spreadsheet. '
+                                      'Corresponds to spreadsheets.sheets.copyTo in the REST API: '
+                                      'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.sheets/copyTo '
+                                      'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet '
+                                      'containing the sheet to copy. - `sheetId` (integer, required): The ID of '
+                                      'the sheet to copy. - `destinationSpreadsheetId` (string, required): The ID '
+                                      'of the spreadsheet to copy the sheet to.',
+ 'batch_clear_values': 'Clears one or more ranges of values from a spreadsheet. Corresponds to '
+                       'spreadsheets.values.batchClear in the REST API: '
+                       'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchClear '
+                       'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to update. - '
+                       '`ranges` (array of strings, required): The ranges to clear, in A1 notation or R1C1 '
+                       'notation (e.g. `["Sheet1!A1:B10", "Sheet1!D1:E10"]`).',
+ 'append_values': 'Appends values to a spreadsheet. Corresponds to spreadsheets.values.append in the REST API: '
+                  'https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/append '
+                  'Schema: - `spreadsheetId` (string, required): The ID of the spreadsheet to update. - `range` '
+                  '(string, required): The A1 notation or R1C1 notation of a range to search for a logical table '
+                  'of data. Values are appended after the last row of the table (e.g. `"Sheet1!A1"`). - `values` '
+                  '(array of arrays, required): 2D array of cell values to append.',
+ 'read_doc': 'This tool retrieves a JSON representation of the Google Doc given its document ID. The JSON '
+             'representation includes both the text as well as structural information about the document. '
+             'Corresponds to '
+             '[`documents.get`](https://developers.google.com/workspace/docs/api/reference/rest/v1/documents/get) '
+             'in the REST API.',
+ 'update_doc': 'Updates a document using batch update requests. It accepts a `documents.batchUpdate` request (as '
+               'JSON).'}

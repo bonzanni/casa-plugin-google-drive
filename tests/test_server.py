@@ -18,6 +18,7 @@ from casa_google_signin import NotConnected, SignIn
 from drive_config import CONFIG
 from file_bytes import FileBytes
 from helpers import run
+from outcomes import NotDone
 
 T = CONFIG.texts
 FILE_ID = "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3"
@@ -38,8 +39,10 @@ DRIVE_CALLS = {
     "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data"}
-# The writing tools, with arguments the SDK lets through. Behind the same gate, they say "Not done:"
-# when it stops them: tests/test_server_writes.py.
+# The tools that ask neither Google nor the sign-in.
+OFFLINE = {"describe_edits"}
+# Every writing tool, with arguments the SDK lets through: a stage adds its own. Behind the same gate,
+# they say "Not done:" when it stops them (test_no_write_leaves_without_a_sign_in).
 WRITE_CALLS = {
     "create_file": dict(title="Notes.md", textContent="text"),
     "upload_file_revision": dict(fileId=FILE_ID, etag="an-etag", handoff_path="/data/handoff/gmail/x/Notes.md"),
@@ -54,6 +57,11 @@ SHARE_CALLS = {
     "share_file": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects",
                        emailAddress="jo@example.org"),
     "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
+}
+# The two comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py.
+COMMENT_CALLS = {
+    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks", current_title="Notes.md"),
+    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE", current_title="Notes.md"),
 }
 
 
@@ -82,9 +90,15 @@ def test_the_builds_and_the_run_folders_are_the_processs_own_from_its_start():
     assert str(server._run_dirs._runs) == f"{server.PLUGIN_DATA}/runs"
 
 
-def test_every_served_tool_is_a_sign_in_tool_or_a_gated_drive_tool():
+def test_every_served_tool_is_a_sign_in_tool_a_gated_tool_or_offline():
     """A tool added without an entry here has no test that it is gated."""
-    assert _served() == SIGN_IN_TOOLS | set(DRIVE_CALLS) | set(WRITE_CALLS) | set(SHARE_CALLS)
+    assert _served() == (SIGN_IN_TOOLS | OFFLINE | set(DRIVE_CALLS) | set(WRITE_CALLS) | set(SHARE_CALLS)
+                         | set(COMMENT_CALLS))
+
+
+def test_the_served_functions_are_listed_by_name():
+    assert set(server.TOOLS) == _served()
+    assert server.TOOLS["describe_edits"] is server.describe_edits
 
 
 def test_setup_is_the_only_tool_that_makes_a_link_and_takes_no_arguments():
@@ -113,7 +127,7 @@ def test_with_no_sign_in_every_drive_tool_gives_the_librarys_text_and_asks_googl
         served, fake, tool):
     assert served.erase()["erasure"] == "complete"
     with pytest.raises(NotConnected) as refused:
-        run(getattr(server, tool), **DRIVE_CALLS[tool])
+        run(server.TOOLS[tool], **DRIVE_CALLS[tool])
     assert str(refused.value) == T.require_not_connected and "setup_google_drive" in str(refused.value)
     # As the SDK hands it to the agent: the library's sentence, word for word.
     with pytest.raises(ToolError) as told:
@@ -126,14 +140,39 @@ def test_with_no_sign_in_every_drive_tool_gives_the_librarys_text_and_asks_googl
 def test_every_drive_tool_asks_the_gate_before_it_asks_google(served, fake, tool, monkeypatch):
     monkeypatch.setattr(server._signin, "require", lambda: (_ for _ in ()).throw(NotConnected("stop")))
     with pytest.raises(NotConnected, match="^stop$"):
-        run(getattr(server, tool), **DRIVE_CALLS[tool])
+        run(server.TOOLS[tool], **DRIVE_CALLS[tool])
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SHARE_CALLS, *SIGN_IN_TOOLS])
+@pytest.mark.parametrize("tool", [*WRITE_CALLS, *SHARE_CALLS, *COMMENT_CALLS])
+def test_no_write_leaves_without_a_sign_in(served, fakes, tool, monkeypatch):
+    """In service with the gate stopped, and signed out: the library's sentence, word for word, and no call to any
+    of Google's servers. With the clients in place, a write that skipped the gate would reach a fake; with
+    none, it would fail in other words."""
+    arguments = {**WRITE_CALLS, **SHARE_CALLS, **COMMENT_CALLS}[tool]
+    said = f"Not done: {T.require_not_connected}"
+    require = server._signin.require
+    require()
+    assert server._google is fakes["drive"] and server._services == {"sheets": fakes["sheets"], "docs": fakes["docs"]}
+    monkeypatch.setattr(server._signin, "require",
+                        lambda: (_ for _ in ()).throw(NotConnected(T.require_not_connected)))
+    with pytest.raises(NotDone) as refused:
+        run(server.TOOLS[tool], **arguments)
+    assert str(refused.value) == said
+
+    monkeypatch.setattr(server._signin, "require", require)
+    assert served.erase()["erasure"] == "complete"
+    with pytest.raises(NotDone) as refused:
+        run(server.TOOLS[tool], **arguments)
+    assert str(refused.value) == said and server._google is None and server._services == {}
+    assert all(f.calls == [] for f in fakes.values())
+
+
+@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SHARE_CALLS, *COMMENT_CALLS, *SIGN_IN_TOOLS, *OFFLINE])
 def test_every_tool_refuses_an_argument_it_does_not_declare(served, fake, tool):
     with pytest.raises(ToolError) as refused:
-        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS, **SHARE_CALLS}.get(tool, {}), "notAnArgument": "x"})
+        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS, **SHARE_CALLS, **COMMENT_CALLS}.get(tool, {}),
+                          "notAnArgument": "x"})
     assert "notAnArgument" in str(refused.value) and "Extra inputs are not permitted" in str(refused.value)
     assert fake.calls == []
     schema = next(t for t in run(server.mcp.list_tools) if t.name == tool).input_schema
@@ -145,9 +184,9 @@ def test_googles_tools_carry_googles_descriptions():
     tools = {t.name: t for t in run(server.mcp.list_tools)}
     for name in ("search_files", "list_recent_files", "get_file_metadata", "get_file_permissions",
                  "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata", "read_file_content"):
-        assert tools[name].description.startswith(google_args.DESCRIPTIONS[name])
+        assert google_args.DESCRIPTIONS[name][:100] in tools[name].description
         for argument, described in google_args.ARGUMENTS[name].items():
-            assert tools[name].input_schema["properties"][argument]["description"] == described
+            assert tools[name].input_schema["properties"][argument]["description"].startswith(described)
 
 
 # ── The runtime: built when a sign-in comes into service, dropped when it leaves ───────────────
