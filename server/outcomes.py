@@ -16,8 +16,11 @@ import content
 import drive_shape
 from cli_run import CliRun, Refused
 
-CHECK_LINE = ("If those words say why Google refused, nothing was changed. Otherwise the change may have happened:"
-              " look (read the file or its details, list the folder) before trying again.")
+# After a write that is not confirmed: where to look for it is the tool's to say (`look`), LOOK by default.
+CHECK = ("If those words say why Google refused, nothing was changed. Otherwise the change may have happened:"
+         " look ({look}) before trying again.")
+LOOK = "read the file or its details, list the folder"
+CHECK_LINE = CHECK.format(look=LOOK)
 TWIN_LINE = "For a new file or a copy, not finding it proves nothing yet, and a second attempt may leave two files."
 
 _PROGRAM = "Google's file-transfer program"
@@ -75,8 +78,9 @@ class NotConfirmed(ValueError):
     """Nothing proves the write happened, and nothing proves it did not. The text begins `Not confirmed:`."""
 
 
-def raise_unless_done(w: Written, *, what: str, twin_risk: bool = False) -> dict:
-    """The receipt of a write that is done; anything else is raised, in its fixed words."""
+def raise_unless_done(w: Written, *, what: str, twin_risk: bool = False, look: str = "") -> dict:
+    """The receipt of a write that is done; anything else is raised, in its fixed words. A write that is not
+    confirmed says where to look for it: `look`, or LOOK when that is empty."""
     if w.outcome is Outcome.DONE:
         return w.receipt
     if w.outcome is Outcome.NOT_DONE:
@@ -85,7 +89,7 @@ def raise_unless_done(w: Written, *, what: str, twin_risk: bool = False) -> dict
         f"Not confirmed: {what}."
         + (f" {w.said_by} said: {w.words}" if w.words and w.said_by
            else f" {w.words}" if w.words else " Google gave no usable answer.")
-        + " " + CHECK_LINE + (" " + TWIN_LINE if twin_risk else ""))
+        + " " + CHECK.format(look=look or LOOK) + (" " + TWIN_LINE if twin_risk else ""))
 
 
 def is_receipt(write: str, result: dict) -> bool:

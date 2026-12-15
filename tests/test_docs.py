@@ -14,10 +14,15 @@ SKILL = ROOT / "skills" / "google-drive" / "SKILL.md"
 README = ROOT / "README.md"
 
 # Tools of Casa and of other plugins that the skill names in its chains.
-ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "share_inbound_file"}
+ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "send_pdf_to_chat", "share_inbound_file"}
 # Casa's own settings that the README names.
 CASA_SETTINGS = {"public_url"}
 # Words of a result or a status that the skill quotes; they are not tools.
+# The APIs the Google Cloud project needs switched on.
+APIS = ("drive.googleapis.com", "drivemcp.googleapis.com", "sheets.googleapis.com", "sheetsmcp.googleapis.com",
+        "docs.googleapis.com", "docsmcp.googleapis.com")
+# Words that would tie the plugin to one agent or one job; it is generic.
+ROLE_WORDS = ("Ellen", "resident", "finance")
 RESULT_WORDS = {"auth_url", "casa_delivery", "file_transfer", "content_origin", "needs_permission",
                 "handoff_path", "shared_places", "redirect_uri", "redirect_uri_mismatch"}
 
@@ -64,3 +69,26 @@ def test_every_tool_the_readme_names_exists():
     assert named - served - arguments - RESULT_WORDS - ELSEWHERE - CASA_SETTINGS == set()
     assert CASA_SETTINGS <= named
     assert named & served == SERVED
+
+
+def served_texts() -> list[str]:
+    """Every description the server serves: of each tool, and of each of its arguments."""
+    texts = []
+    for tool in run(server.mcp.list_tools):
+        texts.append(tool.description)
+        texts += [argument.get("description", "") for argument in tool.input_schema.get("properties", {}).values()]
+    return texts
+
+
+def test_nothing_shipped_names_a_role():
+    manifest = ROOT / ".claude-plugin" / "plugin.json"
+    for text in (SKILL.read_text(), README.read_text(), manifest.read_text(), *served_texts()):
+        for word in ROLE_WORDS:
+            assert word.lower() not in text.lower(), (word, text[:80])
+
+
+def test_the_readme_and_set_up_name_the_six_apis():
+    readme = README.read_text()
+    setup = next(tool for tool in run(server.mcp.list_tools) if tool.name == "setup_google_drive").description
+    for api in APIS:
+        assert f"`{api}`" in readme and api in setup, api

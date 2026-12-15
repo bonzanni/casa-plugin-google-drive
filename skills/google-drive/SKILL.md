@@ -1,8 +1,14 @@
 ---
-description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders, wants a document prepared, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
+description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
 ---
 
 # Google Drive
+
+## Your access
+
+This skill is the same for every agent that holds the plugin. A tool named here that you do not have is one your access
+leaves out. Connecting Drive and erasing its data need an agent with full access; changing files needs the `edit`
+profile, and `read` only reads. Without them, say so and who can do it; do not try another way.
 
 ## Sign-in
 
@@ -38,6 +44,9 @@ said about the connection. An update does not by itself end a sign-in.
   `etag`. A move changes the `etag` too, so read again after one.
 - **No change inside a Google Doc or Sheet, yet.** A second file is not a "change": say what cannot
   be done and let the user choose.
+- **A Word or Excel file** is not changed in place by Google. Replace it whole, as above, or, if the user
+  wants that, make a Google copy: `download_file`, then `create_file` with the `handoff_path` and
+  `convertToGoogleType` (`became` says what it turned into). Say which of the two you did.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.
 - **Scans and photos** are read by OCR and can be misread; check figures and names that matter. A
@@ -56,7 +65,11 @@ said about the connection. An update does not by itself end a sign-in.
 - **Search** leaves out files Google rules ineligible for AI. Only `search_files` ordered by
   `modifiedTime` pages; `list_recent_files` gives one page, so to go through more use `search_files`
   with `orderBy` "modifiedTime desc". `get_folder_tree` gives folders only.
-- **Comments** can be read, not written.
+- **Comments** come with `read_file_content` and `includeComments`, each thread with its `commentId`.
+  `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; both ask the
+  user, and Google may mail the people who follow the thread. Put the thread's text and your whole
+  reply in your message before asking: the card may cut a long reply. New comments cannot be written
+  yet.
 
 ## Drive already does this
 
@@ -111,6 +124,9 @@ the organisation).
 Examples of what is possible, not rules:
 
 - An email attachment: Gmail `download_attachment`, then `create_file` with the `handoff_path`.
-- A resolution to sign: `create_file` from your text with `convertToGoogleType` (a Google Doc),
-  `download_file` as PDF, the PDF editor's `open_pdf` and `sign_pdf`, then `create_file` for the
-  signed PDF.
+- A resolution to sign: `create_file` from your text with `convertToGoogleType` (a Google Doc), then
+  `download_file` as PDF. With the PDF editor at hand: `open_pdf` with the `handoff_path`, `sign_pdf`,
+  then `send_pdf_to_chat` with the signed version, then `create_file` with the `handoff_path` that one
+  returns. The path from before still holds the unsigned PDF; whether the signed one reached the chat
+  is what `casa_delivery` says. Without the PDF editor, or when your access to it leaves signing out,
+  deliver the PDF and say that signing is still to be done.

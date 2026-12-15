@@ -275,7 +275,7 @@ async def _file_transfer() -> dict:
 
 @_tool
 async def setup_google_drive() -> str:
-    """Connect Google Drive: hands an authorization link to Casa, which posts it in the user's chat (the result carries only Casa's reference, in auth_url), or reports why no link was needed, with auth_url null. Also installs Google's file-transfer program, or tries again, and says in file_transfer whether files move through it. Takes no arguments and is safe to run repeatedly."""
+    """Connect Google Drive: hands an authorization link to Casa, which posts it in the user's chat (the result carries only Casa's reference, in auth_url), or reports why no link was needed, with auth_url null. Also installs Google's file-transfer program, or tries again, and says in file_transfer whether files move through it. Takes no arguments and is safe to run repeatedly. The Google Cloud project needs six APIs switched on: drive.googleapis.com, drivemcp.googleapis.com, sheets.googleapis.com, sheetsmcp.googleapis.com, docs.googleapis.com and docsmcp.googleapis.com. When one is off, Google's refusal says which."""
     result = _signin.setup()
     return _ok({**result, "file_transfer": await _file_transfer()})
 
@@ -583,7 +583,7 @@ async def _read_or_relay(tool: str, arguments: dict) -> str:
 
 @_tool
 async def allow_reading(tool: str, arguments: dict) -> str:
-    """Ask the user to let the assistant read one Drive file Google held back, then read it, once. Pass the tool and arguments a read_file_content, get_file_metadata or download_file result gave when Google asked first. Protected: requires the user's tap-approval."""
+    """Ask the user to let you read one Drive file Google held back, then read it, once. Pass the tool and arguments that a read's needs_permission result gave. Protected: requires the user's tap-approval."""
     reader = _READERS.get(tool)
     if reader is None:
         raise ValueError(NOT_A_READ.format(tool=tool, readers=", ".join(sorted(_READERS))))
@@ -670,7 +670,7 @@ async def get_shared_drive_metadata(sharedDriveId: str) -> str:
 # ── Google's text about kinds of edit ──────────────────────────────────────────────────────────
 
 KINDS_LIMIT = 10
-KINDS_COUNT = "Give 1 to 10 kinds."
+KINDS_COUNT = f"Give 1 to {KINDS_LIMIT} kinds."
 
 
 @_tool
@@ -944,12 +944,13 @@ async def _outside(file_id: str) -> str | None:
 
 
 async def _finish(w: Written, *, what: str, twin_risk: bool = False, target_id: str | None,
-                  more: dict | None = None, show: Callable[[dict], dict] | None = None) -> str:
+                  more: dict | None = None, show: Callable[[dict], dict] | None = None, look: str = "") -> str:
     """The result of a write: raised unless it is done; then Google's receipt, or what `show` makes of it,
     with the status, what the tool adds (`more`) and, when people outside can open the file the write
-    touched, who. `target_id` is that file; None for the new file the receipt names. A write that is done
-    never reads as an error: when `show` fails on the receipt, the receipt is shown as it came."""
-    receipt = outcomes.raise_unless_done(w, what=what, twin_risk=twin_risk)
+    touched, who. `target_id` is that file; None for the new file the receipt names. `look` says where to look
+    for a write that is not confirmed (outcomes.raise_unless_done). A write that is done never reads as an
+    error: when `show` fails on the receipt, the receipt is shown as it came."""
+    receipt = outcomes.raise_unless_done(w, what=what, twin_risk=twin_risk, look=look)
     shown = receipt
     if show:
         try:
@@ -1294,6 +1295,7 @@ NO_REPLY = "no reply was sent"
 THREAD_AS_IT_WAS = "the thread was left as it was"
 
 D_COMMENTED_FILE_ID = GOOGLE_ARGUMENTS["add_comment_reply"]["fileId"]
+LOOK_AT_COMMENTS = "read the comments: read_file_content with includeComments"
 D_COMMENT_ID = "The ID of the comment thread: its commentId, as read_file_content with includeComments gave it."
 D_COMMENTED_TITLE = ("The file's title, exactly as read (get_file_metadata or read_file_content). The approval card"
                      " shows it, and nothing is done if the file's title is now another.")
@@ -1323,7 +1325,7 @@ async def add_comment_reply(
         await _titled(fileId, current_title, NO_REPLY)
     arguments = {"fileId": fileId, "commentId": commentId, "replyContent": replyContent}
     return await _finish(await _call_write("add_comment_reply", arguments), what="Replying to the comment",
-                         target_id=fileId)
+                         target_id=fileId, look=LOOK_AT_COMMENTS)
 
 
 @_tool
@@ -1339,7 +1341,8 @@ async def resolve_comment_thread(
         await _titled(fileId, current_title, THREAD_AS_IT_WAS)
     arguments = {"fileId": fileId, "commentId": commentId, "operation": operation}
     what = "Resolving the comment thread" if operation == "RESOLVE" else "Reopening the comment thread"
-    return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId)
+    return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId,
+                         look=LOOK_AT_COMMENTS)
 
 
 sheets_tools.register(sys.modules[__name__])
