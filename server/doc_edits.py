@@ -706,7 +706,7 @@ def _requests(edit: _Edit) -> list[dict]:
 
 def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
     """Each changed paragraph as it reads after all edits, in document order, and as a note these, where words of
-    several looks were replaced, and each link that the paragraph did not have before: with this text to this target."""
+    several looks were replaced, and each link the paragraph has more of than before: with this text to this target."""
     by_paragraph = {}
     for edit in edits:
         by_paragraph.setdefault(_key(edit.paragraph), []).append(edit)
@@ -718,9 +718,8 @@ def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
             changed.append({**({"tab": paragraph.tab_title} if len(doc.tabs) > 1 else {}), "text": reads})
             if any(edit.mixed for edit in own):
                 mixed.append(_quoted(reads))
-            before = _links(_after(paragraph, []))
-            linked += [NOW_LINKS.format(text=_quoted(link[0]), target=_leads_to(doc, link[1]))
-                       for link in _links(_after(paragraph, own)) if link not in before]
+            linked += [NOW_LINKS.format(text=_quoted(text), target=_leads_to(doc, json.loads(target)))
+                       for text, target in _links(_after(paragraph, own)) - _links(_after(paragraph, []))]
     result = {"changed": _up_to_limit(changed)}
     if mixed:
         notes = [*notes, f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}."]
@@ -739,10 +738,11 @@ def _after(paragraph: Paragraph, edits: list[_Edit]) -> list[tuple[str, dict | N
     return parts
 
 
-def _links(parts: list[tuple[str, dict | None]]) -> list[tuple[str, dict]]:
-    """The links among these: the text of neighbours that lead to one target, within a line, and the target."""
+def _links(parts: list[tuple[str, dict | None]]) -> Counter:
+    """How many there are among these of each link: the text of neighbours that lead to one target, within a line, and
+    the target, as JSON."""
     runs = groupby(parts, key=lambda part: None if part[0] == "\n" else part[1])
-    return [("".join(text for text, _ in run), link) for link, run in runs if link]
+    return Counter(("".join(text for text, _ in run), json.dumps(link, sort_keys=True)) for link, run in runs if link)
 
 
 def _leads_to(doc: Doc, link: dict) -> str:

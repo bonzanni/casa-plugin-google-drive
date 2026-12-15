@@ -926,6 +926,13 @@ def test_a_link_made_of_the_parts_of_two_is_said_part_by_part():
     assert plan.result["note"] == "; ".join(f'"{words}" now links to {address}' for words, address in pieces)
 
 
+def test_a_changed_link_is_said_when_another_reads_the_same():
+    before = one(paragraph(linked("foo", url="https://a.example/"), " and ", linked("bar", url="https://a.example/")))
+    assert checked_plan(before, change("bar", "foo")).result["note"] == '"foo" now links to https://a.example/'
+    plan = checked_plan(RECORDED["360"], change("Section 2", "Section 1"))
+    assert plan.result["note"].startswith('"Section 1" now links to the bookmark id.')
+
+
 def test_the_lines_that_new_text_makes_of_a_link_are_two_links():
     before = one(paragraph(linked("the plan", url="https://a.example/"), " x"))
     assert checked_plan(before, change("the plan", f"a\nb{BREAK}c")).result["note"] == (
@@ -1431,11 +1438,11 @@ def links_in(paragraphs):
 
 
 def changed_links(pairs):
-    """For each changed paragraph before and after: the links after it that the one before does not have."""
+    """For each changed paragraph before and after: the links after it that the one before has not, or has fewer of."""
     found = []
     for before, after in pairs:
-        there = links_in(before)
-        found += [each for each in links_in(after) if each not in there]
+        there, here = links_in(before), links_in(after)
+        found += [each for each in here if here.count(each) > there.count(each)]
     return list(dict.fromkeys(found))
 
 
