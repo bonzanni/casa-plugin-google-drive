@@ -35,6 +35,8 @@ _RECEIPT_FIELDS = {
     "share_file_by_link": ("shareableLink",),
     "trash_file": (),
     "share_file": (),
+    "add_comment_reply": ("postId",),
+    "resolve_comment_thread": (),
 }
 
 # A Drive file ID, the one thing a receipt's `id` can be. What the launcher leaves for a byte it could not

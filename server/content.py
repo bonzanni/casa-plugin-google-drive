@@ -15,7 +15,7 @@ from enum import StrEnum
 # anthropic/maxResultSizeChars annotation, is saved to a file and replaced in the conversation
 # by a message naming that file. The caller would then not hold the text as returned. The
 # documentation does not say how the CLI counts tokens; not checked. The result is json.dumps
-# without ensure_ascii and is counted as UTF-8 (`_json`): a character is at least one byte (and
+# without ensure_ascii and is counted as UTF-8 (`as_json`): a character is at least one byte (and
 # never fewer bytes than UTF-16 units, should characters be counted that way), and a token
 # covers at least one byte. So 24,000 bytes is at most 24,000 characters and at most 24,000
 # tokens, under both limits however the text tokenises. The same holds for the escaped form a
@@ -99,10 +99,10 @@ def _ended(result: dict, etag: str | None, why_not: NoToken | None) -> str:
         result["replaceable"] = why_not.value
     elif etag:
         result["etag"] = etag
-    return _json(result)
+    return as_json(result)
 
 
-def _json(value) -> str:
+def as_json(value) -> str:
     """`value` as JSON with its text as itself, so that its size is counted in UTF-8, not in escapes; escaped
     when it holds a character UTF-8 cannot carry (a lone surrogate, which Google's JSON can hold)."""
     written = json.dumps(value, ensure_ascii=False)
@@ -166,7 +166,7 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
     # Details too long for the limit even with no text: the largest is cut to fit, or left out when it is no text.
     details = [key for key in part if key not in ("text", "truncated", "total_bytes")]
     while details and not fits("text", ""):
-        key = max(details, key=lambda detail: _size(_json(part[detail])))
+        key = max(details, key=lambda detail: _size(as_json(part[detail])))
         if isinstance(part[key], str) and part[key]:
             part[key] = _longest(part[key], len(part[key]), lambda piece: fits(key, piece))
         else:

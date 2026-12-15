@@ -58,6 +58,11 @@ SHARE_CALLS = {
                        emailAddress="jo@example.org"),
     "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
 }
+# The two comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py.
+COMMENT_CALLS = {
+    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks", current_title="Notes.md"),
+    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE", current_title="Notes.md"),
+}
 
 
 def _served() -> set[str]:
@@ -87,7 +92,8 @@ def test_the_builds_and_the_run_folders_are_the_processs_own_from_its_start():
 
 def test_every_served_tool_is_a_sign_in_tool_a_gated_tool_or_offline():
     """A tool added without an entry here has no test that it is gated."""
-    assert _served() == SIGN_IN_TOOLS | OFFLINE | set(DRIVE_CALLS) | set(WRITE_CALLS) | set(SHARE_CALLS)
+    assert _served() == (SIGN_IN_TOOLS | OFFLINE | set(DRIVE_CALLS) | set(WRITE_CALLS) | set(SHARE_CALLS)
+                         | set(COMMENT_CALLS))
 
 
 def test_the_served_functions_are_listed_by_name():
@@ -138,12 +144,12 @@ def test_every_drive_tool_asks_the_gate_before_it_asks_google(served, fake, tool
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("tool", [*WRITE_CALLS, *SHARE_CALLS])
+@pytest.mark.parametrize("tool", [*WRITE_CALLS, *SHARE_CALLS, *COMMENT_CALLS])
 def test_no_write_leaves_without_a_sign_in(served, fakes, tool, monkeypatch):
     """In service with the gate stopped, and signed out: the library's sentence, word for word, and no call to any
     of Google's servers. With the clients in place, a write that skipped the gate would reach a fake; with
     none, it would fail in other words."""
-    arguments = {**WRITE_CALLS, **SHARE_CALLS}[tool]
+    arguments = {**WRITE_CALLS, **SHARE_CALLS, **COMMENT_CALLS}[tool]
     said = f"Not done: {T.require_not_connected}"
     require = server._signin.require
     require()
@@ -162,10 +168,11 @@ def test_no_write_leaves_without_a_sign_in(served, fakes, tool, monkeypatch):
     assert all(f.calls == [] for f in fakes.values())
 
 
-@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SHARE_CALLS, *SIGN_IN_TOOLS, *OFFLINE])
+@pytest.mark.parametrize("tool", [*DRIVE_CALLS, *WRITE_CALLS, *SHARE_CALLS, *COMMENT_CALLS, *SIGN_IN_TOOLS, *OFFLINE])
 def test_every_tool_refuses_an_argument_it_does_not_declare(served, fake, tool):
     with pytest.raises(ToolError) as refused:
-        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS, **SHARE_CALLS}.get(tool, {}), "notAnArgument": "x"})
+        _call_tool(tool, {**{**DRIVE_CALLS, **WRITE_CALLS, **SHARE_CALLS, **COMMENT_CALLS}.get(tool, {}),
+                          "notAnArgument": "x"})
     assert "notAnArgument" in str(refused.value) and "Extra inputs are not permitted" in str(refused.value)
     assert fake.calls == []
     schema = next(t for t in run(server.mcp.list_tools) if t.name == tool).input_schema

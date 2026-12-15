@@ -6,7 +6,7 @@ import server
 from helpers import run
 
 # The protected tools this server serves itself; the two erase tools are the sign-in library's.
-TAPPED = {"share_file", "share_file_by_link", "allow_reading"}
+TAPPED = {"share_file", "share_file_by_link", "allow_reading", "add_comment_reply", "resolve_comment_thread"}
 # What a protected tool's description says; the word alone is no sign: kinds such as addProtectedRange hold it.
 PROTECTED = "Protected: requires the user's tap-approval."
 
@@ -19,12 +19,14 @@ def placeholders(summary: str) -> set[str]:
     return {name for _, name, _, _ in string.Formatter().parse(summary) if name is not None}
 
 
-def test_the_summaries_are_the_three_fixed_ones():
+def test_the_summaries_are_the_fixed_ones():
     assert server.CARD_SUMMARIES == {
         "share_file": 'Share the Drive file "{current_title}" in "{current_folder}" as {role}',
         "share_file_by_link": 'Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
                               ' as {role}',
         "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+        "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
+        "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
     }
 
 

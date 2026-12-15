@@ -80,7 +80,7 @@ Tool calls to Google's Drive server carry file bytes only inside tight limits (a
 
 ## Tools
 
-The five marked ⚠️ are protected: each call needs your tap in Casa.
+The seven marked ⚠️ are protected: each call needs your tap in Casa.
 
 | Tool | Does |
 |---|---|
@@ -93,6 +93,7 @@ The five marked ⚠️ are protected: each call needs your tap in Casa.
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
+| `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment on any file; resolve or reopen a comment thread |
 | `allow_reading` ⚠️ | Let the assistant make one read Google asks you about |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 

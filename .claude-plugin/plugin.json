@@ -51,7 +51,9 @@
       "mcp__plugin_google-drive_google-drive__share_file",
       "mcp__plugin_google-drive_google-drive__share_file_by_link",
       "mcp__plugin_google-drive_google-drive__allow_reading",
-      "mcp__plugin_google-drive_google-drive__describe_edits"
+      "mcp__plugin_google-drive_google-drive__describe_edits",
+      "mcp__plugin_google-drive_google-drive__add_comment_reply",
+      "mcp__plugin_google-drive_google-drive__resolve_comment_thread"
     ],
     "profiles": {
       "read": [
@@ -90,6 +92,8 @@
         "trash_file",
         "share_file",
         "share_file_by_link",
+        "add_comment_reply",
+        "resolve_comment_thread",
         "allow_reading",
         "describe_edits"
       ]
@@ -106,6 +110,14 @@
       {
         "name": "allow_reading",
         "summary": "Let the assistant read a Drive file from outside your organisation ({tool})"
+      },
+      {
+        "name": "add_comment_reply",
+        "summary": "Reply to a comment on \"{current_title}\": {replyContent}"
+      },
+      {
+        "name": "resolve_comment_thread",
+        "summary": "{operation} a comment thread on \"{current_title}\""
       },
       {
         "name": "erase_google_drive",
@@ -208,6 +220,12 @@
           "result": "safe"
         },
         "describe_edits": {
+          "result": "safe"
+        },
+        "add_comment_reply": {
+          "result": "safe"
+        },
+        "resolve_comment_thread": {
           "result": "safe"
         }
       }
