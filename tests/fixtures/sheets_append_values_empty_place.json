@@ -1,0 +1,13 @@
+{
+  "content": {
+    "spreadsheetId": "1sheet",
+    "status": "success",
+    "updates": {
+      "spreadsheetId": "1sheet",
+      "updatedCells": 13,
+      "updatedColumns": 1,
+      "updatedRange": "L!C1:C13",
+      "updatedRows": 13
+    }
+  }
+}

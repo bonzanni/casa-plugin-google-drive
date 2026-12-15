@@ -1,0 +1,32 @@
+{
+  "content": {
+    "commentUpdateState": "ALL_SAVED",
+    "replies": [
+      {
+        "insertComment": {
+          "commentThread": {
+            "anchorId": "{\"type\":\"workbook-range\",\"uid\":0,\"range\":\"468074837\"}",
+            "commentId": "doco.comment-1",
+            "headPost": {
+              "author": {
+                "displayName": "Operator Example",
+                "me": true,
+                "user": "users/100000000000000000000"
+              },
+              "commentAction": "NO_COMMENT_ACTION_CHANGE",
+              "content": "Probe comment on a cell",
+              "contentHtml": "Probe comment on a cell",
+              "createTime": "2026-12-15T13:25:06.461Z",
+              "postId": "doco.comment-1",
+              "updateTime": "2026-12-15T13:25:06.461Z"
+            },
+            "plainTextQuote": "1/2",
+            "status": "OPEN"
+          }
+        }
+      }
+    ],
+    "spreadsheetId": "1sheet",
+    "status": "success"
+  }
+}
