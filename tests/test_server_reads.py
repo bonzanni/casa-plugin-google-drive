@@ -27,7 +27,7 @@ FILE_ID = "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3"
 # The reads allow_reading runs, one set per stage: a stage adds its own.
 DRIVE_READERS = {"read_file_content", "get_file_metadata", "download_file"}
 SHEETS_READERS: set[str] = set()
-DOCS_READERS: set[str] = set()
+DOCS_READERS = {"read_doc"}
 LIMITS = "7,000,000 bytes up, about 10 MB down, no older versions"
 
 

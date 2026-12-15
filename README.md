@@ -92,9 +92,12 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
+| `read_doc` | A Google Doc, or a Word file, as a listing of its paragraphs with their positions |
+| `replace_in_doc`, `add_to_doc`, `update_doc` | Change a Doc's text by quoting it, add paragraphs; anything else with Google's own requests |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
 | `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
 | `allow_reading` ⚠️ | Let the agent make one read Google asks you about |
+| `add_image_to_doc` ⚠️ | Add an image from a web address to a Google Doc, or replace one |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 
 ## Profiles

@@ -1,0 +1,597 @@
+"""Google Docs' five tools (Docs design 2 to 6a): read_doc, replace_in_doc, add_to_doc, add_image_to_doc behind the
+tap, and update_doc.
+
+Google's Docs server is `fakes["docs"]`; Drive is `Drive` (tests/test_server_writes.py), which answers the details
+and the permissions by file ID, behind the real sign-in (`served`). What is checked is where a call leaves the plugin:
+the calls each of Google's servers received, with their arguments and their answer to Google's prompt, and the text
+the agent gets. The documents are Google's recorded answers (tests/fixtures/docs_*.json); the requests each tool
+sends are its plan's (`doc_edits`, tested on its own), made from the same read.
+"""
+import copy
+import inspect
+import json
+
+import anyio
+import pytest
+from mcp import Client
+from casa_google_signin import ConfirmationRequired, GoogleSignInNeeded, GoogleToolError, GoogleUnavailable
+
+import doc_edits
+import doc_model
+import docs_tools
+import google_args
+import raw_edits
+import server
+from drive_shape import GOOGLE_DOC
+from helpers import run
+from outcomes import CHECK, NotConfirmed, NotDone
+from test_server_writes import (DOC, EVERYONE, NO_ANSWER, PERSON, SHARED_OUTSIDE, Drive, details_call, people_call,
+                                plain, recorded)
+
+READ = recorded("docs_read_footer_table.json")          # "stage3-plan", revision rev-1, one tab
+WORD = recorded("docs_read_word.json")                  # a Word file read_doc reads
+TWO_TABS = recorded("docs_read_two_tabs.json")
+CLAUSES = recorded("docs_recorded_edits.json")["279"]   # headings numbered by a list, then a last paragraph
+DONE = recorded("docs_update_done.json")
+REFUSED = recorded("docs_update_refused.json")          # a refused batch as an ordinary answer (raw 049)
+DOC_ID, WORD_ID = READ["content"]["documentId"], WORD["content"]["documentId"]
+TITLE, REVISION, AFTER = READ["content"]["title"], READ["content"]["revisionId"], "rev-after"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+URL = "https://example.org/images/logo.png"
+IMAGE_ID = "kix.ef7lz2kmc0au"
+# Google's words for a write planned on an older revision (raw 036), with the revision replaced.
+STALE = f"The required revision ID '{REVISION}' does not match the latest revision."
+LOOK = "read the document: read_doc"
+TWICE = " Read the document first: sent again, the change could land twice."
+TAB = "t.0"
+
+assert (DOC_ID, TITLE, REVISION) == ("1doc", "stage3-plan", "rev-1") and AFTER != REVISION
+assert DONE["writeControl"]["requiredRevisionId"] and REFUSED["replies"][0]["errors"]
+
+
+def doc_of(answer: dict) -> doc_model.Doc:
+    return doc_model.read(answer)
+
+
+# Each write: its tool, its arguments, the plan it sends (from the document it reads) and what it says it was
+# doing. update_doc reads nothing: its requests are the call's own.
+INSERT = {"insertText": {"location": {"index": 1, "tabId": TAB}, "text": "Hello "}}
+BOLD = {"updateTextStyle": {"range": {"startIndex": 1, "endIndex": 6, "tabId": TAB}, "textStyle": {"bold": True},
+                            "fields": "bold"}}
+CASES = {
+    "replace_in_doc": ("replace_in_doc",
+                       dict(documentId=DOC_ID, replacements=[{"old_text": "Body after.", "new_text": "Body later."}]),
+                       lambda doc: doc_edits.plan_replacements(doc, [{"old_text": "Body after.",
+                                                                      "new_text": "Body later."}]),
+                       "Changing the text"),
+    "replace_in_doc, every place": ("replace_in_doc",
+                                    dict(documentId=DOC_ID, replacements=[{"old_text": "o", "new_text": "0",
+                                                                           "all": True}], tabId=TAB),
+                                    lambda doc: doc_edits.plan_replacements(
+                                        doc, [{"old_text": "o", "new_text": "0", "all": True}], tab=TAB),
+                                    "Changing the text"),
+    "add_to_doc": ("add_to_doc",
+                   dict(documentId=DOC_ID, paragraphs=[{"text": "New one", "style": "body"},
+                                                       {"text": "A point", "style": "bullet"}],
+                        after_text="Body after."),
+                   lambda doc: doc_edits.plan_paragraphs(doc, [{"text": "New one", "style": "body"},
+                                                               {"text": "A point", "style": "bullet"}],
+                                                         after_text="Body after."),
+                   "Adding the text"),
+    "add_image_to_doc": ("add_image_to_doc",
+                         dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, at_end=True, width=120.0),
+                         lambda doc: doc_edits.plan_image(doc, URL, at_end=True, width=120),
+                         "Adding the image"),
+    "add_image_to_doc, replacing": ("add_image_to_doc",
+                                    dict(documentId=DOC_ID, image_url=URL, current_title=TITLE, replaces=IMAGE_ID),
+                                    lambda doc: doc_edits.plan_image_swap(doc, URL, IMAGE_ID),
+                                    "Replacing the image"),
+    "update_doc": ("update_doc", dict(documentId=DOC_ID, requests=[INSERT, BOLD], revision=REVISION), None,
+                   "Editing the document"),
+}
+PLANNED = [case for case in CASES if CASES[case][2]]
+IMAGES = [case for case in CASES if CASES[case][0] == "add_image_to_doc"]
+WHAT_IS_SENT = {case: CASES[case][0] for case in CASES}
+
+
+@pytest.fixture
+def fake():
+    """Google's Drive, holding the documents' details: nobody outside can open them."""
+    drive = Drive()
+    for answer in (READ, WORD, TWO_TABS, CLAUSES):
+        held = plain(DOC, id=answer["content"]["documentId"], title=answer["content"]["title"])
+        drive.files[held["id"]] = held
+        drive.people[held["id"]] = PERSON
+    drive.files[WORD_ID]["mimeType"] = DOCX
+    return drive
+
+
+def called(tool: str, arguments: dict):
+    """The tool's result as Claude Code gets it, through the server and the SDK's handling of arguments."""
+    async def call():
+        async with Client(server.mcp, mode="legacy") as client:
+            return await client.call_tool(tool, arguments)
+    return anyio.run(call)
+
+
+def sdk(tool: str, arguments: dict) -> str:
+    result = called(tool, arguments)
+    assert not result.is_error, result.content
+    return result.content[0].text
+
+
+def sdk_error(tool: str, arguments: dict) -> str:
+    result = called(tool, arguments)
+    opening = f"Error executing tool {tool}: "
+    assert result.is_error and result.content[0].text.startswith(opening), result.content
+    return result.content[0].text.removeprefix(opening)
+
+
+def no_calls(fakes) -> bool:
+    return all(f.calls == [] for f in fakes.values())
+
+
+def done(count: int) -> dict:
+    """Google's recorded receipt for a batch of `count` requests, with a new revision of its own."""
+    receipt = copy.deepcopy(DONE)
+    receipt["replies"][0]["api_replies"] = [{} for _ in range(count)]
+    receipt["writeControl"]["requiredRevisionId"] = AFTER
+    return receipt
+
+
+def plan_of(case: str, answer: dict = READ) -> doc_edits.Plan | None:
+    plan = CASES[case][2]
+    return plan(doc_of(answer)) if plan else None
+
+
+def requests_of(case: str) -> list:
+    plan = plan_of(case)
+    return plan.requests if plan else CASES[case][1]["requests"]
+
+
+def write_call(case: str, revision: str = REVISION) -> tuple:
+    """The one write Google's Docs server gets: the requests, tied to the revision read, its prompt answered once."""
+    return ("update_doc", {"documentId": DOC_ID, "requests": requests_of(case),
+                           "writeControl": {"requiredRevisionId": revision}}, "once")
+
+
+READ_CALL = ("read_doc", {"documentId": DOC_ID}, "none")
+
+
+def set_answers(fakes, case: str, receipt=None, read=READ):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(read)
+    fakes["docs"].answers["update_doc"] = receipt if receipt is not None else done(len(requests_of(case)))
+
+
+def docs_calls_of(case: str, *writes) -> list:
+    return ([READ_CALL] if CASES[case][2] else []) + list(writes)
+
+
+def drive_before(case: str) -> list:
+    """What Drive is asked before the write: the image tools check the title on the card."""
+    return [details_call(DOC_ID)] if case in IMAGES else []
+
+
+def failing(case: str) -> NotConfirmed | NotDone:
+    tool, arguments, *_ = CASES[case]
+    with pytest.raises((NotConfirmed, NotDone)) as raised:
+        run(getattr(docs_tools, tool), **arguments)
+    return raised.value
+
+
+# ── The writes, as Google gets them ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_each_write_reads_once_then_writes_once_tied_to_that_revision(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case)
+    got = json.loads(sdk(tool, arguments))
+    assert fakes["docs"].calls == docs_calls_of(case, write_call(case))
+    assert fakes["sheets"].calls == []
+    # Drive: the title on the card before an image, then who can open the document; never answering Google.
+    assert fakes["drive"].calls == drive_before(case) + [details_call(DOC_ID)]
+    plan = plan_of(case)
+    if plan:
+        assert got == {"content_origin": server.THIRD_PARTY, "status": "done", **plan.result}
+    else:
+        assert got == {"content_origin": server.THIRD_PARTY, "status": "done",
+                       "replies": done(2)["replies"][0]["api_replies"]}
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_no_result_but_read_docs_holds_a_revision(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case)
+    text = sdk(tool, arguments)
+    assert REVISION not in text and AFTER not in text
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    assert REVISION in sdk("read_doc", dict(documentId=DOC_ID))
+
+
+def test_a_note_of_the_plan_reaches_the_agent_as_it_is(served, fakes):
+    """A clause added after the last numbered heading has no number, and the result says so."""
+    paragraphs = [{"text": "Notices", "style": "heading 2"}, {"text": "Text.", "style": "body"}]
+    plan = doc_edits.plan_paragraphs(doc_of(CLAUSES), paragraphs, after_text="Last para.")
+    assert "has no number" in plan.result["note"]
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(CLAUSES)
+    fakes["docs"].answers["update_doc"] = done(len(plan.requests))
+    document = CLAUSES["content"]["documentId"]
+    got = json.loads(sdk("add_to_doc", dict(documentId=document, paragraphs=paragraphs, after_text="Last para.")))
+    assert got["note"] == plan.result["note"]
+    assert fakes["docs"].calls[1] == ("update_doc", {
+        "documentId": document, "requests": plan.requests,
+        "writeControl": {"requiredRevisionId": CLAUSES["content"]["revisionId"]}}, "once")
+
+
+def test_words_of_several_looks_replaced_are_named_in_the_note(served, fakes):
+    replacements = [{"old_text": "very bold word", "new_text": "quite strong term"}]
+    plan = doc_edits.plan_replacements(doc_of(READ), replacements)
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    fakes["docs"].answers["update_doc"] = done(len(plan.requests))
+    got = json.loads(sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements)))
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", **plan.result}
+    assert got["note"].startswith(doc_edits.MIXED)
+
+
+@pytest.mark.parametrize("case", [case for case in CASES if case not in IMAGES])
+def test_a_document_shared_outside_names_its_people(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    fakes["drive"].files[DOC_ID] = dict(SHARED_OUTSIDE, id=DOC_ID, mimeType=GOOGLE_DOC)
+    set_answers(fakes, case)
+    got = json.loads(sdk(tool, arguments))
+    assert got["outside"] == server.OUTSIDE_SHARED.format(who=EVERYONE)
+    assert fakes["drive"].calls == [details_call(DOC_ID), people_call(DOC_ID)]
+
+
+def test_an_image_in_a_document_shared_outside_names_its_people(served, fakes):
+    fakes["drive"].files[DOC_ID] = [plain(DOC, id=DOC_ID, title=TITLE),
+                                    dict(SHARED_OUTSIDE, id=DOC_ID, title=TITLE, mimeType=GOOGLE_DOC)]
+    set_answers(fakes, "add_image_to_doc")
+    got = json.loads(sdk("add_image_to_doc", CASES["add_image_to_doc"][1]))
+    assert got["outside"] == server.OUTSIDE_SHARED.format(who=EVERYONE)
+
+
+# ── A write Google did not confirm, or never took ──────────────────────────────────────────────
+
+def not_confirmed(case: str, words: str) -> str:
+    _, _, plan, what = CASES[case]
+    return f"Not confirmed: {what}.{words} {CHECK.format(look=LOOK)}" + (TWICE if plan else "")
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_stale_revision_is_not_confirmed_in_googles_words_and_sent_once(served, fakes, case):
+    set_answers(fakes, case, receipt=GoogleToolError(STALE))
+    assert str(failing(case)) == not_confirmed(case, f" Google said: {STALE}")
+    assert fakes["docs"].calls == docs_calls_of(case, write_call(case))
+    assert fakes["drive"].calls == drive_before(case)
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_batch_refused_in_an_ordinary_answer_is_not_confirmed_in_googles_words(served, fakes, case):
+    set_answers(fakes, case, receipt=copy.deepcopy(REFUSED))
+    words = " ".join(REFUSED["replies"][0]["errors"])
+    assert str(failing(case)) == not_confirmed(case, f" Google said: {words}")
+    assert fakes["docs"].calls == docs_calls_of(case, write_call(case))
+
+
+# Answers that are no receipt of the batch: (the answer, from the receipt the batch would get).
+NO_RECEIPTS = {
+    "nothing": lambda receipt: {},
+    "text": lambda receipt: {"text": "not data"},
+    "no revision": lambda receipt: {"replies": receipt["replies"]},
+    "an empty revision": lambda receipt: {**receipt, "writeControl": {"requiredRevisionId": ""}},
+    "a reply too few": lambda receipt: {**receipt, "replies": [{
+        **receipt["replies"][0], "api_replies": receipt["replies"][0]["api_replies"][1:]}]},
+    "no errors list": lambda receipt: {**receipt, "replies": [{"api_replies": receipt["replies"][0]["api_replies"]}]},
+}
+
+
+@pytest.mark.parametrize("answer", list(NO_RECEIPTS))
+@pytest.mark.parametrize("case", list(CASES))
+def test_an_answer_that_is_no_receipt_is_not_confirmed_and_sent_once(served, fakes, case, answer):
+    set_answers(fakes, case, receipt=NO_RECEIPTS[answer](done(len(requests_of(case)))))
+    assert str(failing(case)) == not_confirmed(case, NO_ANSWER)
+    assert fakes["docs"].calls == docs_calls_of(case, write_call(case))
+    assert fakes["drive"].calls == drive_before(case)
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_a_write_google_never_took_is_not_done(served, fakes, case):
+    set_answers(fakes, case, receipt=GoogleUnavailable("Google did not answer."))
+    assert str(failing(case)) == f"Not done: {CASES[case][3]}. Google did not answer."
+    assert fakes["docs"].calls == docs_calls_of(case, write_call(case))
+
+
+# ── What the plugin does not send ───────────────────────────────────────────────────────────────
+
+def update_doc_calls(fakes) -> list:
+    return [call for call in fakes["docs"].calls if call[0] == "update_doc"]
+
+
+# A write that stops before it is sent: (the case, the arguments changed, the refusal after "Not done: ").
+PLAN_REFUSALS = {
+    "a passage not there": ("replace_in_doc", dict(replacements=[{"old_text": "Nowhere", "new_text": "x"}]),
+                            "Replacement 1: " + doc_edits.NOT_FOUND.format(text='"Nowhere"') + doc_edits.NOTHING),
+    "a passage in several places": ("replace_in_doc", dict(replacements=[{"old_text": "o", "new_text": "0"}]), None),
+    "a style there is not": ("add_to_doc", dict(paragraphs=[{"text": "x", "style": "quote"}]),
+                             "Paragraph 1: " + doc_edits.NO_SUCH_STYLE.format(style="quote",
+                                                                              styles=", ".join(doc_edits.STYLES))),
+    "no place": ("add_to_doc", dict(after_text=None, at_end=False), doc_edits.SAY_WHERE),
+    "an address that is not https": ("add_image_to_doc", dict(image_url="http://example.org/a.png"),
+                                     doc_edits.OPEN_ADDRESS),
+    "an image there is not": ("add_image_to_doc, replacing", dict(replaces="kix.nope"),
+                              doc_edits.NO_SUCH_IMAGE.format(image="kix.nope", images=IMAGE_ID)),
+}
+
+
+@pytest.mark.parametrize("refusal", list(PLAN_REFUSALS))
+def test_a_plan_refused_sends_no_write(served, fakes, refusal):
+    case, changed, said = PLAN_REFUSALS[refusal]
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case)
+    text = sdk_error(tool, {**arguments, **changed})
+    assert text.startswith("Not done: ")
+    if said:
+        assert text == f"Not done: {said}"
+    assert update_doc_calls(fakes) == [] and fakes["docs"].calls == [READ_CALL]
+
+
+# An image that is not the one approved: (Drive's details changed, the refusal after "Not done: ").
+NOT_APPROVED = {
+    "renamed since": ({"title": "stage3-final"},
+                      server.TITLE_CHANGED.format(title="stage3-final", nothing="nothing was added")),
+    "in the bin": ({"trashed": True}, server.IN_THE_BIN.format(nothing="nothing was added")),
+}
+
+
+@pytest.mark.parametrize("case", IMAGES)
+@pytest.mark.parametrize("change", list(NOT_APPROVED))
+def test_an_image_for_a_document_that_is_not_the_one_approved_is_not_sent(served, fakes, case, change):
+    now, said = NOT_APPROVED[change]
+    fakes["drive"].files[DOC_ID].update(now)
+    set_answers(fakes, case)
+    assert sdk_error("add_image_to_doc", CASES[case][1]) == f"Not done: {said}"
+    assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
+
+
+@pytest.mark.parametrize("case", PLANNED)
+def test_an_expired_sign_in_at_the_read_sends_no_write(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    fakes["docs"].answers["read_doc"] = GoogleSignInNeeded("Sign in again: setup_google_drive.")
+    assert sdk_error(tool, arguments) == "Not done: Sign in again: setup_google_drive."
+    assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
+
+
+def test_a_replaced_image_keeps_its_place_and_its_size(served, fakes):
+    for changed in (dict(at_end=True), dict(after_text="Body after."), dict(before_text="Body after."),
+                    dict(width=100.0), dict(height=50.0)):
+        arguments = {**CASES["add_image_to_doc, replacing"][1], **changed}
+        assert sdk_error("add_image_to_doc", arguments) == f"Not done: {docs_tools.REPLACES_ALONE}"
+    assert no_calls(fakes)
+
+
+def test_tied_to_the_revision_of_its_read_even_when_the_document_moved_on(served, fakes):
+    """The second call plans on its own read, and its write carries that read's revision."""
+    moved = copy.deepcopy(READ)
+    moved["content"]["revisionId"] = "rev-2"
+    fakes["docs"].answers["read_doc"] = [copy.deepcopy(READ), moved]
+    fakes["docs"].answers["update_doc"] = [GoogleToolError(STALE), done(len(requests_of("replace_in_doc")))]
+    arguments = CASES["replace_in_doc"][1]
+    sdk_error("replace_in_doc", arguments)
+    sdk("replace_in_doc", arguments)
+    assert update_doc_calls(fakes) == [write_call("replace_in_doc"), write_call("replace_in_doc", "rev-2")]
+
+
+# The recorded request of raw 174: text with a private-use character and a control character, which Google drops
+# without a word (LC 174, 175).
+RAW_174 = [{"insertText": {"location": {"index": 170, "tabId": TAB}, "text": "[AB\u0007C\u000bD\tE]"}}]
+
+
+def carrying(kind: str, text: str) -> dict:
+    """A request of `kind` whose new text is `text`, naming its tab."""
+    return {"insertText": {"insertText": {"location": {"index": 1, "tabId": TAB}, "text": text}},
+            "replaceAllText": {"replaceAllText": {"containsText": {"text": "x", "matchCase": True},
+                                                  "replaceText": text, "tabsCriteria": {"tabIds": [TAB]}}},
+            "replaceNamedRangeContent": {"replaceNamedRangeContent": {"namedRangeName": "n", "text": text,
+                                                                      "tabsCriteria": {"tabIds": [TAB]}}}}[kind]
+
+
+def refused_update(fakes, requests: list) -> str:
+    said = sdk_error("update_doc", dict(documentId=DOC_ID, requests=requests, revision=REVISION))
+    assert no_calls(fakes)
+    return said
+
+
+def test_the_recorded_text_google_would_cut_is_refused_and_not_sent(served, fakes):
+    assert refused_update(fakes, RAW_174) == (
+        "Not done: " + doc_edits.LEFT_OUT.format(what="Request 1 (insertText)", code=0xF0A3))
+
+
+@pytest.mark.parametrize("character", ["", "\u0007"])
+@pytest.mark.parametrize("kind", ["insertText", "replaceAllText", "replaceNamedRangeContent"])
+def test_a_character_google_drops_is_refused_in_each_kind_that_carries_text(served, fakes, kind, character):
+    assert carrying(kind, "fine") != carrying(kind, character)
+    assert refused_update(fakes, [INSERT, carrying(kind, character)]) == (
+        "Not done: " + doc_edits.LEFT_OUT.format(what=f"Request 2 ({kind})", code=ord(character)))
+
+
+def test_a_request_that_does_not_name_its_tab_is_refused_and_not_sent(served, fakes):
+    unnamed = {"insertText": {"location": {"index": 1}, "text": "x"}}
+    assert refused_update(fakes, [INSERT, unnamed]) == "Not done: " + doc_edits.NAME_THE_TAB.format(
+        at=2, kind="insertText", path="location.tabId", what=doc_edits.FIRST_TAB)
+
+
+@pytest.mark.parametrize("requests, said", [
+    ([], raw_edits.NO_REQUESTS + raw_edits.NOTHING_SENT),
+    ([{"insertInlineImage": {"uri": URL, "location": {"index": 1, "tabId": TAB}}}],
+     "Request 1: " + raw_edits.NOT_SENT.format(kind="insertInlineImage", why=raw_edits.INSTEAD["docs"]
+                                               ["insertInlineImage"]) + raw_edits.NOTHING_SENT),
+    ([{"updateTextStyle": {**BOLD["updateTextStyle"], "fields": "*"}}],
+     raw_edits.NAME_THE_FIELDS.format(at=1, kind="updateTextStyle") + raw_edits.NOTHING_SENT),
+])
+def test_raw_requests_the_plugin_does_not_send_are_refused(served, fakes, requests, said):
+    assert refused_update(fakes, requests) == f"Not done: {said}"
+
+
+@pytest.mark.parametrize("tool, arguments, key", [
+    ("replace_in_doc", dict(documentId=DOC_ID, replacements=[{"old_text": "a", "new_text": "b", "every": True}]),
+     "every"),
+    ("add_to_doc", dict(documentId=DOC_ID, paragraphs=[{"text": "a", "style": "body", "level": 2}], at_end=True),
+     "level"),
+])
+def test_undeclared_keys_in_the_items_are_refused_before_anything(served, fakes, tool, arguments, key):
+    said = sdk_error(tool, arguments)
+    assert key in said and "Extra inputs are not permitted" in said
+    assert no_calls(fakes)
+
+
+def test_a_document_with_several_tabs_needs_the_tab_to_add_at_its_end(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(TWO_TABS)
+    document = TWO_TABS["content"]["documentId"]
+    said = sdk_error("add_to_doc", dict(documentId=document, paragraphs=[{"text": "x", "style": "body"}],
+                                        at_end=True))
+    assert said == "Not done: " + doc_edits.WHICH_TAB.format(tabs='"Tab 1" (t.0), "Tab two" (t.bik8xr9bwk1b)')
+    assert update_doc_calls(fakes) == []
+
+
+# ── read_doc ───────────────────────────────────────────────────────────────────────────────────
+
+def test_read_doc_lists_the_document_marked_and_answers_nobody(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+    assert "more" not in got and got["revision"] == REVISION
+    assert fakes["docs"].calls == [READ_CALL]
+    assert fakes["drive"].calls == [details_call(DOC_ID)] and fakes["sheets"].calls == []
+
+
+def test_read_doc_of_one_tab_with_styles(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(TWO_TABS)
+    document = TWO_TABS["content"]["documentId"]
+    got = json.loads(sdk("read_doc", dict(documentId=document, tabId="t.bik8xr9bwk1b", styles=True)))
+    assert got == {"content_origin": server.THIRD_PARTY,
+                   **doc_model.listing(doc_of(TWO_TABS), tab="t.bik8xr9bwk1b", styles=True)}
+    assert got["text"].startswith('=== tab "Tab two"')
+
+
+def test_a_word_file_is_read_and_said_not_to_be_editable_here(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    got = json.loads(sdk("read_doc", dict(documentId=WORD_ID)))
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(WORD)),
+                   "note": "This is a Word file: it can be read here but not edited in place."}
+    assert fakes["drive"].calls == [details_call(WORD_ID)]
+
+
+def test_a_long_document_comes_in_parts_of_one_revision(served, fakes, monkeypatch):
+    monkeypatch.setattr(doc_model, "LIMIT", 200)
+    fakes["docs"].answers["read_doc"] = [copy.deepcopy(READ), copy.deepcopy(READ)]
+    first = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
+    more = first["more"]
+    assert more["revision"] == REVISION and more["from_line"] > 0
+    second = json.loads(sdk("read_doc", dict(documentId=DOC_ID, from_line=more["from_line"],
+                                             revision=more["revision"])))
+    assert second == {"content_origin": server.THIRD_PARTY,
+                      **doc_model.listing(doc_of(READ), from_line=more["from_line"])}
+    assert fakes["docs"].calls == [READ_CALL, READ_CALL]
+    # The file's details belong to the first part only.
+    assert fakes["drive"].calls == [details_call(DOC_ID)]
+
+
+@pytest.mark.parametrize("revision", [None, "rev-0"])
+def test_reading_on_in_another_revision_is_refused(served, fakes, revision):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    arguments = dict(documentId=DOC_ID, from_line=3, **({"revision": revision} if revision else {}))
+    assert sdk_error("read_doc", arguments) == docs_tools.CHANGED == (
+        "The document has changed since the first part, so positions have moved. Read it again from the start.")
+    assert fakes["drive"].calls == []
+
+
+def test_an_unknown_tab_is_named_with_the_tabs_there_are(served, fakes):
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    assert sdk_error("read_doc", dict(documentId=DOC_ID, tabId="t.nope")) == doc_model.NO_SUCH_TAB.format(
+        tab="t.nope", tabs='"Tab 1" (t.0)')
+
+
+def test_a_read_google_asks_about_is_relayed_then_allowed_once(served, fakes):
+    """Guard 6: a read never answers Google's prompt; allow_reading answers that one read once."""
+    google = {"documentId": DOC_ID}
+    fakes["docs"].answers["read_doc"] = [ConfirmationRequired("read_doc", google, ["ALLOW_ONCE", "DENY_ONCE"],
+                                                              "Google asks first."), copy.deepcopy(READ)]
+    relayed = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
+    assert relayed == {"status": "needs_permission", "message": server.NEEDS_PERMISSION, "tool": "read_doc",
+                       "arguments": {"documentId": DOC_ID, "styles": False, "from_line": 0}}
+    assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
+
+    got = json.loads(sdk("allow_reading", dict(tool=relayed["tool"], arguments=relayed["arguments"])))
+    assert fakes["docs"].calls == [READ_CALL, ("read_doc", google, "once")]
+    assert fakes["drive"].calls == [(*details_call(DOC_ID)[:2], "once")]
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+
+
+def test_the_writes_never_answer_google_at_their_read(served, fakes):
+    for case in PLANNED:
+        set_answers(fakes, case)
+        sdk(CASES[case][0], CASES[case][1])
+    assert {call[2] for call in fakes["docs"].calls if call[0] == "read_doc"} == {"none"}
+
+
+# ── Descriptions and the card ──────────────────────────────────────────────────────────────────
+
+TOOLS = ("read_doc", "replace_in_doc", "add_to_doc", "add_image_to_doc", "update_doc")
+WRITERS = ("replace_in_doc", "add_to_doc", "add_image_to_doc", "update_doc")
+
+
+def descriptions() -> dict:
+    return {tool.name: tool for tool in run(server.mcp.list_tools)}
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_each_tool_is_described_in_its_own_words_first(tool):
+    served = descriptions()[tool]
+    own = inspect.cleandoc(getattr(docs_tools, tool).own_doc if tool in ("read_doc", "update_doc")
+                           else getattr(docs_tools, tool).__doc__)
+    assert own and served.description.startswith(own) and len(served.description) <= server.DESCRIPTION_LIMIT
+    if tool in ("read_doc", "update_doc"):
+        assert served.description == f"{own} {google_args.DESCRIPTIONS[tool]}"
+    else:
+        assert served.description == own
+    assert server.TOOLS[tool] is getattr(docs_tools, tool)
+
+
+@pytest.mark.parametrize("tool", WRITERS)
+def test_each_write_says_what_its_two_errors_mean(tool):
+    own = descriptions()[tool].description
+    assert 'An error that begins "Not done:"' in own and 'One that begins "Not confirmed:" may have' in own
+
+
+def test_update_doc_names_every_kind_and_its_rules():
+    own = inspect.cleandoc(docs_tools.update_doc.own_doc)
+    assert own.endswith("Kinds: " + ", ".join(raw_edits.ALLOWED["docs"]) + ".")
+    rules = own.split("Kinds: ")[0]
+    for fact in ("revision", "read_doc", "end of the document", "Index 0", "tabId", "tabsCriteria", "createHeader",
+                 "sectionBreakLocation", "merged cell", "*", "describe_edits"):
+        assert fact in rules, fact
+
+
+def test_add_to_doc_says_where_a_numbered_heading_gets_its_number():
+    own = inspect.cleandoc(docs_tools.add_to_doc.__doc__)
+    assert "between two headings" in own and "after the last" in own and "the result says so" in own
+
+
+def test_the_image_tool_is_behind_the_tap_and_its_card_names_the_address():
+    tool = descriptions()["add_image_to_doc"]
+    assert "Protected: requires the user's tap-approval." in tool.description
+    assert "fetches" in tool.description and "whole address" in tool.description
+    assert server.CARD_SUMMARIES["add_image_to_doc"] == 'Add the image at {image_url} to "{current_title}"'
+    assert {"documentId", "image_url", "current_title"} == set(tool.input_schema["required"])
+
+
+def test_read_doc_joins_the_reads_allow_reading_runs():
+    assert server._READERS["read_doc"] is docs_tools._read_listing
+
+
+def test_replace_in_doc_states_the_rules_an_agent_needs():
+    own = inspect.cleandoc(docs_tools.replace_in_doc.__doc__)
+    for fact in ("as listed", "within one paragraph", "occur once", "all: true", "smallest piece", "⟦ ⟧",
+                 "all are made, or none"):
+        assert fact in own, fact

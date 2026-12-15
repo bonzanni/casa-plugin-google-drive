@@ -11,7 +11,7 @@ DRIVE_TOOLS = {
     "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits",
     "add_comment_reply", "resolve_comment_thread"}
 SHEETS_TOOLS: set[str] = set()
-DOCS_TOOLS: set[str] = set()
+DOCS_TOOLS = {"read_doc", "replace_in_doc", "add_to_doc", "add_image_to_doc", "update_doc"}
 SERVED = DRIVE_TOOLS | SHEETS_TOOLS | DOCS_TOOLS
 NOT_SERVED = {"download_file_content", "request_access"}
 

@@ -37,6 +37,8 @@ DRIVE_CALLS = {
     "download_file": dict(fileId=FILE_ID),
     "send_file_to_chat": dict(fileId=FILE_ID),
     "allow_reading": dict(tool="get_file_metadata", arguments={"fileId": FILE_ID}),
+    # Docs
+    "read_doc": dict(documentId=FILE_ID),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data"}
 # The tools that ask neither Google nor the sign-in.
@@ -51,12 +53,21 @@ WRITE_CALLS = {
     "update_files": dict(items=[dict(fileId=FILE_ID, title="Renamed.md")]),
     "copy_file": dict(fileId=FILE_ID),
     "trash_file": dict(fileId=FILE_ID),
+    # Docs
+    "replace_in_doc": dict(documentId=FILE_ID, replacements=[dict(old_text="old", new_text="new")]),
+    "add_to_doc": dict(documentId=FILE_ID, paragraphs=[dict(text="New", style="body")], at_end=True),
+    "update_doc": dict(documentId=FILE_ID, requests=[{"insertText": {"location": {"index": 1, "tabId": "t.0"},
+                                                                     "text": "x"}}], revision="rev-1"),
 }
 # The two sharing tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_server_sharing.py.
+# And Docs' image tool, behind the tap too: tests/test_docs_tools.py.
 SHARE_CALLS = {
     "share_file": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects",
                        emailAddress="jo@example.org"),
     "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
+    # Docs
+    "add_image_to_doc": dict(documentId=FILE_ID, image_url="https://example.org/a.png", current_title="Notes.md",
+                             at_end=True),
 }
 # The two comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py.
 COMMENT_CALLS = {

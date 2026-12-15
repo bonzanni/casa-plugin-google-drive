@@ -1,0 +1,208 @@
+"""Google Docs' tools, served by the server module handed to `register` (Docs design 2 to 6a): read_doc under
+Google's name, the plugin's replace_in_doc and add_to_doc, add_image_to_doc behind the tap, and Google's update_doc.
+
+read_doc reads the whole document and lists it (`doc_model`); it never answers Google's prompt: when Google asks
+first, the result says how to ask the user (`allow_reading`, to which it is added). The three text tools read the
+document, plan their requests from that read (`doc_edits`) and send them once to Google's update_doc, tied to the
+revision read, so that a document changed in between is refused by Google instead of edited in the wrong place.
+update_doc sends the agent's own requests, held to the plugin's rules, tied to the revision it gives. Whatever stops a
+write before it is sent reads "Not done:"; a write is done only on its own receipt (`doc_edits.judge`), and only
+read_doc's result holds a revision.
+
+The tools reach the server only through `_app`, so that this module never imports it: run as a script, the server
+is `__main__`, and an import would build a second one."""
+from typing import Annotated
+
+from pydantic import ConfigDict, Field, with_config
+from typing_extensions import NotRequired, TypedDict
+
+import doc_edits
+import doc_model
+import raw_edits
+from drive_shape import GOOGLE_DOC
+from outcomes import NotConfirmed
+
+_app = None         # the server module, set by `register`
+
+# Where to look after a write that is not confirmed (server._finish's `look`), and what the three text tools add:
+# their requests, sent again, would apply again.
+LOOK_AT_DOC = "read the document: read_doc"
+TWICE = "Read the document first: sent again, the change could land twice."
+CHANGED = ("The document has changed since the first part, so positions have moved. Read it again from the"
+           " start.")
+WORD_FILE = "This is a Word file: it can be read here but not edited in place."
+REPLACES_ALONE = ("Give replaces without after_text, before_text, at_end, width and height: a replaced image keeps"
+                  " its place and its size.")
+NOTHING_ADDED = "nothing was added"
+
+_ERRORS = ' An error that begins "Not done:" {nothing}. One that begins "Not confirmed:" may have {done}.'
+
+
+@with_config(ConfigDict(extra="forbid"))
+class Replacement(TypedDict):
+    old_text: Annotated[str, Field(description="The passage as read_doc lists it, within one paragraph.")]
+    new_text: Annotated[str, Field(description="What takes its place; empty to delete it.")]
+    all: NotRequired[Annotated[bool, Field(description="true: every place it occurs; else it must occur once.")]]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class NewParagraph(TypedDict):
+    text: Annotated[str, Field(description="The paragraph's plain text, without a line break.")]
+    style: Annotated[str, Field(description="body, heading 1 to heading 6, bullet or numbered.")]
+
+
+D_DOCUMENT_ID = "The ID of the document, as read_doc and Drive's tools give it."
+D_TAB = "The ID of a tab, as read_doc lists it (t.0 is the first)."
+D_AFTER = "Add after the paragraph that holds this text, quoted as read_doc lists it; it must occur once."
+D_BEFORE = "Add before the paragraph that holds this text, quoted as read_doc lists it; it must occur once."
+D_AT_END = "true: add at the end of the body."
+D_TAB_TO_ADD = D_TAB + " Where to look for the text, or whose end; at_end needs it in a document with several tabs."
+
+
+# ── read_doc ───────────────────────────────────────────────────────────────────────────────────
+
+async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False, from_line: int = 0,
+                        revision: str | None = None, *, confirm: str) -> str:
+    """read_doc's call to Google and its listing, marked. A part after the first is refused unless the document is
+    still at the revision of the first; the first part says when the file is a Word file, from its details."""
+    answer = await _app._call("read_doc", {"documentId": documentId}, confirm=confirm, service="docs")
+    doc = doc_model.read(answer)
+    if from_line and revision != doc.revision:
+        raise ValueError(CHANGED)
+    result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
+    if not from_line and (await _app._facts(documentId, confirm=confirm)).mime_type != GOOGLE_DOC:
+        result["note"] = WORD_FILE
+    return _app._ok(_app._marked(result))
+
+
+async def read_doc(
+        documentId: str,
+        tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is listed.")] = None,
+        styles: Annotated[bool, Field(description=(
+            "true: also the font, size, weight, colour and spacing of each style in use, and the looks of the"
+            " text."))] = False,
+        from_line: Annotated[int, Field(description=(
+            "Where to read on, as more.from_line of the part before gave it; with its revision."))] = 0,
+        revision: Annotated[str | None, Field(description=(
+            "With from_line: more.revision of the part before."))] = None) -> str:
+    """Read a Google Doc, or a Word file, as a listing: per tab its body, then its headers, footers and footnotes, one line per paragraph as start-end [kind] text, with Google's positions (UTF-16 code units, the end excluded) and kinds such as body, heading 2, bullet, numbered; table cells are labelled by row and column; tables, section breaks and a table of contents have lines of their own. Marks in ⟦ ⟧ stand for what is not text: an image with its ID, a chip, a footnote mark, a page break, and text in a suggestion somebody still has to accept or reject. Quote text from here for replace_in_doc and add_to_doc. The positions and the revision are for update_doc and hold for this revision only. A long document comes in parts: more says how to read on. If Google asks the user first, the result says how: allow_reading."""
+    return await _app._read_or_relay("read_doc", _app._given(locals()))
+
+
+# ── The writes ─────────────────────────────────────────────────────────────────────────────────
+
+async def _write(documentId: str, requests: list, revision: str, *, what: str, show) -> str:
+    """The one write: Google's update_doc with these requests tied to `revision`, its prompt answered once, done on
+    its own receipt; then who can open the document when people outside the organisation can."""
+    arguments = {"documentId": documentId, "requests": requests, "writeControl": {"requiredRevisionId": revision}}
+    written = await _app._call_write("update_doc", arguments, service="docs", judge=doc_edits.judge(len(requests)))
+    return await _app._finish(written, what=what, target_id=documentId, show=show, look=LOOK_AT_DOC)
+
+
+async def _planned(documentId: str, plan_of, *, what: str, current_title: str = "") -> str:
+    """A text tool: the document read without answering Google, the plan made from that read and, for a tool behind
+    the tap, the title on the card checked; then the plan's requests written with the read's revision. Not
+    confirmed, it says to read before sending them again."""
+    with _app._nothing_sent():
+        _app._signin.require()
+        doc = doc_model.read(await _app._read("read_doc", {"documentId": documentId}, service="docs"))
+        plan = plan_of(doc)
+        if current_title:
+            await _app._titled(documentId, current_title, NOTHING_ADDED)
+    try:
+        return await _write(documentId, plan.requests, doc.revision, what=what, show=lambda receipt: plan.result)
+    except NotConfirmed as error:
+        raise NotConfirmed(f"{error} {TWICE}") from error
+
+
+async def replace_in_doc(
+        documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
+        replacements: Annotated[list[Replacement], Field(description="1 to 50 replacements, all done or none.")],
+        tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is searched.")] = None) -> str:
+    """Replace passages of a Google Doc named by their text. Read it with read_doc first and give old_text exactly as listed there (curly and straight quotes, and fixed and ordinary spaces, count as the same), within one paragraph; it must occur once in the whole document (or the tab named), else all: true changes every place. Give the smallest piece that changes: only the words that differ are touched, so the rest keeps its look, links and comments, and new words take the look of those they replace. Marks in ⟦ ⟧ in old_text must stand in new_text the same and in the same order; the things they stand for stay. An empty new_text deletes; when old_text is a whole paragraph, the paragraph goes too. A line break in new_text starts a new paragraph. Up to 50 replacements in one call: all are made, or none. The result gives the places changed and each changed paragraph as it now reads. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
+    return await _planned(documentId, lambda doc: doc_edits.plan_replacements(doc, replacements, tab=tabId or ""),
+                          what="Changing the text")
+
+
+async def add_to_doc(
+        documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
+        paragraphs: Annotated[list[NewParagraph], Field(description="1 to 100 paragraphs, in order.")],
+        after_text: Annotated[str | None, Field(description=D_AFTER)] = None,
+        before_text: Annotated[str | None, Field(description=D_BEFORE)] = None,
+        at_end: Annotated[bool, Field(description=D_AT_END)] = False,
+        tabId: Annotated[str | None, Field(description=D_TAB_TO_ADD)] = None) -> str:
+    """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. A heading placed between two headings of its kind that a list numbers gets its number; after the last one it does not, and the result says so. Text is plain: looks, links and tables are update_doc's. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
+    return await _planned(documentId, lambda doc: doc_edits.plan_paragraphs(
+        doc, paragraphs, after_text=after_text or "", before_text=before_text or "", at_end=at_end, tab=tabId or ""),
+        what="Adding the text")
+
+
+async def add_image_to_doc(
+        documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
+        image_url: Annotated[str, Field(description=(
+            "The full https address of the image, which opens without signing in. The approval card shows it."))],
+        current_title: Annotated[str, Field(description=(
+            "The document's title, exactly as read (read_doc or get_file_metadata). The approval card shows it, and"
+            " nothing is added if the title is now another."))],
+        after_text: Annotated[str | None, Field(description=D_AFTER)] = None,
+        before_text: Annotated[str | None, Field(description=D_BEFORE)] = None,
+        at_end: Annotated[bool, Field(description=D_AT_END)] = False,
+        replaces: Annotated[str | None, Field(description=(
+            "The ID of an image, as read_doc shows it (⟦image ...⟧): the new one takes its place and its size."
+            " Without after_text, before_text, at_end, width and height."))] = None,
+        width: Annotated[float | None, Field(description="A new image's width, in points.")] = None,
+        height: Annotated[float | None, Field(description="A new image's height, in points.")] = None,
+        tabId: Annotated[str | None, Field(description=D_TAB_TO_ADD)] = None) -> str:
+    """Add an image from a web address to a Google Doc, in a paragraph of its own after or before the paragraph that holds after_text or before_text, or at_end; or put it in the place of the image replaces names. Protected: requires the user's tap-approval. image_url is the full https address of an image that opens without signing in; Google fetches it the moment the change is sent. Put the whole address in your message before asking: the approval card may show only the site. Nothing is added unless the document still has current_title and is not in the bin. The result has status "done"; outside says who can open the document when people outside the organisation can. An error that begins "Not done:" added nothing. One that begins "Not confirmed:" may have added it: read the document before trying again, or it could be there twice."""
+    if replaces:
+        if after_text or before_text or at_end or width or height:
+            _app._refuse(REPLACES_ALONE)
+
+        def plan_of(doc):
+            return doc_edits.plan_image_swap(doc, image_url, replaces)
+    else:
+        def plan_of(doc):
+            return doc_edits.plan_image(doc, image_url, after_text=after_text or "", before_text=before_text or "",
+                                        at_end=at_end, tab=tabId or "", width=width or 0, height=height or 0)
+    return await _planned(documentId, plan_of, what="Replacing the image" if replaces else "Adding the image",
+                          current_title=current_title)
+
+
+async def update_doc(
+        documentId: str, requests: list[dict],
+        revision: Annotated[str, Field(description=(
+            "The revision of the read_doc the requests' positions come from."))]) -> str:
+    pairs = []      # each request as its kind and its object, once checked
+    with _app._nothing_sent():
+        pairs += doc_edits.check_edits(requests)
+        _app._signin.require()
+    return await _write(documentId, requests, revision, what="Editing the document",
+                        show=lambda receipt: doc_edits.edits_result(pairs, receipt))
+
+
+update_doc.__doc__ = (
+    "Edit a Google Doc with Google's own requests, for what the text tools cannot do: looks, tables, headers,"
+    " footers, footnotes, tabs, page set-up, deleting a section. revision comes from a fresh read_doc, and every"
+    " position from that same read: Google refuses the batch if the document changed since. Order the requests"
+    " from the end of the document to the start, so that none moves another's. Index 0 of the body is no place for"
+    " text: it starts at 1. Every request names its tab: tabId in its range, location or table, tabsCriteria for"
+    " replaceAllText, replaceNamedRangeContent and deleteNamedRange; and segmentId outside the body."
+    " createHeader and createFooter without sectionBreakLocation act on the first tab only; for another tab name its"
+    " section. deleteTableRow and deleteTableColumn at a merged cell delete every row or column it spans. Name the"
+    " fields you mean, never *: a field named without a value is cleared. describe_edits gives a kind's fields. The"
+    " result has Google's reply to each request; read_doc again before the next batch."
+    + _ERRORS.format(nothing="changed nothing", done="made the change: read the document before trying again")
+    + " Kinds: " + ", ".join(raw_edits.ALLOWED["docs"]) + ".")
+
+
+def register(app) -> None:
+    """Serve the five tools from the server module `app`: read_doc and update_doc described as Google's tools of the
+    same name, the other three in their own words; and let allow_reading run read_doc."""
+    global _app
+    _app = app
+    app._tool(app._google_described(read_doc))
+    app._tool(replace_in_doc)
+    app._tool(add_to_doc)
+    app._tool(add_image_to_doc)
+    app._tool(app._google_described(update_doc))
+    app._READERS["read_doc"] = _read_listing

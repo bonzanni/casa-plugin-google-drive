@@ -6,6 +6,7 @@ import inspect
 import mimetypes
 import os
 import secrets
+import sys
 import tempfile
 from pathlib import Path
 from typing import Annotated, Callable, Literal, NamedTuple
@@ -21,6 +22,7 @@ from casa_google_signin import ConfirmationRequired, GoogleMcp, PluginConfig, Si
 import casa_handoff
 import chat_kinds
 import content
+import docs_tools
 import drive_shape
 import outcomes
 import raw_edits
@@ -1200,6 +1202,7 @@ CARD_SUMMARIES = {
     "share_file_by_link": ('Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
                            ' as {role}'),
     "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+    "add_image_to_doc": 'Add the image at {image_url} to "{current_title}"',
     "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
     "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
 }
@@ -1341,6 +1344,9 @@ async def resolve_comment_thread(
     what = "Resolving the comment thread" if operation == "RESOLVE" else "Reopening the comment thread"
     return await _finish(await _call_write("resolve_comment_thread", arguments), what=what, target_id=fileId,
                          look=LOOK_AT_COMMENTS)
+
+
+docs_tools.register(sys.modules[__name__])
 
 
 def main() -> None:

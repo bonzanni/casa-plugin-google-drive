@@ -14,6 +14,7 @@ import server
 from drive_config import CONFIG, SERVICES
 from helpers import run
 from outcomes import NotConfirmed, Outcome, Written
+from test_server_reads import DRIVE_READERS
 
 # The library's own fake Google MCP server (a real local endpoint) and its stand-in grant.
 from signin.test_signin_google_mcp import Grant, _servers, endpoint, google  # noqa: F401
@@ -184,7 +185,9 @@ def test_an_api_that_is_off_is_passed_on_in_googles_words(served, fakes):
 def test_a_reader_added_to_the_table_is_named_in_the_refusal(served, monkeypatch):
     async def get_values(spreadsheetId: str, *, confirm: str) -> str:
         return ""
-    monkeypatch.setitem(server._READERS, "get_values", get_values)
+    # Drive's readers and this one: the stages' own readers are named by their own tests.
+    monkeypatch.setattr(server, "_READERS", {**{name: server._READERS[name] for name in DRIVE_READERS},
+                                             "get_values": get_values})
     with pytest.raises(ValueError) as refused:
         run(server.allow_reading, tool="search_files", arguments={})
     assert str(refused.value) == (
