@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 import raw_edits
 from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, PS, TS, Doc, NoSuchTab, Paragraph, Unit,
-                       title_of)
+                       own_text, title_of)
 from outcomes import Judge
 
 MOST = 50           # replacements in one call
@@ -44,7 +44,7 @@ SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
 _NO_MORE = "; where there are no more words, use update_doc with the position read_doc gives."
 MORE_WORDS = "Give more of the words around it" + _NO_MORE
 MORE_WORDS_FOR_IMAGE = ("Give more of the words around it; where there are no more words, give at_index: the position"
-                        " at which read_doc lists the paragraph.")
+                        " at which read_doc lists the paragraph, and segment for one in a header or footer.")
 MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one" + _NO_MORE
 CUTS_A_MARK = ("{text} cuts through {mark}, which stands for something that is not text: quote it whole, with ⟦ and"
                " ⟧.")
@@ -57,6 +57,8 @@ MARKS_DIFFER = ("The marks in ⟦ ⟧ stand for things that are not text. new_te
 SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject."
 SAME = "old_text and new_text: they are the same."
 LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X}. Use an ordinary one."
+LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
+LEFT = "{text}: {count} more are inside {marks}, left as they are."
 MIXED = "The words replaced did not all look the same; the new text has the look of the first one."
 
 HOW_MANY_PARAGRAPHS = f"Give 1 to {MOST_PARAGRAPHS} paragraphs."
@@ -65,9 +67,11 @@ LEADING_TAB = "it starts with a tab; Google would make it a level."
 NO_SUCH_STYLE = 'there is no style "{style}" here. The styles: {styles}.'
 SAY_WHERE = "Say where: one of after_text, before_text or at_end."
 SAY_WHERE_FOR_IMAGE = "Say where: one of after_text, before_text, at_end or at_index."
-NOT_A_START = "No paragraph starts at {index}. Give the first number of its line in read_doc."
-SEVERAL_START = ("Several paragraphs start at {index}:\n{places}\nName the place by its text instead: after_text or"
-                 " before_text.")
+NOT_A_START = "No paragraph of {part} starts at {index}. Give the first number of its line in read_doc."
+STARTS_ELSEWHERE = "No paragraph of the body starts at {index}. One does in {parts}: give that ID as segment."
+NO_SUCH_SEGMENT = ('There is no header or footer "{segment}" here. Those there are: {parts}. Leave segment out for the'
+                   " body.")
+SEGMENT_ALONE = "segment goes with at_index alone."
 NO_IMAGE_IN_FOOTNOTE = "Google puts no image into a footnote."
 WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
 END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
@@ -140,6 +144,7 @@ class Match:
     first: int
     last: int
     cut: str = ""       # a mark that the text looked for begins or ends inside: a place in the listing, not a passage
+    ours: bool = False  # it does so in the listing's own words or an ID, not in text of the document
 
 
 @dataclass(frozen=True)
@@ -248,9 +253,10 @@ def _and_more(named: list, count: int) -> list:
 
 def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str = MORE_WORDS) -> list[Match]:
     """Where `text` stands in the document (or in the tab) as the listing shows it, within one paragraph and between
-    whole characters. It has to be there once, unless `every`; then its places may not overlap. A place that cuts
-    through a mark counts, as the reader of the listing sees it, and is none to change. `advice`: what the refusal of
-    a text with several places says to do."""
+    whole characters. It has to be there once, unless `every`; then its places may not overlap. A place inside a mark
+    counts where it is the document's own text, such as a date's, but is none to change: with `every` it is given too,
+    as `cut`. The listing's own words and IDs do not count. `advice`: what the refusal of a text with several places
+    says to do."""
     if tab:
         _check_tab(doc, tab)
     wanted, matches = text.translate(_ALIKE), []
@@ -259,14 +265,15 @@ def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str
             matches += _matches(paragraph, wanted)
     if not matches:
         raise DocRefused(NOT_FOUND.format(text=_quoted(text)))
+    cut, matches = matches[0].cut, [match for match in matches if not match.ours]
     if not every and len(matches) > 1:
         places = _and_more([_place(doc, match) for match in matches[:PLACES]], len(matches))
         raise DocRefused(SEVERAL.format(text=_quoted(text), count=len(matches),
                                         places="\n".join(f"- {place}" for place in places), advice=advice))
-    cut, matches = matches[0].cut, [match for match in matches if not match.cut]
-    if not matches:
-        raise DocRefused(CUTS_A_MARK.format(text=_quoted(text), mark=cut))
-    if any(one.paragraph is other.paragraph and other.first < one.last for one, other in pairwise(matches)):
+    passages = [match for match in matches if not match.cut]
+    if not passages:
+        raise DocRefused(CUTS_A_MARK.format(text=_quoted(text), mark=matches[0].cut if matches else cut))
+    if any(one.paragraph is other.paragraph and other.first < one.last for one, other in pairwise(passages)):
         raise DocRefused(PLACES_OVERLAP.format(text=_quoted(text)))
     return matches
 
@@ -294,10 +301,11 @@ def _matches(paragraph: Paragraph, wanted: str) -> list[Match]:
     while start >= 0:
         end = start + len(wanted)
         if (start in bounds or start in inside) and (end in bounds or end in inside):
-            cut = next((shown[inside[place]] for place in (start, end) if place in inside), "")
+            cuts = [(shown[inside[place]], place - offsets[inside[place]]) for place in (start, end) if place in inside]
+            ours = not all(own_text(mark)[0] <= at <= own_text(mark)[1] for mark, at in cuts)
             first = bounds[start] if start in bounds else inside[start]
             last = bounds[end] if end in bounds else inside[end] + 1
-            matches.append(Match(paragraph, first, last, cut))
+            matches.append(Match(paragraph, first, last, cuts[0][0] if cuts else "", ours))
         start = listed.find(wanted, start + 1)
     return matches
 
@@ -334,22 +342,28 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> P
     changes none, and is refused only when nothing else changes either."""
     if not 1 <= len(replacements) <= MOST:
         raise DocRefused(HOW_MANY + NOTHING)
-    taken, edits, places_changed = {}, [], 0
+    taken, edits, notes, places_changed = {}, [], [], 0
     for number, replacement in enumerate(replacements, 1):
         try:
-            per_place = _replace(doc, replacement, tab, taken, number)
+            per_place, left = _replace(doc, replacement, tab, taken, number)
         except DocRefused as refused:
             raise DocRefused(f"Replacement {number}: {refused}{NOTHING}") from None
         places_changed += sum(1 for place in per_place if place)
         edits += [edit for place in per_place for edit in place]
+        if left:
+            marks = list(dict.fromkeys(match.cut for match in left))
+            notes.append((LEFT_ONE if len(left) == 1 else LEFT).format(
+                text=_quoted(replacement["old_text"]), count=len(left),
+                marks=", ".join(_and_more(marks[:PLACES], len(marks)))))
     if not edits:
         raise DocRefused(f"Replacement 1: {SAME}{NOTHING}")
-    return Plan(_in_order(doc, edits), {"places_changed": places_changed, **_result(doc, edits)})
+    return Plan(_in_order(doc, edits), {"places_changed": places_changed, **_result(doc, edits, notes)})
 
 
-def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int) -> list[list[_Edit]]:
-    """One replacement's edits, place by place. `taken`: per paragraph the passages of the replacements before it,
-    each after its replacement's number; this one's are added."""
+def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
+             number: int) -> tuple[list[list[_Edit]], list[Match]]:
+    """One replacement's edits, place by place, and the places that stay because they are inside a mark. `taken`: per
+    paragraph the passages of the replacements before it, each after its replacement's number; this one's are added."""
     old_text, new_text = replacement["old_text"], replacement["new_text"]
     if not old_text:
         raise DocRefused(NO_OLD_TEXT)
@@ -357,14 +371,15 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int) ->
         raise DocRefused(ONE_PARAGRAPH)
     if old_text == new_text:
         raise DocRefused(SAME)
-    matches = find(doc, old_text, tab=tab, every=replacement.get("all", False), advice=MORE_WORDS_OR_ALL)
+    found = find(doc, old_text, tab=tab, every=replacement.get("all", False), advice=MORE_WORDS_OR_ALL)
+    matches = [match for match in found if not match.cut]
     for match in matches:
         for other, first, last in taken.get(_key(match.paragraph), []):
             if first < match.last and match.first < last:
                 raise DocRefused(OVERLAP.format(text=_quoted(old_text), other=other))
     for match in matches:
         taken.setdefault(_key(match.paragraph), []).append((number, match.first, match.last))
-    return [_edits(match, old_text, new_text) for match in matches]
+    return [_edits(match, old_text, new_text) for match in matches], [match for match in found if match.cut]
 
 
 def _key(paragraph: Paragraph) -> tuple:
@@ -655,9 +670,9 @@ def _requests(edit: _Edit) -> list[dict]:
 
 # --- what the result says ---
 
-def _result(doc: Doc, edits: list[_Edit]) -> dict:
-    """Each changed paragraph as it reads after all edits, in document order, and where words of several looks were
-    replaced."""
+def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
+    """Each changed paragraph as it reads after all edits, in document order, and as a note these and where words of
+    several looks were replaced."""
     by_paragraph = {}
     for edit in edits:
         by_paragraph.setdefault(_key(edit.paragraph), []).append(edit)
@@ -671,8 +686,8 @@ def _result(doc: Doc, edits: list[_Edit]) -> dict:
                 mixed.append(_quoted(reads))
     result = {"changed": _up_to_limit(changed)}
     if mixed:
-        result["note"] = f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}"
-    return result
+        notes = [*notes, f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}"]
+    return {**result, "note": " ".join(notes)} if notes else result
 
 
 def _reads(paragraph: Paragraph, edits: list[_Edit]) -> str:
@@ -720,22 +735,27 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
 
 
 def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "", at_end: bool = False,
-               at_index: int | None = None, tab: str = "", width: float = 0, height: float = 0) -> Plan:
+               at_index: int | None = None, segment: str = "", tab: str = "", width: float = 0,
+               height: float = 0) -> Plan:
     """The requests that add an image in a paragraph of its own, placed as body text is, or, with `at_index`, in the
-    empty paragraph that starts there; `width` and `height` in points, 0 for one not given."""
+    empty paragraph that starts there. `segment`: the ID of the header or footer whose position `at_index` is, "" for
+    the body. `width` and `height` in points, 0 for one not given."""
     _check_address(url)
     if [bool(after_text), bool(before_text), bool(at_end), at_index is not None].count(True) != 1:
         raise DocRefused(SAY_WHERE_FOR_IMAGE)
+    if segment and at_index is None:
+        raise DocRefused(SEGMENT_ALONE)
     new = [("body", "")]
     if at_index is None:
         (group,), where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS_FOR_IMAGE)
     else:
-        paragraph = _starting_at(doc, at_index, tab)
+        paragraph = _starting_at(doc, at_index, segment, tab)
         if paragraph.units:
             (group,), where = _beside(doc, paragraph, new, after=True)
         else:
             _check_end(paragraph)
             group, where = _Group(paragraph, "into", []), f"in the empty paragraph at {at_index}"
+            where += f" of {_segment_kinds(doc)[segment]} {segment}" if segment else ""
     size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))
             if points}
     image = {"uri": url, "location": {"index": group.start, **_segment(group.carrier)},
@@ -744,21 +764,23 @@ def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "
     return Plan([*requests, {"insertInlineImage": image}], {"added": 1, "where": where})
 
 
-def _starting_at(doc: Doc, index: int, tab: str) -> Paragraph:
-    """The one paragraph of the tab that starts at a position and can take an image. Every header and footer counts
-    its positions for itself."""
-    tab = _one_tab(doc, tab)
-    kinds = _segment_kinds(doc)
-    found = [each for each in doc.paragraphs if each.tab == tab and each.start == index]
-    if not found:
-        raise DocRefused(NOT_A_START.format(index=index))
-    found = [each for each in found if kinds.get(each.segment) != "footnote"]
-    if not found:
+def _starting_at(doc: Doc, index: int, segment: str, tab: str) -> Paragraph:
+    """The paragraph of the tab's body, or of this header or footer of it, that starts at a position. Each of them
+    counts its positions for itself."""
+    tab, kinds = _one_tab(doc, tab), _segment_kinds(doc)
+    paragraphs = [each for each in doc.paragraphs if each.tab == tab]
+    named = {each.segment: f"{kinds[each.segment]} {each.segment}" for each in paragraphs if each.segment}
+    parts = {one: name for one, name in named.items() if kinds[one] != "footnote"}
+    if segment in named and segment not in parts:
         raise DocRefused(NO_IMAGE_IN_FOOTNOTE)
-    if len(found) > 1:
-        places = "\n".join(f"- {_place(doc, Match(each, 0, len(each.units)))}" for each in found)
-        raise DocRefused(SEVERAL_START.format(index=index, places=places))
-    return found[0]
+    if segment and segment not in parts:
+        raise DocRefused(NO_SUCH_SEGMENT.format(segment=segment, parts=", ".join(parts.values()) or "none"))
+    starting = {each.segment: each for each in paragraphs if each.start == index}
+    if segment not in starting:
+        elsewhere = ", ".join(parts[one] for one in starting if one in parts)
+        raise DocRefused(STARTS_ELSEWHERE.format(index=index, parts=elsewhere) if elsewhere and not segment else
+                         NOT_A_START.format(index=index, part=parts.get(segment, "the body")))
+    return starting[segment]
 
 
 def plan_image_swap(doc: Doc, url: str, image_id: str) -> Plan:

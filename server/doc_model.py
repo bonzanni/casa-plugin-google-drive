@@ -177,6 +177,13 @@ def _mark(kind: str, inner: dict) -> str:
     return f"⟦{_WORDS.get(kind, kind)}⟧"
 
 
+def own_text(mark: str) -> tuple[int, int]:
+    """Where in a mark the document's own text stands: a person, a link's title, a date. The rest of a mark is this
+    listing's words, or an ID; one with nothing else gives (0, 0)."""
+    opening = next((words for words in ("⟦person: ", "⟦link: ", "⟦date: ") if mark.startswith(words)), "")
+    return (len(opening), len(mark) - 1) if opening else (0, 0)
+
+
 def _kind(element: dict) -> str:
     """A paragraph element's kind: its one key besides the positions, such as "textRun" or "person"."""
     return next((key for key in element if key not in ("startIndex", "endIndex")), "")

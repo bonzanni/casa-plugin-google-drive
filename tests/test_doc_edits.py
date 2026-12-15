@@ -25,6 +25,7 @@ BOLD, ITALIC = {"bold": True}, {"italic": True}
 LINKED = {"bold": True, "underline": True, "foregroundColor": {"color": {"rgbColor": {"blue": 0.8}}},
           "link": {"url": "https://a.example/"}}
 BREAK = "⟦line break⟧"
+PAGE_BREAK = {"pageBreak": {"textStyle": {}}, "_length": 1}
 SKIN, FLAG, OTHER_FLAG = "👍🏽", "🇳🇱", "🇩🇪"
 BLACK_FLAG = "\U0001F3F4"
 ENGLAND = BLACK_FLAG + "".join(chr(0xE0000 + ord(letter)) for letter in "gbeng") + "\U000E007F"
@@ -80,9 +81,9 @@ RECORDED = json.loads((FIXTURES / "docs_recorded_edits.json").read_text())
 
 
 def recorded_shape(answer):
-    """`shape`, the IDs that Google makes up left out: the one image's, the new headings' (281, 324), and each list's,
+    """`shape`, the IDs that Google makes up left out: the images', the new headings' (281, 324), and each list's,
     numbered as it comes."""
-    words = json.dumps(shape(answer)).replace("kix.ef7lz2kmc0au", "ID").replace("kix.image-1", "ID")
+    words = re.sub(r"(image )kix\.[\w-]+", r"\1ID", json.dumps(shape(answer)))
     for made_up in ("h.ot9m3p5w8sxj", "h.5h25ege40y5z"):
         words = words.replace(f'"headingId": "{made_up}", ', "")
     list_ids = dict.fromkeys(each.list_id for each in dm.read(answer).paragraphs if each.list_id)
@@ -95,10 +96,16 @@ def recorded_shape(answer):
     ("177", "179", "180"), ("180", "181", "182"), ("182", "183", "184"), ("184", "185", "186"),
     ("186", "187", "188"), ("188", "189", "190"), ("190", "191", "192"),
     ("204", "205", "206"), ("206", "207", "208"), ("208", "209", "210"),
-    ("279", "280", "281"), ("318", "319", "320"), ("320", "321", "322"), ("322", "323", "324")])
+    ("279", "280", "281"), ("318", "319", "320"), ("320", "321", "322"), ("322", "323", "324"),
+    ("329", "330", "331"), ("331", "332", "333"), ("333", "334", "335"), ("335", "336", "337")])
 def test_the_model_of_googles_rules_does_what_google_did(before, requests, after):
     assert recorded_shape(applied(RECORDED[before], RECORDED[requests])) == recorded_shape(RECORDED[after])
     assert recorded_shape(RECORDED[before]) != recorded_shape(RECORDED[after])
+
+
+def test_google_took_this_plan_for_two_words_of_one_sentence():
+    plan = checked_plan(RECORDED["335"], change("A very bold word here.", "One very bold word there."))
+    assert plan.requests == RECORDED["336"]
 
 
 def at(start, end=None, **more):
@@ -494,15 +501,17 @@ def test_curly_and_straight_quotes_and_every_space_count_as_the_same():
     assert spans(dm.read(one(plain)), document) == [(0, len(plain))]
 
 
-def test_text_inside_a_mark_is_not_found():
+def test_text_inside_a_mark_is_no_passage():
     doc = dm.read(one(paragraph("a ", person("Jo"), "\x0bb")))
-    for part in ("Jo", "person", "⟦person", "line break", "Jo⟧"):
-        with pytest.raises(de.DocRefused):
+    for part, mark in (("Jo", "⟦person: Jo⟧"), ("person", "⟦person: Jo⟧"), ("⟦person", "⟦person: Jo⟧"),
+                       ("Jo⟧", "⟦person: Jo⟧"), ("a ⟦person: J", "⟦person: Jo⟧"), ("line break", BREAK)):
+        with pytest.raises(de.DocRefused) as refused:
             de.find(doc, part)
+        assert str(refused.value).startswith(f'"{part}" cuts through {mark}, which'), part
     assert spans(doc, f"⟦person: Jo⟧{BREAK}") == [(2, 4)]
 
 
-def test_a_text_is_counted_as_the_listing_shows_it():
+def test_a_text_is_counted_where_it_is_the_documents_own():
     """One place in a chip and one in the text are two, though only one of them can be meant."""
     before = one(paragraph("On ", date("Dec 15, 2026")), "Due Dec 15, 2026 today", paragraph("x ", person("Jo")))
     places = ('"Dec 15, 2026" occurs 2 times:\n- "On ⟦date: Dec 15, 2026⟧"\n- "Due Dec 15, 2026 today"\n'
@@ -511,11 +520,53 @@ def test_a_text_is_counted_as_the_listing_shows_it():
         de.plan_paragraphs(dm.read(before), new(("a", "body")), after_text="Dec 15, 2026")
     assert str(refused.value).startswith(places)
     assert places in refusal(before, change("Dec 15, 2026", "Dec 16, 2026"))
-    with pytest.raises(de.DocRefused, match="cuts through ⟦person: Jo⟧, which"):
-        de.plan_paragraphs(dm.read(before), new(("a", "body")), after_text="Jo")
     addition(before, new(("a", "body")), after_text="⟦person: Jo⟧")
-    assert checked_plan(before, change("Dec 15, 2026", "today", all=True)).result["changed"] == [
-        {"text": "Due today today"}]
+
+
+@pytest.mark.parametrize("mark, own", [
+    (date("1 May"), "1 May"), (person("Jo"), "Jo"), (person("Jo"), "o"), (rich_link("The plan"), "The plan")])
+def test_the_documents_own_text_in_a_mark_counts(mark, own):
+    assert f'"{own}" occurs 2 times' in refusal(one(paragraph("- ", mark), f"({own})"), change(own, "new"))
+
+
+@pytest.mark.parametrize("mark, ours", [
+    ("a\x0bb", "line"), ("a\x0bb", "break"), (image("kix.i"), "image"), (image("kix.i"), "kix.i"),
+    (image("kix.i"), "i"), (footnote("kix.n", 1), "footnote"), (footnote("kix.n", 1), "1"), (PAGE_BREAK, "page"),
+    (date("1 May"), "date"), (person("Jo"), "person"),
+    (person("Jo"), "person: J"), (rich_link("The plan"), "link"), (text("new", inserted="s.1"), "suggested"),
+    (text("\ue907"), "object")])
+def test_our_own_words_in_a_mark_are_not_the_documents(mark, ours):
+    before = one(paragraph("- ", mark), f"({ours})")
+    plan = checked_plan(before, change(ours, "word"))
+    assert plan.result == {"places_changed": 1, "changed": [{"text": "(word)"}]}
+    assert checked_plan(before, change(ours, "word", all=True)) == plan
+
+
+def test_with_all_the_places_inside_marks_are_counted():
+    before = one(paragraph("On ", date("1 May")), "Due 1 May", paragraph(person("1 May"), " and ", date("1 May")),
+                 paragraph("x ", person("Jo")), paragraph("Jo and ", text("a", bold=True), "b"), "tail")
+    assert checked_plan(before, change("1 May", "2 May", all=True)).result == {
+        "places_changed": 1, "changed": [{"text": "Due 2 May"}],
+        "note": '"1 May": 3 more are inside ⟦date: 1 May⟧, ⟦person: 1 May⟧, left as they are.'}
+    both = checked_plan(before, change("Jo", "Al", all=True), change("ab", "c", all=True), change("tail", "end"))
+    assert both.result["note"] == (
+        f'"Jo": 1 more is inside ⟦person: Jo⟧, left as it is. {de.MIXED} In: "Al and c"')
+    twice = checked_plan(one(paragraph(person("Jo Jo"), " Jo")), change("Jo", "Al", all=True)).result
+    assert twice["note"] == '"Jo": 2 more are inside ⟦person: Jo Jo⟧, left as they are.'
+    marks_alone = one(paragraph(person("Jo"), person("Jo")))
+    assert "cuts through ⟦person: Jo⟧" in refusal(marks_alone, change("Jo", "Al", all=True))
+
+
+def test_the_mark_to_quote_is_the_one_with_the_documents_own_text():
+    assert '"Jo" cuts through ⟦person: Jo⟧, which' in refusal(
+        one(paragraph(image("kix.Jo"), person("Jo"))), change("Jo", "Al"))
+
+
+def test_the_marks_named_stop_at_the_limit():
+    before = one("Jo", *(paragraph(person(f"Jo {number}")) for number in range(de.PLACES + 2)))
+    note = checked_plan(before, change("Jo", "Al", all=True)).result["note"]
+    assert note.startswith('"Jo": 12 more are inside ⟦person: Jo 0⟧, ')
+    assert note.endswith("⟦person: Jo 9⟧, and 2 more, left as they are.")
 
 
 def test_a_place_inside_a_mark_is_shown_with_the_whole_mark():
@@ -774,7 +825,7 @@ LOOKS = ({}, BOLD, ITALIC, {"bold": True, "fontSize": {"magnitude": 9, "unit": "
 SIGNS = (" ", " ", " ", "\u00a0", ",", ".", "“", "”", "’", "'", '"', "👍", SKIN, FLAG, OTHER_FLAG, ENGLAND, BLACK_FLAG,
          "\U0001F3F3\ufe0f\u200d\U0001F308", "\x0b")
 MARKS = {"⟦person: Jo⟧": person("Jo"), "⟦person: Li’s⟧": person("Li’s"), "⟦image kix.i⟧": image("kix.i"),
-         "⟦page break⟧": {"pageBreak": {"textStyle": {}}, "_length": 1}}
+         "⟦page break⟧": PAGE_BREAK}
 STRAIGHT = {"“": '"', "”": '"', "’": "'", "\u00a0": " "}
 PLACEHOLDER = "zz"
 STANDS_LAST = "(paragraph emptied; Google keeps the last paragraph, and one before a table or a break)"
@@ -1437,8 +1488,8 @@ ADDED = {
         one(paragraph(text("ab ", italic=True), text("long words", **LINKED), text("abc", italic=True), image("kix.i")),
             paragraph(text("New", bold=True)))),
     "the look of characters, not of things that are not text": (
-        one(paragraph(image("kix.i"), person("Jo"), text("cd", bold=True))), new(("New", "body")), {"after_text": "cd"},
-        one(paragraph(image("kix.i"), person("Jo"), text("cd", bold=True)), paragraph(text("New", bold=True)))),
+        one(paragraph(image("kix.i"), person("Jo"), text("a", bold=True))), new(("New", "body")), {"after_text": "a"},
+        one(paragraph(image("kix.i"), person("Jo"), text("a", bold=True)), paragraph(text("New", bold=True)))),
     "a paragraph of an image alone is no example": (
         one(paragraph(text("far", bold=True)), paragraph(image("kix.i"), **CENTRED), paragraph("Head", style="TITLE")),
         new(("New", "body")), {"before_text": "Head"},
@@ -2046,7 +2097,7 @@ def test_the_advice_for_an_image_names_the_position():
         de.plan_image(dm.read(one("x", "x")), PICTURE, after_text="x")
     assert str(refused.value) == (
         '"x" occurs 2 times:\n- "x"\n- "x"\nGive more of the words around it; where there are no more words, give'
-        " at_index: the position at which read_doc lists the paragraph.")
+        " at_index: the position at which read_doc lists the paragraph, and segment for one in a header or footer.")
 
 
 def image_at(answer, at_index, **kwargs):
@@ -2058,11 +2109,19 @@ HERE = paragraph(image("ID"))
 IN_CELL = paragraph("", style="HEADING_2", **CENTRED)
 
 
+@pytest.mark.parametrize("before, requests, at_index, segment, where", [
+    ("329", "330", 31, "", "in the empty paragraph at 31"),
+    ("331", "332", 0, "kix.773pu8fstbd0", "in the empty paragraph at 0 of header kix.773pu8fstbd0"),
+    ("333", "334", 0, "kix.ry7j26z2lt25", "in the empty paragraph at 0 of footer kix.ry7j26z2lt25")])
+def test_google_puts_an_image_into_an_empty_cell_header_and_footer(before, requests, at_index, segment, where):
+    plan = de.plan_image(dm.read(RECORDED[before]), PICTURE, at_index=at_index, segment=segment)
+    assert plan == de.Plan(RECORDED[requests], {"added": 1, "where": where})
+
+
 @pytest.mark.parametrize("before, at_index, after, where", [
     # after a paragraph, as after_text does, the second of two that read the same
     (one("x", "x", "y"), 3, one("x", "x", HERE, "y"), 'after "x"'),
     (one(item("one"), "y", lists=DASHES), 1, one(item("one"), HERE, "y", lists=DASHES), 'after "one"'),
-    (one("x", footers={"kix.f": ["foot"]}), 0, one("x", footers={"kix.f": ["foot", HERE]}), 'after "foot"'),
     (one("x", table(["c", "c"])), 9, one("x", table(["c", cell("c", HERE)])), 'after "c"'),
     # in an empty one, which stays as it is
     (one("x", table(["c", cell(IN_CELL)]), "y"), 9,
@@ -2076,24 +2135,56 @@ def test_an_image_at_a_position(before, at_index, after, where):
     assert plan.result == {"added": 1, "where": where}
 
 
+def test_an_image_at_a_position_of_a_header_or_footer():
+    """The same position in each: the body's without `segment`, else the one of the part that is named."""
+    def made_of(body=(), header=(), footer=()):
+        return one("x", "b", *body, headers={"kix.h": ["y", "h", *header]}, footers={"kix.f": ["yz", "", "f", *footer]},
+                   footnotes={"kix.n": ["y", "n"]})
+
+    for segment, at_index, after, where in (
+            ("", 3, made_of(body=[HERE]), 'after "b"'), ("kix.h", 2, made_of(header=[HERE]), 'after "h"')):
+        plan, left = image_at(made_of(), at_index, segment=segment)
+        assert left == json.loads(json.dumps(shape(after)))
+        assert plan.result == {"added": 1, "where": where}
+    plan, _ = image_at(made_of(), 3, segment="kix.f")
+    assert plan.requests == [{"insertInlineImage": {
+        "uri": PICTURE, "location": {"index": 3, "segmentId": "kix.f", "tabId": "t.0"}}}]
+
+
 def test_an_image_at_a_position_of_a_tab():
     before = made(tab("t.0", "One", "x", "y"), tab("t.1", "Two", "x", ""))
     plan, _ = image_at(before, 3, tab="t.1")
     assert plan.requests == [{"insertInlineImage": {"uri": PICTURE, "location": {"index": 3, "tabId": "t.1"}}}]
 
 
+NO_START = "No paragraph of {} starts at {}. Give the first number of its line in read_doc."
+PARTS = one("x", headers={"kix.h": ["head", "y"]}, footers={"kix.f": ["foots"]}, footnotes={"kix.n": ["note", "y"]})
+
+
 @pytest.mark.parametrize("answer, where, words", [
-    (one("xy", "z"), {"at_index": 2}, "No paragraph starts at 2. Give the first number of its line in read_doc."),
-    (one("x"), {"at_index": 0}, "No paragraph starts at 0. Give the first number of its line in read_doc."),
-    (one("x", table(["c"])), {"at_index": 3}, "No paragraph starts at 3. Give the first number of its line in"
-                                              " read_doc."),
+    (one("xy", "z"), {"at_index": 2}, NO_START.format("the body", 2)),
+    (one("x"), {"at_index": 0}, NO_START.format("the body", 0)),
+    (one("x", table(["c"])), {"at_index": 3}, NO_START.format("the body", 3)),
+    (one("x", footnotes={"kix.n": ["note"]}), {"at_index": 0}, NO_START.format("the body", 0)),
+    (PARTS, {"at_index": 0},
+     "No paragraph of the body starts at 0. One does in header kix.h, footer kix.f: give that ID as segment."),
+    (PARTS, {"at_index": 5},
+     "No paragraph of the body starts at 5. One does in header kix.h: give that ID as segment."),
+    (PARTS, {"at_index": 5, "segment": "kix.f"}, NO_START.format("footer kix.f", 5)),
+    (PARTS, {"at_index": 1, "segment": "kix.h"}, NO_START.format("header kix.h", 1)),
+    (PARTS, {"at_index": 0, "segment": "kix.n"}, "Google puts no image into a footnote."),
+    (PARTS, {"at_index": 0, "segment": "kix.x"},
+     'There is no header or footer "kix.x" here. Those there are: header kix.h, footer kix.f. Leave segment out for the'
+     " body."),
+    (one("x"), {"at_index": 1, "segment": "body"},
+     'There is no header or footer "body" here. Those there are: none. Leave segment out for the body.'),
+    (made(tab("t.0", "One", "x"), tab("t.1", "Two", "x", headers={"kix.h": ["head"]})),
+     {"at_index": 0, "segment": "kix.h", "tab": "t.0"},
+     'There is no header or footer "kix.h" here. Those there are: none. Leave segment out for the body.'),
+    (PARTS, {"after_text": "head", "segment": "kix.h"}, "segment goes with at_index alone."),
     (made(tab("t.0", "One", "x"), tab("t.1", "Two", "x")), {"at_index": 1},
      'The document has several tabs; name the one to add to: "One" (t.0), "Two" (t.1).'),
     (one("x"), {"at_index": 1, "tab": "t.9"}, 'The document has no tab "t.9". Its tabs: "Tab 1" (t.0).'),
-    (one("x", footnotes={"kix.n": ["note"]}), {"at_index": 0}, "Google puts no image into a footnote."),
-    (one("x", headers={"kix.h": ["head"]}, footers={"kix.f": ["foot"]}), {"at_index": 0},
-     'Several paragraphs start at 0:\n- header: "head"\n- footer: "foot"\nName the place by its text instead:'
-     " after_text or before_text."),
     (one("x", paragraph("", text("\n", inserted="s.1"))), {"at_index": 3},
      'The end of the paragraph "⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
      " accept or reject."),
@@ -2105,11 +2196,6 @@ def test_an_image_that_has_no_place(answer, where, words):
     with pytest.raises(de.DocRefused) as refused:
         de.plan_image(dm.read(answer), PICTURE, **where)
     assert str(refused.value) == words
-
-
-def test_a_footnote_at_the_same_position_is_no_second_place():
-    before = one("x", headers={"kix.h": ["head"]}, footnotes={"kix.n": ["note"]})
-    assert image_at(before, 0)[0].result["where"] == 'after "head"'
 
 
 @pytest.mark.parametrize("size, given", [
