@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 import doc_model as dm
-from docs_made import (bullets, cell, checks, contents, date, element, footnote, image, made, numbered, numbers,
-                       paragraph, person, rich_link, section_break, tab, table, text)
+from docs_made import (bullets, cell, checks, contents, date, element, footnote, image, made, nested, numbered,
+                       numbers, paragraph, person, rich_link, section_break, tab, table, text)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RECORDED = ("docs_read_rich", "docs_read_footer_table", "docs_read_two_tabs", "docs_read_word", "docs_read_lists")
@@ -436,6 +436,15 @@ def test_a_suggested_chip():
 
 
 # --- kinds and lists ---
+
+def test_a_paragraph_says_whether_its_list_numbers_the_nested_way():
+    doc = one_tab(paragraph("Clause", style="HEADING_2", list_id="l.m"), paragraph("sub", list_id="l.m", level=1),
+                  paragraph("first", list_id="l.n"), paragraph("dot", list_id="l.b"), paragraph("odd", list_id="l.o"),
+                  "Text", lists={"l.m": nested(), "l.n": numbers(), "l.b": bullets(),
+                                 "l.o": {"listProperties": {"nestingLevels": [{"glyphFormat": "%0."}]}}})
+    assert [(each.text, each.list_nested) for each in doc.paragraphs] == [
+        ("Clause", True), ("sub", True), ("first", False), ("dot", False), ("odd", False), ("Text", False)]
+
 
 def test_kinds():
     doc = one_tab(

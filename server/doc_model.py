@@ -63,6 +63,7 @@ class Paragraph:
     kind: str           # "body" "title" "subtitle" "heading 1".."heading 6" "bullet" "numbered" "checklist"
     level: int          # list level from 0
     list_id: str        # "" outside a list
+    list_nested: bool   # its list numbers the second level 1.1., not a.
     style: dict         # its paragraphStyle
     end_must_stay: bool  # Google refuses to delete this line end: last of its segment or cell, or before a table,
                          # section break or table of contents
@@ -330,8 +331,9 @@ class _Reader:
         kind = _kind_of_style(style.get("namedStyleType", "NORMAL_TEXT"))
         bullet = paragraph.get("bullet")
         level = bullet.get("nestingLevel", 0) if bullet else 0
+        list_id = bullet.get("listId", "") if bullet else ""
+        levels = self.lists.get(list_id, {}).get("listProperties", {}).get("nestingLevels", [])
         if bullet and kind == "body":
-            levels = self.lists.get(bullet.get("listId", ""), {}).get("listProperties", {}).get("nestingLevels", [])
             kind = _list_kind(levels[level] if level < len(levels) else {})
         elements = paragraph.get("elements", [])
         units, runs, end_suggested = [], [], False
@@ -342,8 +344,8 @@ class _Reader:
         self.paragraphs.append(Paragraph(
             tab=self.tab_id, tab_title=self.tab_title, segment=self.segment, place=place, units=tuple(units),
             start=start, end=end, end_suggested=end_suggested, kind=kind, level=level,
-            list_id=bullet.get("listId", "") if bullet else "", style=style, end_must_stay=must_stay,
-            image_beside=bool(paragraph.get("positionedObjectIds"))))
+            list_id=list_id, list_nested=len(levels) > 1 and levels[1].get("glyphFormat") == "%0.%1.", style=style,
+            end_must_stay=must_stay, image_beside=bool(paragraph.get("positionedObjectIds"))))
         label = kind + (f", level {level + 1}" if bullet and level else "")
         self.line(f"{start}-{end} [{prefix}{label}] {_shown(units)}")
         looks = []

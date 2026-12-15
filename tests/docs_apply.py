@@ -2,28 +2,28 @@
 
     after = applied(answer, plan.requests)      # a new answer, positions computed again; `answer` stays as it was
 
-The requests act one after the other, each on the positions the one before it left. What was measured (the live
-checks' numbers): inserted text has the look of what stands before it (182), at a paragraph's start of what stands
-after; a line end in it makes a paragraph, and both halves keep the paragraph's style and its list (180, 186), at the
-start of a heading in a list too, whatever stands before it (281); a heading's ID stays with the words it had (272, 274,
-281), and the one Google makes up for a new heading is left out here; a deletion can take whole paragraphs (190), never
-a line end Google holds to be needed (138, 197); `fields` names what is set, and what is named there and absent from the
-style is cleared (184, 188); bullets come off with their list spacing (188) and go on as a new list with the indent of
-its level, whatever the indent was, on empty paragraphs too (206, 210); leading tabs make the level and go (206); an
-image is one position in its paragraph (192). From Google's reference alone: bullets join the list of the paragraph
-right before them when that is one of the same preset.
+The requests act one after the other, each on the positions the one before it left. What was measured (the live checks'
+numbers): inserted text has the look of what stands before it (182), at a paragraph's start of what stands after; a line
+end in it makes a paragraph, and both halves keep the paragraph's style and its list (180, 186), at the start of a
+heading in a list too, whatever stands before it (281); a heading's ID stays with the words it had (272, 274, 281), and
+the one Google makes up for a new heading is left out here; a deletion can take whole paragraphs (190), never a line end
+Google holds to be needed (138, 197); `fields` names what is set, and what is named there and absent from the style is
+cleared (184, 188); bullets come off with their list spacing (188) and go on as a new list with the indent of its level,
+whatever the indent was, on empty paragraphs too (206, 210); they join the list of the paragraph right before them when
+that is of the same preset, a heading's list too (320), and not when it is of another (322, 324); leading tabs make the
+level and go (206); an image is one position in its paragraph (192).
 
 What nobody measured raises `Unmeasured` instead of guessing: a deletion that would join two paragraphs, text put
 between two characters in a suggestion, a deletion inside one, bullets put on an item of a list. Also not modelled: a
 style over a whole line can take in its line end (172)."""
 import copy
 
-from docs_made import bullets, checks, numbered, numbers
+from docs_made import bullets, checks, nested, numbered, numbers
 
 # The line end Google refuses to delete, in its own words (138, 197).
 REFUSED = "Invalid deletion range. Cannot delete the requested range."
 _PRESETS = {"BULLET_DISC_CIRCLE_SQUARE": bullets("●○■"), "NUMBERED_DECIMAL_ALPHA_ROMAN": numbers(),
-            "BULLET_CHECKBOX": checks()}
+            "NUMBERED_DECIMAL_NESTED": nested(), "BULLET_CHECKBOX": checks()}
 _NEEDS_LINE_END = ("table", "sectionBreak", "tableOfContents")
 
 

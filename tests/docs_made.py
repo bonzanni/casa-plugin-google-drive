@@ -127,6 +127,13 @@ def numbers():
                                                  for level in range(9)]}}
 
 
+def nested():
+    """Google's NUMBERED_DECIMAL_NESTED: 1., 1.1., 1.1.1., and so on."""
+    return {"listProperties": {"nestingLevels": [
+        {"glyphType": "DECIMAL", "glyphFormat": "".join(f"%{each}." for each in range(level + 1))}
+        for level in range(9)]}}
+
+
 def checks():
     """A checklist, Google's BULLET_CHECKBOX: neither a symbol nor a numbering glyph (206)."""
     return {"listProperties": {"nestingLevels": [{"glyphType": "GLYPH_TYPE_UNSPECIFIED", "glyphFormat": f"%{level}"}

@@ -75,6 +75,7 @@ TAB_IS_KEPT = "The tab can be brought back from the document's version history, 
 STYLES = ("body", *(f"heading {number}" for number in range(1, 7)), "bullet", "numbered")
 # The styles that are lists, and Google's name for what each looks like.
 _PRESETS = {"bullet": "BULLET_DISC_CIRCLE_SQUARE", "numbered": "NUMBERED_DECIMAL_ALPHA_ROMAN"}
+_OTHER_NUMBERS = "NUMBERED_DECIMAL_NESTED"                          # the same at the first level
 
 _PLACE = ("location", "endOfSegmentLocation")
 _CELL = ("tableCellLocation.tableStartLocation",)
@@ -608,10 +609,11 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
     new = [(each["style"], each["text"]) for each in paragraphs]
     for number, (style, text) in enumerate(new, 1):
         _check_paragraph(style, text, f"Paragraph {number}")
+    new = [(style, text.replace(SHOWN_BREAK, LINE_BREAK)) for style, text in new]
     groups, where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS)
     additions = [_addition(doc, group) for group in groups]
     result = {"added": len(new), "where": where}
-    unnumbered = [_quoted(text) for _, texts in additions for text in texts]
+    unnumbered = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for _, texts in additions for text in texts]
     if unnumbered:
         them, have = ("them", "have") if len(unnumbered) > 1 else ("it", "has")
         names = ", ".join(_and_more(unnumbered[:PLACES], len(unnumbered)))
@@ -665,18 +667,22 @@ def _check_address(url: str) -> None:
 def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str,
             advice: str) -> tuple[list[_Group], str]:
     """The new paragraphs in groups, each with its carrier, the later one in the document first, so that none moves
-    the other's positions; and in words where they go."""
+    the other's positions; and in words where they go. An empty last paragraph takes the first of those added at the
+    end, unless a heading right before it numbers one of them: then they go between the two."""
     if [bool(after_text), bool(before_text), bool(at_end)].count(True) != 1:
         raise DocRefused(SAY_WHERE)
     if at_end:
         left, right, where = _end_of_body(doc, tab), None, "at the end of "
         where += f'tab "{left.tab_title}"' if len(doc.tabs) > 1 else "the document"
+        before, styles = _gap(doc, left, after=False)[0], [style for style, _ in new]
+        if not left.units and before and _numbers_one_of(before, styles) and not _numbers_one_of(left, styles):
+            left, right = before, left
     else:
         (match,) = find(doc, after_text or before_text, tab=tab, advice=advice)
         left, right = _gap(doc, match.paragraph, after=bool(after_text))
         words = _quoted("".join(_shown(unit) for unit in match.paragraph.units))
         where = f"{'after' if after_text else 'before'} {words}"
-    if at_end and not left.units:
+    if at_end and not right and not left.units:
         groups = [_Group(left, "into", new)]
     else:
         groups = _hung(new, left, right)
@@ -734,7 +740,11 @@ def _hung(new: list, left: Paragraph | None, right: Paragraph | None) -> list[_G
 
 def _numbers_one_of(neighbour: Paragraph, styles: list[str]) -> bool:
     """Whether this is a heading in a list, and one of these styles is its kind."""
-    return bool(neighbour.list_id) and neighbour.kind.startswith("heading ") and neighbour.kind in styles
+    return _is_numbered_heading(neighbour) and neighbour.kind in styles
+
+
+def _is_numbered_heading(paragraph: Paragraph) -> bool:
+    return bool(paragraph.list_id) and paragraph.kind.startswith("heading ")
 
 
 def _joining(neighbour: Paragraph, styles: list[str]) -> int:
@@ -745,8 +755,10 @@ def _joining(neighbour: Paragraph, styles: list[str]) -> int:
 def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     """The requests of one group: the text, then per run of paragraphs of one style what they get, then the new
     lists, the last one first. A run of the carrier's own kind right beside it, when that is in a list, stays in that
-    list, at its level, and gets only its text's look; headings of its kind do so further on too. Also the
-    texts of the headings that are in no list while the one they are modelled on is."""
+    list, at its level, and gets only its text's look; headings of its kind do so further on too. New numbers
+    right after a numbered heading are made of the preset its list is not of: Google puts bullets in the list of the
+    paragraph before them when the preset is the same. Also the texts of the headings that are in no list while the
+    one they are modelled on is."""
     carrier, segment = group.carrier, _segment(group.carrier)
     text = "\n".join(text for _, text in group.new)
     text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
@@ -754,25 +766,29 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     requests = [{"insertText": {"location": {"index": at, **segment}, "text": text}}] if text else []
     runs = [(style, [text for _, text in run]) for style, run in groupby(group.new, key=lambda each: each[0])]
     lists, unnumbered, start = [], [], group.start
+    above = carrier if group.side == "after" else _gap(doc, carrier, after=False)[0]
     for number, (style, texts) in enumerate(runs):
         end = start + _length("\n".join(texts)) + 1
         whole = {"startIndex": start, "endIndex": end, **segment}
         model = _nearest_of_its_kind(doc, carrier, style)
         paragraph_style, look = _looks(model, style)
         beside = number == (len(runs) - 1 if group.side == "before" else 0)
-        if not (carrier.list_id and style == carrier.kind and (beside or style not in _PRESETS)):
+        stays = carrier.list_id and style == carrier.kind and (beside or style not in _PRESETS)
+        if not stays:
             if carrier.list_id:
                 requests.append({"deleteParagraphBullets": {"range": whole}})
             requests.append({"updateParagraphStyle": {"range": whole, "paragraphStyle": paragraph_style,
                                                       "fields": ",".join(PS)}})
             if style in _PRESETS:
-                lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": _PRESETS[style]}})
+                clause_above = above and _is_numbered_heading(above) and not above.list_nested
+                preset = _OTHER_NUMBERS if style == "numbered" and clause_above else _PRESETS[style]
+                lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": preset}})
             elif model and model.list_id:
                 unnumbered += texts
         if any(texts):
             requests.append({"updateTextStyle": {"range": {**whole, "endIndex": end - 1}, "textStyle": look,
                                                  "fields": ",".join(TS)}})
-        start = end
+        start, above = end, carrier if stays else None
     return requests + lists[::-1], unnumbered
 
 
