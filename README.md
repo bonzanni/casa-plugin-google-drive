@@ -142,6 +142,7 @@ Known gaps, accepted:
 - The CLI's integrity rests on a hash this project recorded from a TLS download; Google publishes none.
 - After Google publishes a new CLI build, a fresh installation has none until a plugin release lists it.
 - Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values. A comment or a reply has no length limit: the agent puts the whole text in its message before the tap, and the card may cut a long one.
+- The card of a comment, a reply or a resolved thread names the file by its title only, so two files of one title look the same on it; the link in the message, which the agent gives before asking, tells them apart.
 - Two files with one title in one folder cannot be told apart by the sharing check, and a file moved in the instant before a share is still shared.
 - A write without a tap can put a file, new text or new cells where people who already have access to a shared folder see it. The result says so.
 - An agent with `edit` or full access can trash many files without a tap; they stay in the bin for 30 days. It can also clear cells and delete tabs, rows and columns of a Sheet without a tap.

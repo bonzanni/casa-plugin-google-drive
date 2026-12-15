@@ -20,7 +20,8 @@ VALUES = ("Google Sheets would change this text as if it were typed (a leading z
 FORMULAS = ("A formula starts with =, and these do not: {places}. Google would store them as plain values and report"
             " success. Use update_values for values; an empty text clears a cell and null leaves it as it is. Nothing"
             " was sent.")
-ONE_ROW = "One row of this range is too long to show. Ask for fewer columns."
+ONE_ROW = ("The first row of this range is too long to show. Ask for fewer columns; a cell too long to show by itself"
+           " comes only with the whole sheet: download_file as CSV or XLSX.")
 HISTORY = "What was deleted can be brought back from the spreadsheet's version history, in Sheets."
 
 
@@ -185,9 +186,26 @@ def test_reading_on_from_a_range_that_starts_lower():
     assert read_on(rows, "'Q1 ''26'", 5) == rows
 
 
-def test_a_row_too_long_to_show_is_not_shown():
+def test_a_row_too_long_to_show_is_not_shown_and_the_text_leads_on():
     answer = {"range": "'T1'!A1:B2", "values": [["x" * LIMIT, "y"], ["z"]]}
-    assert sheets.shown_values(answer) == {"range": "'T1'!A1:B2", "values": [], "more": ONE_ROW}
+    assert sheets.shown_values(answer) == {
+        "range": "'T1'!A1:B2", "values": [],
+        "more": ONE_ROW + " The range goes on: read 'T1'!A2:B2 for the rest."}
+
+
+def test_a_last_row_too_long_to_show_names_the_ways_out_only():
+    answer = {"range": "'T1'!A1:B1", "values": [["x" * LIMIT, "y"]]}
+    assert sheets.shown_values(answer) == {"range": "'T1'!A1:B1", "values": [], "more": ONE_ROW}
+
+
+def test_one_cell_too_long_in_one_column_is_no_dead_end():
+    """H1 alone is over the limit: the text says where it comes whole, and following it reaches the figure in H2."""
+    answer = {"range": "'L'!H1:H2", "values": [["x" * 24_000], ["42"]]}
+    got = sheets.shown_values(answer)
+    assert got["values"] == [] and "download_file as CSV or XLSX" in got["more"]
+    next_range = re.fullmatch(r".* The range goes on: read (.+) for the rest\.", got["more"])[1]
+    assert next_range == "'L'!H2:H2"
+    assert sheets.shown_values({"range": next_range, "values": [["42"]]}) == {"range": "'L'!H2:H2", "values": [["42"]]}
 
 
 def test_a_long_row_after_short_ones_is_left_for_the_next_read():

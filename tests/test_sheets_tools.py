@@ -61,7 +61,7 @@ WRITES = {
 # Where each write says to look when it is not confirmed.
 CELLS = "read the cells: get_values"
 WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
-DESTINATION = "read the destination's tabs: get_spreadsheet with destinationSpreadsheetId"
+DESTINATION = "read the destination's tabs: get_spreadsheet with the destination's ID as spreadsheetId"
 LOOKS = {"update_values": CELLS, "append_values": CELLS, "update_formulas": CELLS, "insert_dimension": CELLS,
          "batch_clear_values": CELLS, "copy_sheet_to_another_spreadsheet": DESTINATION, "update_spreadsheet": WORKBOOK}
 READS = ("get_values", "get_spreadsheet")
@@ -639,6 +639,9 @@ def test_the_comment_tool_takes_the_cell_and_the_title_and_says_it_is_behind_a_t
     names = {"spreadsheetId", "tab", "cell", "content", "current_title"}
     assert set(tool.input_schema["properties"]) == set(tool.input_schema["required"]) == names
     assert "Protected: requires the user's tap-approval." in tool.description
+    # Two spreadsheets may share a title, and the card shows only the title: the link tells them apart.
+    assert ("Give the user the spreadsheet's link and the whole comment in your message before asking"
+            in tool.description)
     assert 'An error that begins "Not done:"' in tool.description
     assert 'One that begins "Not confirmed:" may have' in tool.description
     assert len(tool.description) <= server.DESCRIPTION_LIMIT

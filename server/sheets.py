@@ -30,7 +30,8 @@ NOT_FORMULAS = ("A formula starts with =, and these do not: {places}. Google wou
 PLACE = "Row {row}, column {column} ({value})"
 NAMED_PLACES = 10
 MORE_ROWS = "The range goes on: read {next_range} for the rest."
-ONE_ROW_TOO_LONG = "One row of this range is too long to show. Ask for fewer columns."
+ONE_ROW_TOO_LONG = ("The first row of this range is too long to show. Ask for fewer columns; a cell too long to show by"
+                    " itself comes only with the whole sheet: download_file as CSV or XLSX.")
 TOO_LONG = ("Nothing is shown because the answer has {size} characters and at most {limit} fit. Ask for smaller ranges,"
             " or name fewer fields.")
 VALUES_ELSEWHERE = ("Request {at} ({kind}): values and formulas go through update_values, append_values and"
@@ -113,7 +114,8 @@ def _moved_on(a1_range: str, rows: int) -> str:
 
 def shown_values(answer: dict) -> dict:
     """get_values' answer within LIMIT; over it, the rows that fit whole, how many of how many, and where to read
-    on. When not even the first row fits: no rows, and to ask for fewer columns. No `values` is no rows."""
+    on. When not even the first row fits: no rows, the ways out, and where to read on after that row when there are
+    more. No `values` is no rows."""
     rows = answer.get("values", [])
     whole = {**answer, "values": rows}
     if _fits(whole):
@@ -129,7 +131,8 @@ def shown_values(answer: dict) -> dict:
         middle = (fitting + over) // 2
         fitting, over = (middle, over) if _fits(first(middle)) else (fitting, middle)
     if fitting == 0:
-        return {**answer, "values": [], "more": ONE_ROW_TOO_LONG}
+        after = " " + MORE_ROWS.format(next_range=_moved_on(answer["range"], 1)) if len(rows) > 1 else ""
+        return {**answer, "values": [], "more": ONE_ROW_TOO_LONG + after}
     return first(fitting)
 
 

@@ -22,7 +22,7 @@ _app = None         # the server module, set by `register`
 # Where to look after a write that is not confirmed (server._finish's `look`).
 LOOK_AT_CELLS = "read the cells: get_values"
 LOOK_AT_WORKBOOK = "read the workbook: get_spreadsheet, or the cells: get_values"
-LOOK_AT_DESTINATION = "read the destination's tabs: get_spreadsheet with destinationSpreadsheetId"
+LOOK_AT_DESTINATION = "read the destination's tabs: get_spreadsheet with the destination's ID as spreadsheetId"
 
 WHOLE_GRID = "Give ranges with includeGridData: the cells of a whole workbook do not fit in one answer."
 
@@ -164,9 +164,9 @@ copy_sheet_to_another_spreadsheet.__doc__ = (
     "Copy the tab with this sheetId into another spreadsheet, or the same one, as a new tab there. The result is"
     ' Google\'s receipt with status "done" and the new tab\'s sheetId; outside says who can open the destination'
     " when people outside the organisation can."
-    + _ERRORS.format(nothing="copied nothing", done="made the copy: look (get_spreadsheet with"
-                                                   " destinationSpreadsheetId) before trying again, or there may be"
-                                                   " two"))
+    + _ERRORS.format(nothing="copied nothing", done="made the copy: look (get_spreadsheet with the"
+                                                   " destination's ID as spreadsheetId) before trying again, or there"
+                                                   " may be two"))
 
 
 async def update_spreadsheet(spreadsheetId: str, requests: list[dict]) -> str:
@@ -238,7 +238,7 @@ async def add_sheet_comment(
         current_title: Annotated[str, Field(description=(
             "The spreadsheet's title, exactly as read (get_spreadsheet or get_file_metadata). The approval card shows"
             " it, and nothing is written if the title is now another."))]) -> str:
-    """Comment on one cell of a Google Sheet: a new comment thread on cell (such as B3) of the tab titled tab. Protected: requires the user's tap-approval. Replies and resolving go through add_comment_reply and resolve_comment_thread, with the commentId the result gives. Nothing is written unless the spreadsheet still has current_title and is not in the bin. The result has status "done", the new thread's commentId, tab and cell; outside says who can open the spreadsheet when people outside the organisation can. An error that begins "Not done:" wrote nothing. One that begins "Not confirmed:" may have added it: read the comments (read_file_content with includeComments) before trying again, or the comment may be there twice."""
+    """Comment on one cell of a Google Sheet: a new comment thread on cell (such as B3) of the tab titled tab. Protected: requires the user's tap-approval. Give the user the spreadsheet's link and the whole comment in your message before asking: the card names the spreadsheet by its title only, and may cut a long comment. Replies and resolving go through add_comment_reply and resolve_comment_thread, with the commentId the result gives. Nothing is written unless the spreadsheet still has current_title and is not in the bin. The result has status "done", the new thread's commentId, tab and cell; outside says who can open the spreadsheet when people outside the organisation can. An error that begins "Not done:" wrote nothing. One that begins "Not confirmed:" may have added it: read the comments (read_file_content with includeComments) before trying again, or the comment may be there twice."""
     with _app._nothing_sent():
         row, column = sheets.cell(cell)
         _app._signin.require()

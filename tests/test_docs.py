@@ -114,3 +114,13 @@ def test_the_skill_and_the_readme_tell_sheets_as_they_are():
     assert SHEETS_TOOLS <= named_in(SKILL)
     assert f"{sheets.LIMIT:,} characters" in skill and f"{sheets.LIMIT:,} characters" in readme
     assert "spreadsheet" in SKILL.read_text().split("---")[1]
+
+
+def test_a_comments_card_is_told_apart_by_the_files_link():
+    """The card names a file by its title only; the agent puts the file's link in its message before asking."""
+    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+    comments = skill.split("- **Comments**")[1].split("## ")[0]
+    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
+        assert tool in comments, tool
+    assert "the file's link" in comments
+    assert "two files of one title look the same on it" in readme and "the link in the message" in readme
