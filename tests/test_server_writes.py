@@ -566,6 +566,24 @@ def test_a_create_with_no_content_makes_a_folder(served, fake):
     assert sent(fake) == [("create_file", {"title": "Archive"}, "once")]
 
 
+def test_a_create_with_no_content_is_held_to_the_type_asked_for(served, fake):
+    """No content, so no size: the receipt's type is all there is to hold it to (outcomes.held_to)."""
+    # A folder asked for, in any case: the folder's receipt is the folder.
+    for asked in (FOLDER, "Application/Vnd.Google-Apps.FOLDER"):
+        fake.answers["create_file"] = FOLDER_MADE
+        assert done("create_file", title="Archive", contentMimeType=asked)["became"] == FOLDER
+    # A Doc asked for: a folder's receipt is not the Doc, and nothing says the Doc was made.
+    fake.calls.clear()
+    fake.answers["create_file"] = FOLDER_MADE
+    said = not_confirmed("create_file", title="Empty", contentMimeType=GOOGLE_DOC)
+    wrong = WRONG_TYPE.format(made=FOLDER, asked=GOOGLE_DOC)
+    assert said == f"Not confirmed: Creating the file. {wrong} {CHECK_LINE} {TWIN_LINE}"
+    assert len(sent(fake)) == 1
+    # A Doc's receipt for the Doc asked for.
+    fake.answers["create_file"] = dict(CONVERTED, fileSize="1")
+    assert done("create_file", title="Empty", contentMimeType=GOOGLE_DOC)["became"] == GOOGLE_DOC
+
+
 def test_two_content_sources_are_refused(served, fake, rig_of):
     rig = routed(BY_CLI, rig_of)
     for text in ("some text", ""):
