@@ -7,19 +7,21 @@ checks' numbers): inserted text has the look of what stands before it (182), at 
 after; a line end in it makes a paragraph, and both halves keep the paragraph's style and its list (180, 186); a
 deletion can take whole paragraphs (190), never a line end Google holds to be needed (138, 197); `fields` names what is
 set, and what is named there and absent from the style is cleared (184, 188); bullets come off with their list spacing
-(188) and go on as a new list with an indent (108); an image is one position in its paragraph (192).
+(188) and go on as a new list with the indent of its level, whatever the indent was, on empty paragraphs too (206, 210);
+leading tabs make the level and go (206); an image is one position in its paragraph (192). From Google's reference
+alone: bullets join the list of the paragraph right before them when that is one of the same preset.
 
 What nobody measured raises `Unmeasured` instead of guessing: a deletion that would join two paragraphs, text put
-between two characters in a suggestion, a deletion inside one. Also not modelled: Google joins a new bullet to a list
-of the same preset right before it (its reference says so), and a style over a whole line can take in its line end
-(172)."""
+between two characters in a suggestion, a deletion inside one, bullets put on an item of a list. Also not modelled: a
+style over a whole line can take in its line end (172)."""
 import copy
 
-from docs_made import bullets, numbered, numbers
+from docs_made import bullets, checks, numbered, numbers
 
 # The line end Google refuses to delete, in its own words (138, 197).
 REFUSED = "Invalid deletion range. Cannot delete the requested range."
-_PRESETS = {"BULLET_DISC_CIRCLE_SQUARE": bullets, "NUMBERED_DECIMAL_ALPHA_ROMAN": numbers}
+_PRESETS = {"BULLET_DISC_CIRCLE_SQUARE": bullets("●○■"), "NUMBERED_DECIMAL_ALPHA_ROMAN": numbers(),
+            "BULLET_CHECKBOX": checks()}
 _NEEDS_LINE_END = ("table", "sectionBreak", "tableOfContents")
 
 
@@ -247,15 +249,27 @@ def _paragraph_style(answer, request):
 
 def _bullets_on(answer, request):
     lists = _document(answer, request["range"]).setdefault("lists", {})
-    list_id = f"kix.list-{len(lists) + 1}"
-    lists[list_id] = _PRESETS[request["bulletPreset"]]()
-    for content, at in _touched(answer, request["range"]):
+    touched, preset = _touched(answer, request["range"]), _PRESETS[request["bulletPreset"]]
+    content, at = touched[0]
+    list_id = content[at - 1].get("paragraph", {}).get("bullet", {}).get("listId") if at else None
+    if list_id is None or _glyphs(lists[list_id]) != _glyphs(preset):
+        list_id = f"kix.list-{len(lists) + 1}"
+        lists[list_id] = copy.deepcopy(preset)
+    for content, at in touched:
         paragraph = content[at]["paragraph"]
-        if paragraph["elements"][0].get("textRun", {}).get("content", "").startswith("\t"):
-            raise Unmeasured("a leading tab, which Google makes a level")
-        paragraph["bullet"] = {"listId": list_id, "textStyle": {}}
-        paragraph["paragraphStyle"].update(indentFirstLine={"magnitude": 18, "unit": "PT"},
-                                           indentStart={"magnitude": 36, "unit": "PT"})
+        if "bullet" in paragraph:
+            raise Unmeasured("bullets on an item of a list")
+        opened, level = _opened(paragraph), 0
+        while opened[level].get("textRun", {}).get("content") == "\t":
+            level += 1
+        paragraph["elements"] = _closed(opened[level:])
+        paragraph["bullet"] = {"listId": list_id, "textStyle": {}, **({"nestingLevel": level} if level else {})}
+        paragraph["paragraphStyle"].update(indentFirstLine={"magnitude": 18 + 36 * level, "unit": "PT"},
+                                           indentStart={"magnitude": 36 + 36 * level, "unit": "PT"})
+
+
+def _glyphs(a_list):
+    return [(level.get("glyphSymbol"), level.get("glyphType")) for level in a_list["listProperties"]["nestingLevels"]]
 
 
 def _bullets_off(answer, request):

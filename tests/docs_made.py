@@ -114,9 +114,10 @@ def as_content(item):
 
 # --- lists ---
 
-def bullets(symbol="●"):
-    return {"listProperties": {"nestingLevels": [{"glyphSymbol": symbol, "glyphFormat": f"%{level}"}
-                                                 for level in range(9)]}}
+def bullets(symbols="●"):
+    """A bulleted list; its levels take `symbols` in turn. Google's BULLET_DISC_CIRCLE_SQUARE is "●○■"."""
+    return {"listProperties": {"nestingLevels": [{"glyphSymbol": symbols[level % len(symbols)],
+                                                  "glyphFormat": f"%{level}"} for level in range(9)]}}
 
 
 def numbers():
@@ -127,7 +128,7 @@ def numbers():
 
 
 def checks():
-    """A checklist: neither a symbol nor a numbering glyph (the shape is unmeasured)."""
+    """A checklist, Google's BULLET_CHECKBOX: neither a symbol nor a numbering glyph (206)."""
     return {"listProperties": {"nestingLevels": [{"glyphType": "GLYPH_TYPE_UNSPECIFIED", "glyphFormat": f"%{level}"}
                                                  for level in range(9)]}}
 

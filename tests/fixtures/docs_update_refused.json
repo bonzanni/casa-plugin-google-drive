@@ -1,0 +1,11 @@
+{
+  "replies": [
+    {
+      "api_replies": [],
+      "errors": [
+        "Invalid requests payload for BatchUpdateDocumentRequest: Cannot set field google.apps.docs.v1.BatchUpdateDocumentRequest.Request.replace_all_text because another field google.apps.docs.v1.BatchUpdateDocumentRequest.Request.insert_text belonging to the same oneof has already been set "
+      ],
+      "warnings": []
+    }
+  ]
+}

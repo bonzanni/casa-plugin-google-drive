@@ -4,16 +4,27 @@ The text is the address (design section 4). A passage is found in the text as `r
 once; only the words that differ are touched, so chips, comments and formatting around them survive; new words get
 their look set outright, because Google gives inserted text the look of whatever stands before it. All positions come
 from one read, so the requests go from the end of each segment to its start and none moves another's. Whatever does
-not fit is refused in words, and then there is no plan at all."""
+not fit is refused in words, and then there is no plan at all.
+
+New paragraphs and images go into the gap between two paragraphs, or at an end (sections 5 and 6a). Google gives them
+the style and the list of the paragraph they are put into, so their own are set outright, after the document's nearest
+paragraph of the same kind. The last part holds Google's raw update_doc to its rules: every request names its tab
+(section 6), and what its answer says."""
+import json
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
-from itertools import pairwise
+from itertools import groupby, pairwise
+from urllib.parse import urlsplit
 
-from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, TS, Doc, NoSuchTab, Paragraph, Unit,
+import raw_edits
+from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, PS, TS, Doc, NoSuchTab, Paragraph, Unit,
                        title_of)
+from outcomes import Judge
 
 MOST = 50           # replacements in one call
+MOST_PARAGRAPHS = 100   # new paragraphs in one call
 QUOTED = 80         # characters of a text that a message or a note quotes
 AROUND = 40         # characters shown on either side of a place
 PLACES = 10         # places, or paragraphs, that a message or a note names
@@ -41,6 +52,51 @@ SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or rejec
 SAME = "old_text and new_text: they are the same."
 LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X}. Use an ordinary one."
 MIXED = "The words replaced did not all look the same; the new text has the look of the first one."
+
+HOW_MANY_PARAGRAPHS = f"Give 1 to {MOST_PARAGRAPHS} paragraphs."
+ONE_ENTRY_EACH = "there is a line break in it; give one entry per paragraph."
+LEADING_TAB = "it starts with a tab; Google would make it a level."
+NO_SUCH_STYLE = 'there is no style "{style}" here. The styles: {styles}.'
+SAY_WHERE = "Say where: one of after_text, before_text or at_end."
+WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
+END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
+OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
+NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
+
+NAME_THE_TAB = "Request {at} ({kind}): name the tab in {path} (tabs are in read_doc); without it {what}."
+FIRST_TAB = "Google takes the first tab"
+EVERY_TAB = "every tab is changed"
+TAB_IS_KEPT = "The tab can be brought back from the document's version history, in Docs."
+
+STYLES = ("body", *(f"heading {number}" for number in range(1, 7)), "bullet", "numbered")
+# The styles that are lists, and Google's name for what each looks like.
+_PRESETS = {"bullet": "BULLET_DISC_CIRCLE_SQUARE", "numbered": "NUMBERED_DECIMAL_ALPHA_ROMAN"}
+
+_PLACE = ("location", "endOfSegmentLocation")
+_CELL = ("tableCellLocation.tableStartLocation",)
+_CELLS = ("tableRange.tableCellLocation.tableStartLocation",)
+_TABLE = ("tableStartLocation",)
+_ITSELF = ("",)
+# Per kind of raw request the object or objects that hold its `tabId` ("" is the request itself), or, for
+# `tabsCriteria`, its `tabIds`.
+TAB_AT: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(("replaceAllText", "replaceNamedRangeContent", "deleteNamedRange"), ("tabsCriteria",)),
+    **dict.fromkeys(("insertText", "insertTable", "insertPageBreak", "insertSectionBreak", "insertPerson",
+                     "insertRichLink", "insertDate", "createFootnote"), _PLACE),
+    **dict.fromkeys(("updateTextStyle", "updateParagraphStyle", "updateSectionStyle", "createParagraphBullets",
+                     "deleteParagraphBullets", "createNamedRange", "deleteContentRange"), ("range",)),
+    **dict.fromkeys(("insertTableRow", "insertTableColumn", "deleteTableRow", "deleteTableColumn"), _CELL),
+    **dict.fromkeys(("mergeTableCells", "unmergeTableCells"), _CELLS),
+    "updateTableCellStyle": _CELLS + _TABLE,
+    **dict.fromkeys(("updateTableColumnProperties", "updateTableRowStyle", "pinTableHeaderRows"), _TABLE),
+    **dict.fromkeys(("createHeader", "createFooter"), ("sectionBreakLocation",)),
+    "updateDocumentTabProperties": ("tabProperties",),
+    **dict.fromkeys(("deletePositionedObject", "updateDocumentStyle", "updateNamedStyle", "deleteHeader",
+                     "deleteFooter", "deleteTab"), _ITSELF)}
+# These have a place for a tab only together with a section; without one they act on the first tab alone.
+_TAB_WITH_SECTION = ("createHeader", "createFooter")
+# The new text in a raw request.
+_TEXT_AT = {"insertText": "text", "replaceAllText": "replaceText", "replaceNamedRangeContent": "text"}
 
 # What counts as the same when looking: curly and straight quotes, fixed and ordinary spaces. One character for one.
 _ALIKE = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "„": '"', "\u00a0": " ", "\u202f": " "})
@@ -81,6 +137,20 @@ class _Edit:
     look: dict          # the textStyle of `text`
     line_end: bool      # the paragraph's line end goes too
     mixed: bool         # the words replaced had more than one look
+
+
+@dataclass(frozen=True)
+class _Group:
+    """New paragraphs that one insertion makes, and their carrier: the paragraph it goes into, whose style and list
+    Google gives them."""
+    carrier: Paragraph
+    side: str           # "after" the carrier's text, "before" it, or "into" a carrier that is empty
+    new: list           # (style, text) of each
+
+    @property
+    def start(self) -> int:
+        """Where the first of them starts once they are in."""
+        return self.carrier.end if self.side == "after" else self.carrier.start
 
 
 # --- the text ---
@@ -449,13 +519,23 @@ def _position(paragraph: Paragraph, at: int) -> int:
     return paragraph.units[at].start if at < len(paragraph.units) else paragraph.end - 1
 
 
+def _segment(paragraph: Paragraph) -> dict:
+    """What names a paragraph's tab and segment in a location or a range."""
+    return {"tabId": paragraph.tab, **({"segmentId": paragraph.segment} if paragraph.segment else {})}
+
+
+def _length(text: str) -> int:
+    """The positions a text takes."""
+    return sum(2 if ord(character) > 0xFFFF else 1 for character in text)
+
+
 def _requests(edit: _Edit) -> list[dict]:
     """The new text before the old, then the old text away, then the look of the new set outright."""
     paragraph = edit.paragraph
-    where = {"tabId": paragraph.tab, **({"segmentId": paragraph.segment} if paragraph.segment else {})}
+    where = _segment(paragraph)
     start = _position(paragraph, edit.first)
     end = paragraph.end if edit.line_end else _position(paragraph, edit.last)
-    size = sum(2 if ord(character) > 0xFFFF else 1 for character in edit.text)
+    size = _length(edit.text)
     requests = []
     if edit.text:
         requests.append({"insertText": {"location": {"index": start, **where}, "text": edit.text}})
@@ -510,3 +590,249 @@ def _up_to_limit(changed: list[dict]) -> list:
         if at and size > LIMIT:
             return _and_more(changed[:at], len(changed))
     return changed
+
+
+# --- adding paragraphs and images ---
+
+def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", before_text: str = "",
+                    at_end: bool = False, tab: str = "") -> Plan:
+    """The requests that add paragraphs (`text`, and `style` from STYLES) after or before the one a passage is in, or
+    at the end of the body."""
+    if not 1 <= len(paragraphs) <= MOST_PARAGRAPHS:
+        raise DocRefused(HOW_MANY_PARAGRAPHS)
+    new = [(each["style"], each["text"]) for each in paragraphs]
+    for number, (style, text) in enumerate(new, 1):
+        _check_paragraph(style, text, f"Paragraph {number}")
+    groups, where = _groups(doc, new, after_text, before_text, at_end, tab)
+    return Plan([request for group in groups for request in _addition(doc, group)],
+                {"added": len(new), "where": where})
+
+
+def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "", at_end: bool = False, tab: str = "",
+               width: float = 0, height: float = 0) -> Plan:
+    """The requests that add an image in a paragraph of its own, placed as body text is; `width` and `height` in
+    points, 0 for one not given."""
+    _check_address(url)
+    (group,), where = _groups(doc, [("body", "")], after_text, before_text, at_end, tab)
+    size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))
+            if points}
+    image = {"uri": url, "location": {"index": group.start, **_segment(group.carrier)},
+             **({"objectSize": size} if size else {})}
+    return Plan([*_addition(doc, group), {"insertInlineImage": image}], {"added": 1, "where": where})
+
+
+def plan_image_swap(doc: Doc, url: str, image_id: str) -> Plan:
+    """The request that puts another image in the place of one; it keeps its size."""
+    _check_address(url)
+    if image_id not in doc.images:
+        raise DocRefused(NO_SUCH_IMAGE.format(image=image_id, images=", ".join(doc.images) or "none"))
+    return Plan([{"replaceImage": {"imageObjectId": image_id, "uri": url, "imageReplaceMethod": "CENTER_CROP",
+                                   "tabId": doc.images[image_id]}}], {"replaced": image_id})
+
+
+def _check_paragraph(style: str, text: str, what: str) -> None:
+    if style not in STYLES:
+        raise DocRefused(f"{what}: {NO_SUCH_STYLE.format(style=style, styles=', '.join(STYLES))}")
+    check_text(text, what)
+    if "\n" in text:
+        raise DocRefused(f"{what}: {ONE_ENTRY_EACH}")
+    if style in _PRESETS and text.startswith("\t"):
+        raise DocRefused(f"{what}: {LEADING_TAB}")
+
+
+def _check_address(url: str) -> None:
+    try:
+        parts = urlsplit(url)
+        good = parts.scheme == "https" and parts.hostname and "@" not in parts.netloc
+    except ValueError:
+        good = False
+    if not good or any(character.isspace() for character in url):
+        raise DocRefused(OPEN_ADDRESS)
+
+
+def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str) -> tuple[list[_Group], str]:
+    """The new paragraphs in groups, each with its carrier, the later one in the document first, so that none moves
+    the other's positions; and in words where they go."""
+    if [bool(after_text), bool(before_text), bool(at_end)].count(True) != 1:
+        raise DocRefused(SAY_WHERE)
+    if at_end:
+        left, right, where = _end_of_body(doc, tab), None, "at the end of "
+        where += f'tab "{left.tab_title}"' if len(doc.tabs) > 1 else "the document"
+    else:
+        (match,) = find(doc, after_text or before_text, tab=tab)
+        left, right = _gap(doc, match.paragraph, after=bool(after_text))
+        words = _quoted("".join(_shown(unit) for unit in match.paragraph.units))
+        where = f"{'after' if after_text else 'before'} {words}"
+    if at_end and not left.units:
+        groups = [_Group(left, "into", new)]
+    else:
+        groups = _hung(new, left, right)
+    for group in groups:
+        if group.carrier.end_suggested:
+            words = _quoted("".join(_shown(unit) for unit in group.carrier.units))
+            raise DocRefused(END_SUGGESTED.format(text=words))
+    return groups, where
+
+
+def _end_of_body(doc: Doc, tab: str) -> Paragraph:
+    """The last paragraph of the tab's body."""
+    if tab:
+        _check_tab(doc, tab)
+    elif len(doc.tabs) > 1:
+        raise DocRefused(WHICH_TAB.format(tabs=", ".join(f'"{title}" ({tab_id})' for tab_id, title in doc.tabs)))
+    return [each for each in doc.paragraphs if _is_body(each) and each.tab == (tab or doc.tabs[0][0])][-1]
+
+
+def _gap(doc: Doc, anchor: Paragraph, *, after: bool) -> tuple[Paragraph | None, Paragraph | None]:
+    """The paragraphs on either side of the gap after, or before, this one; None where there is no neighbour: at a
+    start or an end, and where a table, a section break or a table of contents stands between, which has a position of
+    its own."""
+    beside = [each for each in doc.paragraphs if _stretch(each) == _stretch(anchor)]
+    if after:
+        return anchor, next((each for each in beside if each.start == anchor.end), None)
+    return next((each for each in beside if each.end == anchor.start), None), anchor
+
+
+def _stretch(paragraph: Paragraph) -> tuple:
+    """What neighbours have in common: the tab, the segment and the cell."""
+    return paragraph.tab, paragraph.segment, paragraph.place
+
+
+def _is_body(paragraph: Paragraph) -> bool:
+    return not paragraph.segment and not paragraph.place
+
+
+def _hung(new: list, left: Paragraph | None, right: Paragraph | None) -> list[_Group]:
+    """The new paragraphs on their carriers: all on the one before the gap, except list items at their end of the
+    kind of the one after it, which join its list; when all are such and the one before is of that kind too, they join
+    that one's. So a gap gives the same requests from whichever side it is named."""
+    if not left:
+        return [_Group(right, "before", new)]
+    joining = 0
+    if right and right.kind in _PRESETS:
+        while joining < len(new) and new[-1 - joining][0] == right.kind:
+            joining += 1
+    if joining == len(new) and left.kind == right.kind:
+        joining = 0
+    first = len(new) - joining
+    return [group for group in (_Group(right, "before", new[first:]), _Group(left, "after", new[:first])) if group.new]
+
+
+def _addition(doc: Doc, group: _Group) -> list[dict]:
+    """The requests of one group: the text, then per run of paragraphs of one style what they get, then the new
+    lists, the last one first. A run of the carrier's own kind of list right beside it stays in that list, at its
+    level, and gets only its text's look."""
+    carrier, segment = group.carrier, _segment(group.carrier)
+    text = "\n".join(text for _, text in group.new)
+    text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
+    at = carrier.end - 1 if group.side == "after" else carrier.start
+    requests = [{"insertText": {"location": {"index": at, **segment}, "text": text}}] if text else []
+    runs = [(style, [text for _, text in run]) for style, run in groupby(group.new, key=lambda each: each[0])]
+    lists, start = [], group.start
+    for number, (style, texts) in enumerate(runs):
+        end = start + _length("\n".join(texts)) + 1
+        whole = {"startIndex": start, "endIndex": end, **segment}
+        paragraph_style, look = _looks_of_its_kind(doc, carrier, style)
+        beside = number == (len(runs) - 1 if group.side == "before" else 0)
+        if not (beside and style in _PRESETS and style == carrier.kind):
+            if carrier.list_id:
+                requests.append({"deleteParagraphBullets": {"range": whole}})
+            requests.append({"updateParagraphStyle": {"range": whole, "paragraphStyle": paragraph_style,
+                                                      "fields": ",".join(PS)}})
+            if style in _PRESETS:
+                lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": _PRESETS[style]}})
+        if any(texts):
+            requests.append({"updateTextStyle": {"range": {**whole, "endIndex": end - 1}, "textStyle": look,
+                                                 "fields": ",".join(TS)}})
+        start = end
+    return requests + lists[::-1]
+
+
+def _looks_of_its_kind(doc: Doc, carrier: Paragraph, style: str) -> tuple[dict, dict]:
+    """The paragraphStyle and the textStyle of a new paragraph of this style: those of the nearest paragraph of the
+    kind that has text, and of its text the look most characters have, without a link. The carrier is the nearest,
+    then the others of its cell or segment, then the tab's body, counted in paragraphs, the one before when two are
+    as near. Without one, the named style alone."""
+    named = {"namedStyleType": "HEADING_" + style[-1] if style.startswith("heading ") else "NORMAL_TEXT"}
+    here = next(at for at, each in enumerate(doc.paragraphs) if each is carrier)
+    fitting = [at for at, each in enumerate(doc.paragraphs) if each.kind == style and each.tab == carrier.tab
+               and any(not unit.mark for unit in each.units)]
+    beside = [at for at in fitting if _stretch(doc.paragraphs[at]) == _stretch(carrier)]
+    body = [at for at in fitting if _is_body(doc.paragraphs[at])]
+    nearest = min(beside or body, key=lambda at: (abs(at - here), at), default=None)
+    if nearest is None:
+        return named, {}
+    model = doc.paragraphs[nearest]
+    looks = Counter(json.dumps(_look(unit), sort_keys=True) for unit in model.units if not unit.mark)
+    look = json.loads(looks.most_common(1)[0][0])
+    look.pop("link", None)
+    return {**named, **{key: model.style[key] for key in PS if key in model.style}}, look
+
+
+# --- Google's raw update_doc ---
+
+def check_edits(requests: list) -> list[tuple[str, dict]]:
+    """Each raw request as (kind, its object), when the batch keeps the rule for all raw requests (`raw_edits`), its
+    new text has no character Google leaves out, and every request names its tab."""
+    pairs = raw_edits.check("docs", requests)
+    for at, (kind, edit) in enumerate(pairs, 1):
+        text = edit.get(_TEXT_AT[kind]) if kind in _TEXT_AT else None
+        if isinstance(text, str):
+            check_text(text, f"Request {at} ({kind})")
+        _check_names_its_tab(at, kind, edit)
+    return pairs
+
+
+def _check_names_its_tab(at: int, kind: str, edit: dict) -> None:
+    """Each object there is that can hold the request's tab has to hold it, and there has to be one."""
+    paths = TAB_AT.get(kind, ())
+    there = [path for path in paths if not path or edit.get(path.split(".")[0]) is not None]
+    if not there and kind not in _TAB_WITH_SECTION:
+        there = paths[:1]
+    for path in there:
+        several = path == "tabsCriteria"
+        name = "tabIds" if several else "tabId"
+        named = _inside(edit, *(path.split(".") if path else ()), name)
+        ids = named if several and isinstance(named, list) else [named]
+        if not ids or not all(isinstance(each, str) and each for each in ids):
+            raise DocRefused(NAME_THE_TAB.format(at=at, kind=kind, path=f"{path}.{name}" if path else name,
+                                                 what=EVERY_TAB if several else FIRST_TAB))
+
+
+def _inside(value, *path):
+    """What stands at this path of keys and places, None when something on the way is not there."""
+    for key in path:
+        try:
+            value = value[key]
+        except (KeyError, IndexError, TypeError):
+            return None
+    return value
+
+
+def judge(count: int) -> Judge:
+    """What decides whether an answer is the receipt for `count` requests: no errors, a reply to each, and the new
+    revision. Otherwise its errors' words, "" when it has none."""
+    def words(answer: dict) -> str | None:
+        errors, replies = (_inside(answer, "replies", 0, key) for key in ("errors", "api_replies"))
+        revision = _inside(answer, "writeControl", "requiredRevisionId")
+        if (errors == [] and isinstance(replies, list) and len(replies) == count
+                and isinstance(revision, str) and revision):
+            return None
+        return " ".join(str(error) for error in errors) if isinstance(errors, list) else ""
+
+    return words
+
+
+def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
+    """What update_doc gives back of a receipt: Google's reply to each request, and what they do not say. The new
+    revision is left out, because positions have moved: the next batch starts from a new read."""
+    replies = answer["replies"][0]["api_replies"]
+    notes = []
+    for at, ((kind, _), reply) in enumerate(zip(pairs, replies), 1):
+        if kind == "replaceAllText":
+            count = _inside(reply, kind, "occurrencesChanged")
+            places = f"{count} place{'' if count == 1 else 's'} changed" if count else "nothing matched"
+            notes.append(f"Request {at} ({kind}): {places}.")
+    if any(kind == "deleteTab" for kind, _ in pairs):
+        notes.append(TAB_IS_KEPT)
+    return {"replies": replies, **({"notes": notes} if notes else {})}
