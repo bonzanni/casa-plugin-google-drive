@@ -327,9 +327,31 @@ def test_get_spreadsheet_with_grid_data_asks_for_what_each_cell_holds(served, fa
 def test_get_spreadsheet_sends_the_fields_named(served, fakes):
     fakes["sheets"].answers["get_spreadsheet"] = copy.deepcopy(TABS)
     fields = ["sheets.properties.title"]
-    sdk("get_spreadsheet", dict(spreadsheetId=SHEET_ID, includeGridData=True, fields=fields, commentsIncluded=True))
+    sdk("get_spreadsheet", dict(spreadsheetId=SHEET_ID, includeGridData=True, fields=fields))
     assert fakes["sheets"].calls == [("get_spreadsheet", {
-        "spreadsheetId": SHEET_ID, "includeGridData": True, "fields": fields, "commentsIncluded": True}, "none")]
+        "spreadsheetId": SHEET_ID, "includeGridData": True, "fields": fields, "commentsIncluded": False}, "none")]
+
+
+# Asking for comments: (the fields given, the fields sent). Without "comments" among them Google gives none, and
+# does not say so (measured).
+WITH_COMMENTS = {
+    "fields named": (["sheets.properties.title"], ["sheets.properties.title", "comments"]),
+    "no fields named": (None, ["properties.title", "properties.locale", "sheets.properties", "comments"]),
+    "comments named already": (["comments", "sheets.properties.title"], ["comments", "sheets.properties.title"]),
+}
+
+
+@pytest.mark.parametrize("case", list(WITH_COMMENTS))
+def test_comments_asked_for_are_among_the_fields_sent(served, fakes, case):
+    given, sent = WITH_COMMENTS[case]
+    fakes["sheets"].answers["get_spreadsheet"] = copy.deepcopy(TABS)
+    sdk("get_spreadsheet", _given_fields(dict(spreadsheetId=SHEET_ID, commentsIncluded=True), given))
+    assert fakes["sheets"].calls == [("get_spreadsheet", {
+        "spreadsheetId": SHEET_ID, "includeGridData": False, "fields": sent, "commentsIncluded": True}, "none")]
+
+
+def _given_fields(arguments: dict, fields) -> dict:
+    return {**arguments, **({"fields": fields} if fields is not None else {})}
 
 
 def values_of_size(size: int) -> dict:
@@ -360,6 +382,22 @@ def test_a_range_just_over_the_limit_is_cut_to_whole_rows(served, fakes):
     count = got["rows_shown"]
     assert got["values"] == answer["values"][:count] and got["rows_in_range"] == len(answer["values"]) > count
     assert got["more"] == f"The range goes on: read 'T1'!A{count + 1}:B2000 for the rest."
+
+
+def test_numbers_and_true_or_false_among_formulas_are_sent_as_they_are(served, fakes):
+    arguments = dict(spreadsheetId=SHEET_ID, range="'T1'!C1:C5", formulas=[["=A1*2"], [5], [1.5], [True], [None]])
+    fakes["sheets"].answers["update_formulas"] = copy.deepcopy(WRITES["update_formulas"][2])
+    sdk("update_formulas", arguments)
+    assert fakes["sheets"].calls == [("update_formulas", arguments, "once")]
+
+
+def test_a_range_with_a_lone_surrogate_is_served_within_the_limit(served, fakes):
+    """One cell Google's JSON can hold and UTF-8 cannot makes the whole result escaped: é is then six characters."""
+    rows = [["\ud800"]] + [["é" * 100] for _ in range(200)]
+    fakes["sheets"].answers["get_values"] = {"range": "'T1'!A1:A201", "values": rows}
+    text = sdk("get_values", dict(spreadsheetId=SHEET_ID, range="'T1'!A1:A201"))
+    got = json.loads(text)
+    assert len(text) <= LIMIT and 0 < got["rows_shown"] < 201 and got["values"] == rows[:got["rows_shown"]]
 
 
 def workbook_of_size(size: int) -> dict:
@@ -445,6 +483,16 @@ def test_the_raw_tool_names_every_kind_it_takes():
     assert len(raw_edits.ALLOWED["sheets"]) == 64
     for fact in ("mergeCells", "textToColumns", "cutPaste", "describe_edits", "sheetId", "version history", "*"):
         assert fact in own.split("Kinds: ")[0], fact
+
+
+@pytest.mark.parametrize("tool", ["get_values", "update_values", "update_formulas", "append_values",
+                                  "batch_clear_values"])
+def test_the_range_tools_say_to_quote_a_tabs_name(tool):
+    """A bare Q1 is the cell Q1 of the first tab; 'Q1' is the tab (measured)."""
+    assert sheets_tools.QUOTE_THE_TAB == (" Put a tab's name in quotes: 'Q1'!A1:F9 for cells, 'Q1' for the whole tab"
+                                          " (an apostrophe in the name doubled); a bare Q1 is that cell of the first"
+                                          " tab.")
+    assert sheets_tools.QUOTE_THE_TAB.strip() in inspect.cleandoc(getattr(sheets_tools, tool).own_doc)
 
 
 def test_the_value_tools_state_how_sheets_reads_text():

@@ -28,6 +28,8 @@ WHOLE_GRID = "Give ranges with includeGridData: the cells of a whole workbook do
 _RECEIPT = (' The result is Google\'s receipt with status "done"; outside says who can open the spreadsheet when'
             ' people outside the organisation can.')
 _ERRORS = ' An error that begins "Not done:" {nothing}. One that begins "Not confirmed:" may have {done}.'
+QUOTE_THE_TAB = (" Put a tab's name in quotes: 'Q1'!A1:F9 for cells, 'Q1' for the whole tab (an apostrophe in the name"
+                 " doubled); a bare Q1 is that cell of the first tab.")
 _TYPED = (" Sheets reads text as if it were typed: send a date as 2026-04-03 and a number as a number, never as text;"
           " an apostrophe in front keeps a text as it is. Text with a leading zero (0612) or a leading + is refused,"
           " as Sheets would drop the zero or make it a formula.")
@@ -43,19 +45,28 @@ async def _read_values(spreadsheetId: str, range: str, *, confirm: str) -> str:
 async def _read_workbook(spreadsheetId: str, ranges: list[str] | None = None, includeGridData: bool = False,
                          fields: list[str] | None = None, commentsIncluded: bool = False, *, confirm: str) -> str:
     """get_spreadsheet's one call to Google, never unlimited: the cells of a whole workbook are refused, and with no
-    fields named the plugin's are asked for. Within the limit, marked; over it, only the size."""
+    fields named the plugin's are asked for, and "comments" with commentsIncluded. Within the limit, marked; over it,
+    only the size."""
     if includeGridData and not fields and not ranges:
         raise ValueError(WHOLE_GRID)
+    fields = list(fields or sheets.workbook_fields(includeGridData))
+    if commentsIncluded and "comments" not in fields:
+        fields.append("comments")       # without it Google gives no comments, and does not say so (measured)
     arguments = _app._given({"spreadsheetId": spreadsheetId, "ranges": ranges, "includeGridData": includeGridData,
-                             "fields": fields or sheets.workbook_fields(includeGridData),
-                             "commentsIncluded": commentsIncluded})
+                             "fields": fields, "commentsIncluded": commentsIncluded})
     answer = await _app._call("get_spreadsheet", arguments, confirm=confirm, service="sheets")
     return _app._ok(_app._marked(sheets.shown_workbook(answer)))
 
 
 async def get_values(spreadsheetId: str, range: str) -> str:
-    """Read a range of a Google Sheet as its cells show, row by row. Whether a cell holds a formula, a text or a date is in get_spreadsheet with includeGridData. A range longer than 24,000 characters comes cut to whole rows, and more says where to read on. If Google asks the user first, the result says how: allow_reading."""
     return await _app._read_or_relay("get_values", {"spreadsheetId": spreadsheetId, "range": range})
+
+
+get_values.__doc__ = (
+    "Read a range of a Google Sheet as its cells show, row by row." + QUOTE_THE_TAB + " Whether a cell holds a"
+    " formula, a text or a date is in get_spreadsheet with includeGridData. A range longer than 24,000 characters"
+    " comes cut to whole rows, and more says where to read on. If Google asks the user first, the result says how:"
+    " allow_reading.")
 
 
 async def get_spreadsheet(spreadsheetId: str, ranges: list[str] | None = None, includeGridData: bool = False,
@@ -85,7 +96,7 @@ async def update_values(spreadsheetId: str, range: str, values: list[list]) -> s
 
 update_values.__doc__ = (
     "Write values into a range of a Google Sheet, given as rows of cells; null leaves a cell as it is, an empty text"
-    " clears it. Formulas go through update_formulas." + _TYPED + _RECEIPT
+    " clears it. Formulas go through update_formulas." + QUOTE_THE_TAB + _TYPED + _RECEIPT
     + _ERRORS.format(nothing="changed nothing", done="written the values: read the cells before trying again"))
 
 
@@ -96,7 +107,7 @@ async def append_values(spreadsheetId: str, range: str, values: list[list]) -> s
 
 append_values.__doc__ = (
     "Add rows to a Google Sheet: Google finds the table at range (such as Sheet1!A1) and adds them after its last"
-    " row. The same call sent twice adds the rows twice." + _TYPED + _RECEIPT
+    " row. The same call sent twice adds the rows twice." + QUOTE_THE_TAB + _TYPED + _RECEIPT
     + _ERRORS.format(nothing="added nothing", done="added the rows: read the table before trying again, or they may"
                                                    " be there twice"))
 
@@ -107,10 +118,11 @@ async def update_formulas(spreadsheetId: str, range: str, formulas: list[list]) 
 
 
 update_formulas.__doc__ = (
-    "Write formulas into a range of a Google Sheet: each starts with =; an empty text clears a cell and null leaves"
-    " it as it is. Separate a formula's arguments with semicolons, =SUM(A1;A2), which workbooks in every language"
-    " take: with commas =SUM(1,2) gives 1.2 in a Dutch or German workbook, with no error. A decimal number is better"
-    " in a cell of its own than inside a formula." + _RECEIPT
+    "Write formulas into a range of a Google Sheet: each text starts with =; an empty text clears a cell, null leaves"
+    " it as it is, and a number or true or false is written as it is. Separate a formula's arguments with"
+    " semicolons, =SUM(A1;A2), which workbooks in every language take: with commas =SUM(1,2) gives 1.2 in a Dutch or"
+    " German workbook, with no error. A decimal number is better"
+    " in a cell of its own than inside a formula." + QUOTE_THE_TAB + _RECEIPT
     + _ERRORS.format(nothing="changed nothing", done="written the formulas: read the cells before trying again"))
 
 
@@ -131,7 +143,7 @@ async def batch_clear_values(spreadsheetId: str, ranges: list[str]) -> str:
 
 batch_clear_values.__doc__ = (
     "Empty the cells of one or more ranges of a Google Sheet. What was cleared comes back only from the"
-    " spreadsheet's version history." + _RECEIPT
+    " spreadsheet's version history." + QUOTE_THE_TAB + _RECEIPT
     + _ERRORS.format(nothing="cleared nothing", done="cleared the cells: read them before trying again"))
 
 

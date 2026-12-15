@@ -76,21 +76,21 @@ def test_ten_bad_cells_are_all_named():
 
 # ── check_formulas ──────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("value", ["plain", "SUM(1;2)", " =SUM(1;2)", "'=SUM(1;2)", "+1+1", " ", 5, 0, 1.5, True,
-                                   False])
-def test_what_is_no_formula_is_refused_by_its_place(value):
+@pytest.mark.parametrize("value", ["plain", "SUM(1;2)", " =SUM(1;2)", "'=SUM(1;2)", "+1+1", " ", "5", "TRUE"])
+def test_text_that_is_no_formula_is_refused_by_its_place(value):
     assert refused(sheets.check_formulas, [[value]]) == FORMULAS.format(places=f"Row 1, column 1 ({json.dumps(value)})")
 
 
-def test_a_formula_an_empty_text_and_null_pass():
-    assert sheets.check_formulas([["=SUM(1;2)", "", None], [], ["=A1"]]) is None
+def test_a_formula_an_empty_text_null_a_number_and_true_or_false_pass():
+    """Only text without = would be stored as a constant where a formula was meant (design 2)."""
+    assert sheets.check_formulas([["=SUM(1;2)", "", None], [], ["=A1", 5, 0, 1.5, -2, True, False]]) is None
 
 
 def test_formulas_name_their_places_as_values_do():
     assert refused(sheets.check_formulas, [["=A1"], ["=A2", "plain"]]) == FORMULAS.format(
         places='Row 2, column 2 ("plain")')
-    said = refused(sheets.check_formulas, [[n for n in range(11)]])
-    assert said.endswith("; Row 1, column 10 (9) and 1 more. Google would store them as plain values and report"
+    said = refused(sheets.check_formulas, [[str(n) for n in range(11)]])
+    assert said.endswith('; Row 1, column 10 ("9") and 1 more. Google would store them as plain values and report'
                          " success. Use update_values for values; an empty text clears a cell and null leaves it as it"
                          " is. Nothing was sent.")
 
@@ -128,6 +128,30 @@ def test_a_long_range_shows_the_rows_that_fit_whole_within_the_limit():
     with_one_more = {**got, "values": rows[:shown + 1], "rows_shown": shown + 1,
                      "more": f"The range goes on: read 'T1'!A{2 + shown}:D2000 for the rest."}
     assert len(json.dumps(with_one_more, ensure_ascii=False)) + sheets.ROOM > LIMIT
+
+
+def as_served(result: dict) -> str:
+    """The text a read's result leaves as, by the server's own way out."""
+    return server._ok(server._marked(result))
+
+
+LONE_SURROGATE_ROWS = [["\ud800"]] + [["é" * 100] for _ in range(200)]
+
+
+def test_a_range_with_a_lone_surrogate_is_cut_as_it_is_served_escaped():
+    """A cell UTF-8 cannot carry makes the whole result escaped, é six characters each: 20,000 é's do not fit."""
+    got = sheets.shown_values({"range": "'T1'!A1:A201", "values": LONE_SURROGATE_ROWS})
+    assert 0 < got["rows_shown"] < 201 and got["values"] == LONE_SURROGATE_ROWS[:got["rows_shown"]]
+    assert len(as_served(got)) <= LIMIT
+    one_more = {**got, "values": LONE_SURROGATE_ROWS[:got["rows_shown"] + 1]}
+    assert len(as_served(one_more)) > LIMIT
+
+
+def test_a_workbook_with_a_lone_surrogate_is_measured_escaped():
+    content = {"properties": {"title": "\ud800"}, "sheets": [{"properties": {"title": "é" * 100}}] * 150}
+    size = len(as_served(content))
+    assert size > LIMIT > len(json.dumps(server._marked(content), ensure_ascii=False))
+    assert sheets.shown_workbook({"content": content})["too_long"] == size
 
 
 def test_room_is_left_for_exactly_the_third_party_line():

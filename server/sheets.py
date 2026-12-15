@@ -8,10 +8,12 @@ edit tool, whose cell kinds empty every cell they cover and give no value for.
 
 A read gives at most LIMIT characters of the text served, the third-party line `server._marked` puts first
 included (ROOM): a range is cut to whole rows and says where to read on, a workbook is not shown at all and says how
-to narrow the request. Results are served as JSON with characters as they are, and counted so."""
+to narrow the request. Results are served as JSON with characters as they are, escaped all when one cell holds what
+UTF-8 cannot carry (content.as_json), and counted in the form served."""
 import json
 import re
 
+import content
 import outcomes
 import raw_edits
 
@@ -87,14 +89,19 @@ def check_values(values: list[list]) -> None:
 
 
 def check_formulas(formulas: list[list]) -> None:
-    """Refuses every value that is neither null, nor an empty text, nor a text starting with =."""
-    _refuse_places(formulas, lambda value: not (value is None or value == ""
-                                                or isinstance(value, str) and value.startswith("=")), NOT_FORMULAS)
+    """Refuses text that is neither empty nor starts with =; numbers, true or false and null pass as they are."""
+    _refuse_places(formulas, lambda value: isinstance(value, str) and value != "" and not value.startswith("="),
+                   NOT_FORMULAS)
+
+
+def _served_size(result: dict) -> int:
+    """The length of `result` as served behind the third-party line (content.as_json)."""
+    return len(content.as_json(result)) + ROOM
 
 
 def _fits(result: dict) -> bool:
-    """Whether `result`, served behind the third-party line with characters as they are, is at most LIMIT."""
-    return len(json.dumps(result, ensure_ascii=False)) + ROOM <= LIMIT
+    """Whether `result`, as served, is at most LIMIT."""
+    return _served_size(result) <= LIMIT
 
 
 def _moved_on(a1_range: str, rows: int) -> str:
@@ -135,10 +142,10 @@ def workbook_fields(include_grid: bool) -> list[str]:
 def shown_workbook(answer: dict) -> dict:
     """get_spreadsheet's `content` as it came within LIMIT; over it, only its size as it would have been served (the
     third-party line included, as LIMIT counts it) and how to narrow the request."""
-    content = answer["content"]
-    if _fits(content):
-        return content
-    size = len(json.dumps(content, ensure_ascii=False)) + ROOM
+    workbook = answer["content"]
+    size = _served_size(workbook)
+    if size <= LIMIT:
+        return workbook
     return {"too_long": size, "how_to_narrow": TOO_LONG.format(size=size, limit=LIMIT)}
 
 
