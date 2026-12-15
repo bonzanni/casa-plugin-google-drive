@@ -30,8 +30,9 @@ NOT_FORMULAS = ("A formula starts with =, and these do not: {places}. Google wou
 PLACE = "Row {row}, column {column} ({value})"
 NAMED_PLACES = 10
 MORE_ROWS = "The range goes on: read {next_range} for the rest."
-ONE_ROW_TOO_LONG = ("The first row of this range is too long to show. Ask for fewer columns; a cell too long to show by"
-                    " itself comes only with the whole sheet: download_file as CSV or XLSX.")
+ONE_ROW_TOO_LONG = ("The first row of this range is too long to show here. Ask for fewer columns, or for that row"
+                    " alone: {one_row}. A cell too long to come even by itself comes only with the whole sheet:"
+                    " download_file as CSV or XLSX.")
 TOO_LONG = ("Nothing is shown because the answer has {size} characters and at most {limit} fit. Ask for smaller ranges,"
             " or name fewer fields.")
 VALUES_ELSEWHERE = ("Request {at} ({kind}): values and formulas go through update_values, append_values and"
@@ -56,6 +57,7 @@ _GRID_FIELDS = ["sheets.properties.sheetId", "sheets.properties.title", "sheets.
                 "sheets.data.rowData.values.effectiveFormat.numberFormat"]
 
 _FIRST_CELL = re.compile(r"(\$?[A-Za-z]*\$?)([0-9]+)(.*)", re.DOTALL)
+_LAST_COLUMN = re.compile(r":(\$?[A-Za-z]+)\$?[0-9]*")
 _CELL = re.compile(r"\$?([A-Za-z]+)\$?([1-9][0-9]*)")
 
 
@@ -112,10 +114,18 @@ def _moved_on(a1_range: str, rows: int) -> str:
     return f"{tab}{bang}{column}{int(row) + rows}{rest}"
 
 
+def _first_row(a1_range: str) -> str:
+    """The range's first row alone: its first cell to its last column, in that row; the tab kept as it is."""
+    tab, bang, cells = a1_range.rpartition("!")
+    column, row, rest = _FIRST_CELL.fullmatch(cells).groups()
+    last = _LAST_COLUMN.fullmatch(rest)
+    return f"{tab}{bang}{column}{row}" + (f":{last[1]}{row}" if last else "")
+
+
 def shown_values(answer: dict) -> dict:
     """get_values' answer within LIMIT; over it, the rows that fit whole, how many of how many, and where to read
-    on. When not even the first row fits: no rows, the ways out, and where to read on after that row when there are
-    more. No `values` is no rows."""
+    on. When not even the first row fits: no rows, the ways out (that row alone first), and where to read on after
+    it when there are more. No `values` is no rows."""
     rows = answer.get("values", [])
     whole = {**answer, "values": rows}
     if _fits(whole):
@@ -132,7 +142,7 @@ def shown_values(answer: dict) -> dict:
         fitting, over = (middle, over) if _fits(first(middle)) else (fitting, middle)
     if fitting == 0:
         after = " " + MORE_ROWS.format(next_range=_moved_on(answer["range"], 1)) if len(rows) > 1 else ""
-        return {**answer, "values": [], "more": ONE_ROW_TOO_LONG + after}
+        return {**answer, "values": [], "more": ONE_ROW_TOO_LONG.format(one_row=_first_row(answer["range"])) + after}
     return first(fitting)
 
 

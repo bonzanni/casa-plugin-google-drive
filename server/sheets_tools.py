@@ -32,8 +32,10 @@ _ERRORS = ' An error that begins "Not done:" {nothing}. One that begins "Not con
 QUOTE_THE_TAB = (" Put a tab's name in quotes: 'Q1'!A1:F9 for cells, 'Q1' for the whole tab (an apostrophe in the name"
                  " doubled); a bare Q1 is that cell of the first tab.")
 _TYPED = (" Sheets reads text as if it were typed: send a date as 2026-04-03 and a number as a number, never as text;"
-          " an apostrophe in front keeps a text as it is. Text with a leading zero (0612) or a leading + is refused,"
-          " as Sheets would drop the zero or make it a formula.")
+          " an apostrophe in front keeps a text as it is. Only text of digits alone with a leading zero (00123,"
+          " 0612345678) and text with a leading + are refused, as Sheets would drop the zero or make it a formula;"
+          ' other text is sent and read as typed ("0.50" becomes 0.5), so put an apostrophe in front of what must'
+          " stay as it is.")
 
 
 async def _read_values(spreadsheetId: str, range: str, *, confirm: str) -> str:
@@ -77,8 +79,9 @@ async def get_spreadsheet(spreadsheetId: str, ranges: list[str] | None = None, i
 
 get_spreadsheet.__doc__ = (
     "Without fields: the spreadsheet's title, its locale and its tabs, each with its ID (sheetId) and size. With"
-    " includeGridData and ranges: for each cell what was typed (a formula, a text, a number), what it shows and its"
-    " number format; a date is a number with a date format. includeGridData needs ranges or fields." + QUOTE_THE_TAB
+    " includeGridData and ranges, and without fields: for each cell what was typed (a formula, a text, a number), what"
+    " it shows and its number format; a date is a number with a date format; fields of your own replace them."
+    " includeGridData needs ranges or fields." + QUOTE_THE_TAB
     + " An answer over 24,000 characters is not shown: the result gives its size and how to narrow the request. If"
     " Google asks the user first, the result says how: allow_reading.")
 
