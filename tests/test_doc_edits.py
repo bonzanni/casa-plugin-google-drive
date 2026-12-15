@@ -201,6 +201,27 @@ CASES = {
         one('say "x" now'), [change('"x"', "“x”")], one("say “x” now")),
     "curly quotes made straight": (
         one("say “x” now"), [change("“x”", '"x"')], one('say "x" now')),
+    "curly quotes written straight stay curly": (
+        one("“Hello” said Bob"), [change('"Hello" said Bob', '"Hi" said Rob')], one("“Hi” said Rob")),
+    "a low quote is a curly one": (
+        one("„Hello said Bob"), [change('"Hello said Bob', '"Hi" said Rob')], one("„Hi” said Rob")),
+    "every quote put in: after a space, a bracket and a line break, and inside a word": (
+        one("A “b” c"), [change('A "b" c', '"D" ("e") \'f\' it\'s\n"g"')], one("“D” (“e”) ‘f’ it’s", "“g”")),
+    "a quote after what stays": (
+        one("‘a’ (b c"), [change("'a' (b c", "'a' ('d' c")], one("‘a’ (‘d’ c")),
+    "a quote after a chip closes": (
+        one(paragraph("“a” ", person("Jo"), "b")), [change('"a" ⟦person: Jo⟧b', '"a" ⟦person: Jo⟧" c')],
+        one(paragraph("“a” ", person("Jo"), "” c"))),
+    "curly quotes given curly, straight ones put in": (
+        one("“Hello” said Bob"), [change("“Hello” said Bob", '“Hi" said Rob')], one('“Hi" said Rob')),
+    "straight quotes in the document stay straight": (
+        one('"Hello" said Bob'), [change('"Hello" said Bob', '"Hi" said \'Rob\'')], one('"Hi" said \'Rob\'')),
+    "a kind of quote the document has straight stays so beside a curly one": (
+        one('it’s 5" wide'), [change('it\'s 5" wide', 'it\'s 6" tall, isn\'t it')], one('it’s 6" tall, isn’t it')),
+    "a kind given curly is as the agent writes it": (
+        one("“a” it’s b"), [change("“a” it's b", "“c\" isn't d")], one("“c\" isn’t d")),
+    "one that reads as asked already, beside one that does not": (
+        one("“x” y", "z"), [change('"x"', "“x”"), change("z", "w")], one("“x” y", "w")),
     "three in one paragraph": (
         one(paragraph("one ", text("two", bold=True), " three four")),
         [change("four", "4"), change("one", "eleven"), change("two", "22222")],
@@ -297,6 +318,28 @@ def test_after_the_plan_the_document_reads_and_looks_as_written_here(name):
     before, replacements, after = CASES[name]
     plan = checked_plan(before, *replacements)
     assert shape(applied(before, plan.requests)) == shape(after)
+
+
+def beside(answer):
+    """The images beside each paragraph."""
+    return [each["paragraph"].get("positionedObjectIds")
+            for each in answer["content"]["tabs"][0]["documentTab"]["body"]["content"] if "paragraph" in each]
+
+
+def test_a_paragraph_with_an_image_beside_it_is_emptied_and_not_removed():
+    before = one("a", paragraph("b", positioned=("kix.p",)), "c", paragraph("d", positioned=("kix.q",)))
+    plan = checked_plan(before, change("a", ""), change("b", ""), change("d", ""))
+    after = applied(before, plan.requests)
+    assert [each.text for each in dm.read(after).paragraphs] == ["", "c", ""]
+    assert beside(after) == [["kix.p"], None, ["kix.q"]]
+    stays = {"text": "(paragraph emptied; the image beside it stays)"}
+    assert plan.result == {"places_changed": 3, "changed": [{"text": "(paragraph removed)"}, stays, stays]}
+
+
+def test_a_part_of_a_paragraph_with_an_image_beside_it_is_reported_as_it_reads():
+    before = one(paragraph("a b", positioned=("kix.p",)), "c")
+    assert checked_plan(before, change("a ", "")).result["changed"] == [{"text": "b"}]
+    assert checked_plan(before, change("a b", "x")).result["changed"] == [{"text": "x"}]
 
 
 def test_a_line_break_in_new_text_is_part_of_the_look():
@@ -438,6 +481,12 @@ REFUSALS = {
     "the document has it already": (
         ["“x” y"], [change('"x"', "“x”")],
         "Replacement 1: old_text and new_text: they are the same. Nothing was changed."),
+    "the same, beside a good one": (
+        ["x y"], [change("y", "z"), change("x", "x")],
+        "Replacement 2: old_text and new_text: they are the same. Nothing was changed."),
+    "the document has both already": (
+        ["“x” y", "‘z’"], [change('"x"', "“x”"), change("'z'", "‘z’")],
+        "Replacement 1: old_text and new_text: they are the same. Nothing was changed."),
     "two that overlap": (
         ["one two three"], [change("one two", "1 2"), change("two three", "2 3")],
         'Replacement 2: "two three" overlaps with replacement 1. Nothing was changed.'),
@@ -530,7 +579,8 @@ def test_several_places_are_each_listed_with_what_is_around_them():
         '- tab "Main", header: "the term"\n'
         '- tab "Main", footnote: "a term"\n'
         '- tab "Annex": "at ⟦person: Jo⟧ term"\n'
-        "Give more of the words around it, or all: true to change every one. Nothing was changed.")
+        "Give more of the words around it, or all: true to change every one; where there are no more words, use"
+        " update_doc with the position read_doc gives. Nothing was changed.")
     numbered = made(tab("t.0", "Main", paragraph("term", footnote("kix.n", 1)), "term",
                         footnotes={"kix.n": ["a term"]}))
     assert '\n- footnote: "a term"\n' in refusal(numbered, change("term", "period"))
@@ -540,7 +590,8 @@ def test_without_every_the_advice_is_to_give_more_words():
     with pytest.raises(de.DocRefused) as refused:
         de.find(dm.read(one("a term", "term")), "term")
     assert str(refused.value) == ('"term" occurs 2 times:\n- "a term"\n- "term"\n'
-                                  "Give more of the words around it.")
+                                  "Give more of the words around it; where there are no more words, use update_doc"
+                                  " with the position read_doc gives.")
 
 
 def test_at_most_ten_places_are_listed():
@@ -576,6 +627,8 @@ def test_a_place_that_needs_no_change_is_not_counted():
     before = one("say “x”", 'say "x"')
     plan = checked_plan(before, change('"x"', "“x”", all=True))
     assert plan.result == {"places_changed": 1, "changed": [{"text": "say “x”"}]}
+    both = checked_plan(one("“x”", "y"), change('"x"', "“x”"), change("y", "z"))
+    assert both.result == {"places_changed": 1, "changed": [{"text": "z"}]}
 
 
 def test_a_paragraph_that_is_emptied_reads_empty():
@@ -809,11 +862,13 @@ def expected(line, first, last, pieces, written):
         return {} if token in MARKS else looks[edge]
 
     old, left, after = line["tokens"][first:last], look(first - 1, -1), look(last, 0)
-    found, pieces, stretch = [], list(pieces), []
+    found, pieces, stretch, curly = [], list(pieces), [], curly_kinds(old, written)
+    start = line["tokens"][first - 1][0] if first else "\n"
     for (token, looks), wrote in [*zip(old, written), ((None, None), None)]:
         if token in MARKS or token is None:
             nearest = nearest_look(old, sum(each in MARKS for each, _ in found))
-            found += expected_stretch(stretch, pieces.pop(0), left, {} if token else after, nearest)
+            found += expected_stretch(stretch, pieces.pop(0), left, {} if token else after, nearest, curly,
+                                      found[-1][0] if found else start)
             stretch, left = [], {}
             if token:
                 found.append((token, looks))
@@ -823,8 +878,31 @@ def expected(line, first, last, pieces, written):
     return found
 
 
-def expected_stretch(stretch, new, left, right, nearest):
-    """`left`, `right`: the looks of what stands on either side of the stretch, a mark having none."""
+def curly_kinds(old, written):
+    """The straight quotes that become curly: what was written for a curly one, and a kind the passage has not."""
+    stood, alone = set(), {"'", '"'}
+    for (token, _), wrote in zip(old, written):
+        if token in ("'", "’", '"', "“", "”"):
+            kind = "'" if token in "'’" else '"'
+            alone.discard(kind)
+            if token != wrote:
+                stood.add(kind)
+    return stood | alone if stood else stood
+
+
+def with_curly(tokens, kinds, before):
+    found = []
+    for token in tokens:
+        if token in kinds:
+            token = ("‘’" if token == "'" else "“”")[before[-1] not in " \u00a0\n\x0b"]
+        found.append(token)
+        before = token
+    return found
+
+
+def expected_stretch(stretch, new, left, right, nearest, curly, before):
+    """`left`, `right`: the looks of what stands on either side of the stretch, a mark having none. `curly`: the
+    quotes to make curly; `before`: the token before the stretch."""
     new, head, tail = list(new), [], []
     while stretch and new and new[0] in (stretch[0][0], stretch[0][2]):
         head.append(stretch.pop(0)[:2])
@@ -841,6 +919,7 @@ def expected_stretch(stretch, new, left, right, nearest):
         look = left if head else right if tail else nearest
         if look == LINKED and not left == right == LINKED:      # beside the link, not in it
             look = right if head and tail else BOLD             # what is left of LINKED without its link
+    new = with_curly(new, curly, head[-1][0] if head else before)
     return head + [(token, [look] * len(token)) for token in new] + tail
 
 

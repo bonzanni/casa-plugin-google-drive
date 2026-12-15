@@ -393,6 +393,8 @@ def test_positioned_and_inline_images():
     doc = dm.read(made(tab("t.0", "One", paragraph("Beside", positioned=("p.1",)), paragraph(image("kix.i1"))),
                        tab("t.1", "Two", paragraph(image("kix.i2")))))
     assert doc.images == {"p.1": "t.0", "kix.i1": "t.0", "kix.i2": "t.1"}
+    assert [(each.text, each.image_beside) for each in doc.paragraphs] == [
+        ("Beside", True), ("⟦image kix.i1⟧", False), ("⟦image kix.i2⟧", False)]
     assert doc.lines[3:6] == ("1-8 [body] Beside", "[image p.1, placed beside the text]", "8-10 [body] ⟦image kix.i1⟧")
 
 

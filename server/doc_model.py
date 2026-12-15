@@ -66,6 +66,7 @@ class Paragraph:
     style: dict         # its paragraphStyle
     end_must_stay: bool  # Google refuses to delete this line end: last of its segment or cell, or before a table,
                          # section break or table of contents
+    image_beside: bool   # an image placed beside the text belongs to it, and could go with it
 
     @property
     def text(self) -> str:
@@ -341,7 +342,8 @@ class _Reader:
         self.paragraphs.append(Paragraph(
             tab=self.tab_id, tab_title=self.tab_title, segment=self.segment, place=place, units=tuple(units),
             start=start, end=end, end_suggested=end_suggested, kind=kind, level=level,
-            list_id=bullet.get("listId", "") if bullet else "", style=style, end_must_stay=must_stay))
+            list_id=bullet.get("listId", "") if bullet else "", style=style, end_must_stay=must_stay,
+            image_beside=bool(paragraph.get("positionedObjectIds"))))
         label = kind + (f", level {level + 1}" if bullet and level else "")
         self.line(f"{start}-{end} [{prefix}{label}] {_shown(units)}")
         looks = []

@@ -7,7 +7,7 @@ from one read, so the requests go from the end of each segment to its start and 
 not fit is refused in words, and then there is no plan at all."""
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, TS, Doc, NoSuchTab, Paragraph, Unit,
@@ -19,6 +19,7 @@ AROUND = 40         # characters shown on either side of a place
 PLACES = 10         # places, or paragraphs, that a message or a note names
 SHOWN_BREAK = "⟦line break⟧"
 REMOVED = "(paragraph removed)"
+EMPTIED = "(paragraph emptied; the image beside it stays)"
 
 NOTHING = " Nothing was changed."
 HOW_MANY = f"Give 1 to {MOST} replacements."
@@ -27,8 +28,9 @@ ONE_PARAGRAPH = "old_text must be within one paragraph."
 NOT_FOUND = ("{text} is not in the document as read_doc lists it. Text copied from read_file_content can carry Markdown"
              " signs.")
 SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
-MORE_WORDS = "Give more of the words around it."
-MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one."
+_NO_MORE = "; where there are no more words, use update_doc with the position read_doc gives."
+MORE_WORDS = "Give more of the words around it" + _NO_MORE
+MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one" + _NO_MORE
 PLACES_OVERLAP = "{text}: its places overlap; give more of the words around it."
 OVERLAP = "{text} overlaps with replacement {other}."
 OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses for things that are not text. Change it"
@@ -43,6 +45,9 @@ MIXED = "The words replaced did not all look the same; the new text has the look
 # What counts as the same when looking: curly and straight quotes, fixed and ordinary spaces. One character for one.
 _ALIKE = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "„": '"', "\u00a0": " ", "\u202f": " "})
 _WORD = re.compile(r"\w")
+# Straight quote -> the curly ones it can stand for, and the opening and closing one it becomes.
+_CURLY = {"'": "’‘", '"': "“”„"}
+_AS_CURLY = {"'": "‘’", '"': "“”"}
 _JOINER = "\u200d"
 _LINK_LOOK = ("link", "underline", "foregroundColor")       # a link, and what Google gives one to be seen by
 
@@ -231,7 +236,8 @@ def _segment_kinds(doc: Doc) -> dict:
 
 def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> Plan:
     """The requests that replace passages named by their text (`old_text`, `new_text`, and `all` for every place):
-    all of them, or a refusal that names the first that cannot be done."""
+    all of them, or a refusal that names the first that cannot be done. One whose places all read as asked already
+    changes none, and is refused only when nothing else changes either."""
     if not 1 <= len(replacements) <= MOST:
         raise DocRefused(HOW_MANY + NOTHING)
     taken, edits, places_changed = {}, [], 0
@@ -242,6 +248,8 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> P
             raise DocRefused(f"Replacement {number}: {refused}{NOTHING}") from None
         places_changed += sum(1 for place in per_place if place)
         edits += [edit for place in per_place for edit in place]
+    if not edits:
+        raise DocRefused(f"Replacement 1: {SAME}{NOTHING}")
     return Plan(_in_order(doc, edits), {"places_changed": places_changed, **_result(doc, edits)})
 
 
@@ -253,6 +261,8 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int) ->
         raise DocRefused(NO_OLD_TEXT)
     if "\n" in old_text:
         raise DocRefused(ONE_PARAGRAPH)
+    if old_text == new_text:
+        raise DocRefused(SAME)
     matches = find(doc, old_text, tab=tab, every=replacement.get("all", False), advice=MORE_WORDS_OR_ALL)
     for match in matches:
         for other, first, last in taken.get(_key(match.paragraph), []):
@@ -260,10 +270,7 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int) ->
                 raise DocRefused(OVERLAP.format(text=_quoted(old_text), other=other))
     for match in matches:
         taken.setdefault(_key(match.paragraph), []).append((number, match.first, match.last))
-    per_place = [_edits(match, old_text, new_text) for match in matches]
-    if not any(per_place):
-        raise DocRefused(SAME)
-    return per_place
+    return [_edits(match, old_text, new_text) for match in matches]
 
 
 def _key(paragraph: Paragraph) -> tuple:
@@ -278,11 +285,13 @@ def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
     marks = [at for at in range(match.first, match.last) if units[at].mark]
     pieces = _cut_at_marks(new_text, [units[at].text for at in marks])
     written = _as_written(units[match.first:match.last], old_text)
+    curled = _curled_quotes(units[match.first:match.last], written)
     starts, ends = [match.first, *(at + 1 for at in marks)], [*marks, match.last]
     edits = []
     for first, last, piece in zip(starts, ends, pieces):
         edit = _edit(match, first, last, written[first - match.first:last - match.first], piece)
         if edit:
+            edit = replace(edit, text=_curl(edit.text, curled, units[edit.first - 1].text if edit.first else ""))
             check_text(edit.text, "new_text")
             if _touches_a_suggestion(edit):
                 raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))
@@ -314,6 +323,31 @@ def _as_written(units, old_text: str) -> list[str]:
         written.append(old_text[at:at + size])
         at += size
     return written
+
+
+def _curled_quotes(units, written: list[str]) -> set[str]:
+    """The straight quotes that new text of a passage gets curly: when the agent wrote straight ones for curly ones
+    of the document, those, and a kind the passage has none of. A kind it has straight, or that the agent wrote
+    curly, is put in as given."""
+    had = {straight: [(unit.text, wrote) for unit, wrote in zip(units, written) if unit.text in (straight, *curly)]
+           for straight, curly in _CURLY.items()}
+    stood = {straight for straight, quotes in had.items() if any(
+        text != straight and wrote == straight for text, wrote in quotes)}
+    return stood | {straight for straight, quotes in had.items() if not quotes} if stood else set()
+
+
+def _curl(text: str, quotes: set[str], before: str) -> str:
+    """`text` with these straight quotes made curly: the opening one at the start of a paragraph and after white
+    space or an opening bracket, else the closing one. `before` is what stands before it in its paragraph."""
+    curled = []
+    for character in text:
+        if character in quotes:
+            opens = not before or before[-1].isspace() or unicodedata.category(before[-1]) == "Ps"
+            curled.append(_AS_CURLY[character][0 if opens else 1])
+        else:
+            curled.append(character)
+        before = character
+    return "".join(curled)
 
 
 def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> _Edit | None:
@@ -355,7 +389,8 @@ def _edit(match: Match, first: int, last: int, written: list[str], new: str) -> 
     looks = [_look(unit) for unit in units[start:end] if not unit.text.isspace()]
     return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end,
                  text=new[come[0][0]:come[-1][1]] if come else "", look=look,
-                 line_end=not new and (first, last) == (0, len(units)) and not paragraph.end_must_stay,
+                 line_end=not new and (first, last) == (0, len(units))
+                 and not paragraph.end_must_stay and not paragraph.image_beside,
                  mixed=bool(come) and any(each != looks[0] for each in looks))
 
 
@@ -458,6 +493,9 @@ def _result(doc: Doc, edits: list[_Edit]) -> dict:
 def _reads(paragraph: Paragraph, edits: list[_Edit]) -> str:
     if any(edit.line_end for edit in edits):
         return REMOVED
+    if paragraph.image_beside and any((edit.first, edit.last, edit.text) == (0, len(paragraph.units), "")
+                                      for edit in edits):
+        return EMPTIED
     shown = [_shown(unit) for unit in paragraph.units]
     for edit in sorted(edits, key=lambda edit: (edit.passage, edit.first), reverse=True):
         shown[edit.first:edit.last] = [edit.text.replace(LINE_BREAK, SHOWN_BREAK)]
