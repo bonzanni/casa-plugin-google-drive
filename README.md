@@ -42,7 +42,7 @@ For archives, a **shared drive** is recommended: the organisation owns the files
 
 ## Casa set-up
 
-1. Ask your agent in Casa to install the plugin for the agents that need it, with full access or a profile (see [Profiles](#profiles)), for example: *"Install the Google Drive plugin from bonzanni/casa-plugin-google-drive for you."*
+1. Ask your agent in Casa to install the plugin for the agents that need it, with full access or a profile (see [Profiles](#profiles)), for example: *"Install the Google Drive plugin from bonzanni/casa-plugin-google-drive and give it to the agents that should use Drive."*
 2. Give it `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET` and `GOOGLE_DRIVE_USER_EMAIL`, for example from a 1Password item the configurator can wire.
 3. Approve Casa's callback-consent message. Casa then runs `setup_google_drive` and posts a sign-in link in your chat.
 4. Before opening the link, register Casa's redirect URI on the OAuth client, exactly: ask an agent with full access for the `redirect_uri` that `setup_google_drive` returns.
@@ -93,7 +93,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
-| `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment on any file; resolve or reopen a comment thread |
+| `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
 | `allow_reading` ⚠️ | Let the agent make one read Google asks you about |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 

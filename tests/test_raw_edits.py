@@ -11,7 +11,13 @@ from google_kinds import KINDS
 from helpers import run
 from raw_edits import ALLOWED, INSTEAD, LEFT_OUT, NOTES, RawEditRefused, check, described
 
-SPELLED = "Kinds are spelled as describe_edits and this tool's description spell them."
+
+
+def spelled(service: str) -> str:
+    """The way out for a kind the plugin does not know: the kinds there are."""
+    return "The kinds are: " + ", ".join(sorted(ALLOWED[service])) + "."
+
+
 NOTHING = " Nothing was sent."
 FIELDS = ('name the fields you mean in fields, separated by commas. Whatever fields covers without a value is emptied,'
           ' so "*" would clear everything the request does not give.')
@@ -105,7 +111,7 @@ def test_a_kind_whose_value_is_not_an_object_is_refused(service, value):
 @pytest.mark.parametrize("service", ["sheets", "docs"])
 @pytest.mark.parametrize("kind", ["add_sheet", "AddSheet", "insert_text", "notAKind", "batchUpdate"])
 def test_a_kind_not_on_the_list_is_refused_by_its_name(service, kind):
-    assert refused(service, [{kind: {}}]) == f"Request 1: this plugin does not send {kind}. {SPELLED}" + NOTHING
+    assert refused(service, [{kind: {}}]) == f"Request 1: this plugin does not send {kind}. {spelled(service)}" + NOTHING
 
 
 @pytest.mark.parametrize("service", ["sheets", "docs"])
@@ -122,8 +128,17 @@ def test_a_comment_is_refused_in_both_services():
     assert said == f"Request 1: this plugin does not send insertComment. {INSTEAD['docs']['insertComment']}" + NOTHING
 
 
+def test_an_unknown_kind_is_answered_with_every_kind_there_is_and_none_left_out():
+    """add_sheet is a spelling Google took (recording 027); the plugin names the kinds instead."""
+    for service, kind in (("sheets", "add_sheet"), ("docs", "insertPageNumber")):
+        for said in (refused(service, [{kind: {}}]), str(pytest.raises(RawEditRefused, described, service, [kind]).value)):
+            named = said.split("The kinds are: ", 1)[1].removesuffix(NOTHING).removesuffix(".").split(", ")
+            assert named == sorted(ALLOWED[service]) and not set(named) & LEFT_OUT[service], (service, said[:60])
+    assert "insertPageNumber" not in KINDS["docs"]
+
+
 def test_a_kind_of_one_service_is_not_taken_by_the_other():
-    assert refused("docs", [{"addSheet": {}}]) == f"Request 1: this plugin does not send addSheet. {SPELLED}" + NOTHING
+    assert refused("docs", [{"addSheet": {}}]) == f"Request 1: this plugin does not send addSheet. {spelled('docs')}" + NOTHING
     assert refused("sheets", [{"insertText": {}}]).startswith("Request 1: this plugin does not send insertText.")
 
 
@@ -184,7 +199,7 @@ def test_described_refuses_a_kind_not_on_the_list_as_check_does_without_the_requ
     assert str(raised.value) == f"This plugin does not send insertComment. {INSTEAD['docs']['insertComment']}"
     with pytest.raises(RawEditRefused) as raised:
         described("sheets", ["add_sheet"])
-    assert str(raised.value) == f"This plugin does not send add_sheet. {SPELLED}"
+    assert str(raised.value) == f"This plugin does not send add_sheet. {spelled('sheets')}"
 
 
 # ── describe_edits, as served ───────────────────────────────────────────────────────────────────

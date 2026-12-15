@@ -7,8 +7,8 @@ description: Use when the user asks about Google Drive, their files, documents o
 ## Your access
 
 This skill is the same for every agent that holds the plugin. A tool named here that you do not have is one your access
-leaves out. Connecting Drive and erasing its data need an agent with full access; changing files needs the `edit`
-profile, and `read` only reads. Without them, say so and who can do it; do not try another way.
+leaves out. Connecting Drive and erasing its data need an agent with full access; changing files needs full access or
+the `edit` profile; `read` only reads. Without them, say so and who can do it; do not try another way.
 
 ## Sign-in
 
@@ -65,7 +65,8 @@ said about the connection. An update does not by itself end a sign-in.
 - **Search** leaves out files Google rules ineligible for AI. Only `search_files` ordered by
   `modifiedTime` pages; `list_recent_files` gives one page, so to go through more use `search_files`
   with `orderBy` "modifiedTime desc". `get_folder_tree` gives folders only.
-- **Comments** come with `read_file_content` and `includeComments`, each thread with its `commentId`.
+- **Comments** in Google Docs, Sheets and Slides come with `read_file_content` and `includeComments`,
+  each thread with its `commentId`; a comment on another kind of file is for the user to answer in Drive.
   `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; both ask the
   user, and Google may mail the people who follow the thread. Put the thread's text and your whole
   reply in your message before asking: the card may cut a long reply. New comments cannot be written
