@@ -26,6 +26,7 @@ import docs_tools
 import drive_shape
 import outcomes
 import raw_edits
+import sheets_tools
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
@@ -1205,6 +1206,7 @@ CARD_SUMMARIES = {
     "add_image_to_doc": 'Add the image at {image_url} to "{current_title}"',
     "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
     "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
+    "add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}',
 }
 # The place of a file in no folder, or at the top of My Drive.
 MY_DRIVE = "My Drive"
@@ -1346,6 +1348,7 @@ async def resolve_comment_thread(
                          look=LOOK_AT_COMMENTS)
 
 
+sheets_tools.register(sys.modules[__name__])
 docs_tools.register(sys.modules[__name__])
 
 

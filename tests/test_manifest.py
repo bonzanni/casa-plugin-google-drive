@@ -16,14 +16,14 @@ ROOT = Path(__file__).resolve().parent.parent
 # One set per stage: a stage adds its tools to its own sets.
 DRIVE_PROTECTED = {"share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data",
                    "add_comment_reply", "resolve_comment_thread"}
-SHEETS_PROTECTED: set[str] = set()
+SHEETS_PROTECTED = {"add_sheet_comment"}
 DOCS_PROTECTED = {"add_image_to_doc"}
 PROTECTED = DRIVE_PROTECTED | SHEETS_PROTECTED | DOCS_PROTECTED
 # The tools that only read, allow_reading (design 7.1, 7.5) and describe_edits.
 DRIVE_READ = {"search_files", "list_recent_files", "get_file_metadata", "get_file_permissions", "list_file_revisions",
               "list_shared_drives", "get_shared_drive_metadata", "get_folder_tree", "read_file_content",
               "download_file", "send_file_to_chat", "allow_reading", "describe_edits"}
-SHEETS_READ: set[str] = set()
+SHEETS_READ = {"get_values", "get_spreadsheet"}
 DOCS_READ = {"read_doc"}
 READ = DRIVE_READ | SHEETS_READ | DOCS_READ
 

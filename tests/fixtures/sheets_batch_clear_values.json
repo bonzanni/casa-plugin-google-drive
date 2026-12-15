@@ -1,0 +1,9 @@
+{
+  "content": {
+    "clearedRanges": [
+      "'T1'!A1:A3"
+    ],
+    "spreadsheetId": "1sheet",
+    "status": "success"
+  }
+}

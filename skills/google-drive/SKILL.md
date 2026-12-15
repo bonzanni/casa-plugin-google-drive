@@ -1,5 +1,5 @@
 ---
-description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
+description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, wants a spreadsheet read, kept up to date or built, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
 ---
 
 # Google Drive
@@ -42,18 +42,19 @@ said about the connection. An update does not by itself end a sign-in.
   show the same `modifiedTime` and `size`; if one differs, or a part says the file changed while it was
   read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
-- **No change inside a Google Doc or Sheet, yet.** A second file is not a "change": say what cannot
+- **A Google Sheet** is read and changed in place: see Google Sheets below. `read_file_content` gives
+  only a description with sample data; an export (`download_file` as CSV or XLSX) is for another tool
+  or the chat.
+- **No change inside a Google Doc, yet.** A second file is not a "change": say what cannot
   be done and let the user choose.
-- **A Word or Excel file** is not changed in place by Google. Replace it whole, as above, or, if the user
-  wants that, make a Google copy: `download_file`, then `create_file` with the `handoff_path` and
-  `convertToGoogleType` (`became` says what it turned into). Say which of the two you did.
+- **A Word or Excel file** is not changed in place by Google, and the Sheets tools cannot read an Excel
+  file. Replace it whole, as above, or, if the user wants that, make a Google copy: `download_file`, then
+  `create_file` with the `handoff_path` and `convertToGoogleType` (`became` says what it turned into). A
+  Google copy of an Excel file is a Google Sheet, which you can then edit. Say which of the two you did.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.
 - **Scans and photos** are read by OCR and can be misread; check figures and names that matter. A
   HEIC photo cannot be read at all, only filed, downloaded or sent.
-- **A Google Sheet** reads as a description with sample data, not the whole sheet. All of it comes
-  only as an export (`download_file` as CSV or XLSX) to the handoff folder, for another tool or the
-  chat; this plugin does not read that back as text, so say what you did not see.
 - **Deleting** is `trash_file`. You cannot restore from the bin or delete for good.
 - **Files** go through Casa's handoff folder: at most 25,000,000 bytes each, kept seven days. For a
   bigger file give the link. A file the user sent in chat gets there with `share_inbound_file`.
@@ -68,9 +69,51 @@ said about the connection. An update does not by itself end a sign-in.
 - **Comments** in Google Docs, Sheets and Slides come with `read_file_content` and `includeComments`,
   each thread with its `commentId`; a comment on another kind of file is for the user to answer in Drive.
   `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; both ask the
-  user, and Google may mail the people who follow the thread. Put the thread's text and your whole
-  reply in your message before asking: the card may cut a long reply. New comments cannot be written
-  yet.
+  user, and Google may mail the people who follow the thread. Put the file's link, the thread's text
+  and your whole reply in your message before asking: the card names the file by its title only, so two
+  files of one title look the same on it, and it may cut a long reply. `add_sheet_comment` starts a
+  comment on one cell of a Google Sheet, also after the user's tap; put the file's link and the whole
+  comment in your message first in the same way. On any other file you cannot start a comment.
+
+## Google Sheets
+
+Look first: `get_spreadsheet` gives the title, the locale and each tab with its `sheetId` and size; then
+`get_values` reads the range you need. The value tools name cells as B3 or A1:F9; a tab's name goes in quotes
+('Q1'!A1:F9, or 'Q1' for the whole tab), since a bare Q1 is that cell of the first tab.
+`update_spreadsheet` and `insert_dimension` take the tab's `sheetId` and count rows and columns from 0,
+the end excluded. A read gives at most 24,000 characters; a longer range comes cut to whole rows and
+says where to read on.
+
+- **Values and formulas** go in with `update_values`, `append_values` and `update_formulas`.
+  `update_spreadsheet` is for structure and looks: tabs, formats, notes, merges, filters, charts.
+  `describe_edits` gives a kind's fields; look it up before its first use.
+- **The workbook's own ways win**: its number formats, its layout, where inputs are typed.
+- **A result that can be computed** is written as a formula, not as a number worked out beside it.
+- **Adding to a list** is `append_values`; the same call sent twice adds the rows twice. Inserting rows
+  (`insert_dimension`) moves everything below, so read again before the next write. A row inserted
+  next to a total may fall outside the total's range.
+- **Sheets reads what you send as if it were typed**, and how depends on the workbook's locale. What
+  holds in every locale: a date goes in as 2026-04-03; a number goes in as a number, never as text
+  ("10.5" became a date in a German workbook); a formula's arguments are separated by semicolons,
+  =SUM(A1;A2), as =SUM(1,2) gives 1.2 in a Dutch or German workbook, with no error. A decimal inside a
+  formula is written the workbook's way, or better, put in a cell of its own.
+- **A text that must stay as it is** (a reference, a file number, a code like 1/2) gets an apostrophe in
+  front, or Sheets turns "00123" into 123 and "1/2" into a date. A text with a leading zero or a leading
+  + is refused for that reason.
+- **Read back before you report**, and look for #REF!, #NAME? and #VALUE!: what you tell the user comes
+  from what the sheet shows then. `get_values` shows results only, and a date can look exactly like a
+  text; whether a cell holds a formula, a text or a date is in `get_spreadsheet` with `includeGridData`
+  and `ranges`.
+- **Formulas that fetch from the internet** (IMPORTDATA, IMPORTXML, IMAGE) stay #REF! until a person
+  opens the sheet and allows them.
+- **Nothing guards against a change made at the same time.** If someone inserts a row between your read
+  and your write, the write lands one row off, so read just before writing. A paste, merge, sort or
+  replace over the wrong range overwrites what is there, as it would by hand.
+- **Deleting** a tab, rows, columns or a range: Google asks, and the plugin answers yes once, with no
+  tap. Clearing cells (`batch_clear_values`) or writing over them asks nobody. What is lost comes back
+  only from the spreadsheet's version history, in Sheets.
+- **A tab** is copied, into the same spreadsheet or another, with `copy_sheet_to_another_spreadsheet`.
+- No macros, scripts or data sources.
 
 ## Drive already does this
 
