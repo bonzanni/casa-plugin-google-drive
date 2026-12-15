@@ -1,5 +1,5 @@
 ---
-description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, wants a spreadsheet read, kept up to date or built, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
+description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, edited or turned into a PDF, wants a spreadsheet read, kept up to date or built, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
 ---
 
 # Google Drive
@@ -42,15 +42,14 @@ said about the connection. An update does not by itself end a sign-in.
   show the same `modifiedTime` and `size`; if one differs, or a part says the file changed while it was
   read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
-- **A Google Sheet** is read and changed in place: see Google Sheets below. `read_file_content` gives
-  only a description with sample data; an export (`download_file` as CSV or XLSX) is for another tool
-  or the chat.
-- **No change inside a Google Doc, yet.** A second file is not a "change": say what cannot
-  be done and let the user choose.
-- **A Word or Excel file** is not changed in place by Google, and the Sheets tools cannot read an Excel
-  file. Replace it whole, as above, or, if the user wants that, make a Google copy: `download_file`, then
-  `create_file` with the `handoff_path` and `convertToGoogleType` (`became` says what it turned into). A
-  Google copy of an Excel file is a Google Sheet, which you can then edit. Say which of the two you did.
+- **A Google Sheet or Doc** is read and changed in place: see Google Sheets and Google Docs below.
+  `read_file_content` gives a Sheet only as a description with sample data; an export (`download_file`
+  as CSV, XLSX or PDF) is for another tool or the chat.
+- **A Word or Excel file** is not changed in place by Google. `read_doc` reads a Word file; the Sheets
+  tools cannot read an Excel file. Replace it whole, as above, or, if the user wants that, make a Google
+  copy: `download_file`, then `create_file` with the `handoff_path` and `convertToGoogleType` (`became`
+  says what it turned into). A Google copy of a Word file is a Google Doc, and of an Excel file a Google
+  Sheet; either you can then edit. Say which of the two you did.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.
 - **Scans and photos** are read by OCR and can be misread; check figures and names that matter. A
@@ -115,6 +114,44 @@ says where to read on.
 - **A tab** is copied, into the same spreadsheet or another, with `copy_sheet_to_another_spreadsheet`.
 - No macros, scripts or data sources.
 
+## Google Docs
+
+Read the document with `read_doc` before you change it, and quote from that listing: it is the document's
+own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`), and the
+comments; it is for reading.
+
+- **The text tools first**: `replace_in_doc` changes words, `add_to_doc` adds paragraphs, `add_image_to_doc`
+  adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
+  requests of one batch ordered from the end of the document to the start.
+- **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
+- **New text follows the document**: its language, its style, its numbering. A clause added between two
+  headings that a list numbers gets its number; one added after the last gets none, and the result says
+  so: tell the user, who can number it by hand.
+- **Text added is plain.** Looks, links and tables are `update_doc`'s work; a new document full of them is
+  better made with `create_file` from Markdown or HTML.
+- **Comments** hang on words. Before you rewrite a commented passage, look at its comments: replacing all
+  of it removes the comment's anchor, and the Docs tools do not see comments, so nothing warns you.
+- **An image** needs an https address anyone can open; Google fetches it the moment the change is sent, so
+  put the whole address in your message before asking. An image that is only in Drive or in the chat has
+  no such address: it comes in with a document made from Word or HTML.
+- **Suggestions** (tracked changes) cannot be made: Google does not accept them yet. When the user wants
+  changes proposed rather than made, list them in chat, or edit a copy (`copy_file`) and leave the original
+  as it is. A change that touches someone's pending suggestion is refused; open suggestions are the user's
+  to settle before the document is signed or sent.
+- **Look at what changed.** The result shows each changed paragraph as it now reads. The text is looked up
+  when you write, so if someone moved those words since your read, the change is where they now stand. A
+  document someone is typing in can refuse your edits several times in a row: read again, then try again.
+- **Deleting** a section, a table or a tab: Google asks nobody. What is lost comes back only from the
+  document's version history, in Docs.
+
+**From a Doc to a PDF.** `download_file` as PDF puts it in the handoff folder; `send_file_to_chat` sends it,
+`create_file` with its `handoff_path` files it in Drive. Look at the PDF itself before you send it or have
+it signed. With the PDF editor at hand: `open_pdf` with the `handoff_path`, `sign_pdf`, then
+`send_pdf_to_chat` with the signed version, then `create_file` with the `handoff_path` that one returns, to
+file it. The path from before still holds the unsigned PDF; whether the signed one reached the chat is what
+`casa_delivery` says. Without the PDF editor, or when your access to it leaves signing out, deliver the PDF
+and say that signing is still to be done.
+
 ## Drive already does this
 
 Search inside PDFs and scans, revisions, and a link to every file. Do not build your own copy of
@@ -169,8 +206,4 @@ Examples of what is possible, not rules:
 
 - An email attachment: Gmail `download_attachment`, then `create_file` with the `handoff_path`.
 - A resolution to sign: `create_file` from your text with `convertToGoogleType` (a Google Doc), then
-  `download_file` as PDF. With the PDF editor at hand: `open_pdf` with the `handoff_path`, `sign_pdf`,
-  then `send_pdf_to_chat` with the signed version, then `create_file` with the `handoff_path` that one
-  returns. The path from before still holds the unsigned PDF; whether the signed one reached the chat
-  is what `casa_delivery` says. Without the PDF editor, or when your access to it leaves signing out,
-  deliver the PDF and say that signing is still to be done.
+  on as in From a Doc to a PDF, under Google Docs.
