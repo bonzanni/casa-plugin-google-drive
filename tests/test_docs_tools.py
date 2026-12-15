@@ -696,10 +696,9 @@ def test_update_doc_names_every_kind_and_its_rules():
         assert fact in rules, fact
 
 
-def test_add_to_doc_says_where_a_numbered_heading_gets_its_number():
+def test_add_to_doc_leaves_it_to_the_result_whether_a_heading_has_a_number():
     own = inspect.cleandoc(docs_tools.add_to_doc.__doc__)
-    assert ("right after or right before a numbered heading of its kind" in own and "elsewhere it does not" in own
-            and "the result says so" in own)
+    assert "where Google's tools allow it, and the result says when it has none" in own
 
 
 def test_no_text_gives_a_tab_a_fixed_id():

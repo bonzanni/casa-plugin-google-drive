@@ -8,20 +8,26 @@ end in it makes a paragraph, and both halves keep the paragraph's style and its 
 heading in a list too, whatever stands before it (281); a heading's ID stays with the words it had (272, 274, 281), and
 the one Google makes up for a new heading is left out here; a deletion can take whole paragraphs (190), never a line end
 Google holds to be needed (138, 197); `fields` names what is set, and what is named there and absent from the style is
-cleared (184, 188); bullets come off with their list spacing (188) and go on as a new list with the indent of its level,
-whatever the indent was, on empty paragraphs too (206, 210); they join the list of the paragraph right before them when
-that is of the same preset, a heading's list too (320), and not when it is of another (322, 324); leading tabs make the
-level and go (206); an image is one position in its paragraph (192).
+cleared (184, 188); no link to a bookmark can be set (354, 365), but text put inside linked words takes their link,
+whichever it is (361, 363), and a style that does not name `link` leaves it (367); bullets come off with their list
+spacing (188) and go on as a new list with the indent of its level, whatever the indent was, on empty paragraphs too
+(206, 210); they join the list of the paragraph right before them when that is of the same preset, a heading's list too
+(320), and not when it is of another (322, 324); leading tabs make the level and go (206); an image is one position in
+its paragraph (192).
 
-What nobody measured raises `Unmeasured` instead of guessing: a deletion that would join two paragraphs, text put
+What nobody measured raises `Unmeasured` instead of guessing: what link text gets at the edge of linked words, unless
+the requests go on to set it; a deletion that would join two paragraphs, text put
 between two characters in a suggestion, a deletion inside one, bullets put on an item of a list. Also not modelled: a
 style over a whole line can take in its line end (172)."""
 import copy
+import json
 
 from docs_made import bullets, checks, nested, numbered, numbers
 
 # The line end Google refuses to delete, in its own words (138, 197).
 REFUSED = "Invalid deletion range. Cannot delete the requested range."
+NO_BOOKMARK = "Cannot link to an invalid bookmark ID."           # and to set any link to a bookmark (354)
+_EDGE = {"url": "the link of text put at the edge of linked words: not measured"}
 _PRESETS = {"BULLET_DISC_CIRCLE_SQUARE": bullets("●○■"), "NUMBERED_DECIMAL_ALPHA_ROMAN": numbers(),
             "NUMBERED_DECIMAL_NESTED": nested(), "BULLET_CHECKBOX": checks()}
 _NEEDS_LINE_END = ("table", "sectionBreak", "tableOfContents")
@@ -42,6 +48,8 @@ def applied(answer: dict, requests: list) -> dict:
         ((kind, inner),) = request.items()
         _KINDS[kind](answer, copy.deepcopy(inner))
         numbered(answer)
+    if json.dumps(_EDGE) in json.dumps(answer):
+        raise Unmeasured("the link of text put at the edge of linked words")
     return answer
 
 
@@ -168,7 +176,13 @@ def _insert(answer, location, new):
     if index and _suggestions(opened[index - 1]) and _suggestions(opened[index - 1]) == _suggestions(opened[index]):
         raise Unmeasured("text put inside a suggestion")
     look = _inner(opened[index - 1] if index else opened[0]).get("textStyle", {})
-    opened[index:index] = new(look)
+    links = [_inner(each).get("textStyle", {}).get("link") for each in opened[max(index - 1, 0):index + 1]]
+    put = new(look)
+    if links != links[:1] * 2 and any(links):
+        for element in put:
+            if element.get("textRun", {}).get("content") != "\n":
+                _inner(element)["textStyle"]["link"] = _EDGE
+    opened[index:index] = put
     halves, line = [], []
     for element in opened:
         line.append(element)
@@ -236,6 +250,8 @@ def _set_fields(style, given, fields):
 
 def _text_style(answer, request):
     span = request["range"]
+    if any(key.startswith("bookmark") for key in request["textStyle"].get("link", {})):
+        raise Refused(NO_BOOKMARK)
     for content, at in _touched(answer, span):
         item = content[at]
         opened = _opened(item["paragraph"])

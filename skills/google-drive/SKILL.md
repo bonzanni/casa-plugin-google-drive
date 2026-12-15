@@ -118,21 +118,21 @@ says where to read on.
 ## Google Docs
 
 Read the document with `read_doc` before you change it, and quote from that listing: it is the document's
-own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`), and the
-comments; it is for reading.
+own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`), and, only
+with `includeComments: true`, the comments; it is for reading.
 
 - **The text tools first**: `replace_in_doc` changes words, `add_to_doc` adds paragraphs, `add_image_to_doc`
   adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
   requests of one batch ordered from the end of the document to the start.
 - **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
 - **New text follows the document**: its language, its style, its numbering. Where a list numbers the
-  headings, a new clause gets its number when its heading lands right before or right after a numbered
-  heading of its kind: to put a clause between two, give the next heading as `before_text`. Elsewhere it
-  gets none, and the result says so: tell the user, who can number it by hand.
+  headings, a new heading gets its number where Google's tools allow it, and the result says when it has
+  none: then tell the user, who can number it by hand.
 - **Text added is plain.** Looks, links and tables are `update_doc`'s work; a new document full of them is
   better made with `create_file` from Markdown or HTML.
-- **Comments** hang on words. Before you rewrite a commented passage, look at its comments: replacing all
-  of it removes the comment's anchor, and the Docs tools do not see comments, so nothing warns you.
+- **Comments** hang on words. Before you rewrite a passage, look for comments on it (`read_file_content`
+  with `includeComments: true`): replacing all of the words removes the comment's anchor, and the Docs
+  tools do not see comments, so nothing warns you.
 - **An image** needs an https address anyone can open; Google fetches it the moment the change is sent, so
   put the whole address in your message before asking, and say where the image goes or which one it
   replaces: the card reads the same for both. Where no words name the place (an empty cell, a header),

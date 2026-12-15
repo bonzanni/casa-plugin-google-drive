@@ -15,8 +15,8 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
 from itertools import groupby, pairwise, takewhile
+from operator import itemgetter
 from urllib.parse import urlsplit
 
 import raw_edits
@@ -28,6 +28,7 @@ MOST = 50           # replacements in one call
 MOST_PARAGRAPHS = 100   # new paragraphs in one call
 QUOTED = 80         # characters of a text that a message or a note quotes
 AROUND = 40         # characters shown on either side of a place
+MOST_PAIRS = 500_000    # pairs of an old and a new word that read the same, up to which all are compared
 PLACES = 10         # places, or paragraphs, that a message or a note names
 SHOWN_BREAK = "⟦line break⟧"
 REMOVED = "(paragraph removed)"
@@ -44,12 +45,15 @@ SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
 _NO_MORE = "; where there are no more words, use update_doc with the position read_doc gives."
 MORE_WORDS = "Give more of the words around it" + _NO_MORE
 MORE_WORDS_FOR_IMAGE = ("Give more of the words around it; where there are no more words, give at_index: the position"
-                        " at which read_doc lists {which}; and segment for one in a header or footer.")
-AFTER_IT, BEFORE_IT = "the paragraph", "the paragraph before it, which the image then follows"
+                        " of {which}; and segment for one in a header or footer.")
+AFTER_IT = "the paragraph"
+BEFORE_IT = ("the paragraph before it (an empty one takes the image itself; where there is none, make one with"
+             " update_doc)")
 MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one" + _NO_MORE
-CUTS_A_MARK = ("{text} cuts through {mark}. Quote a mark whole, with ⟦ and ⟧. What it stands for is not text, so"
-               " replacing cannot change it: leave the mark as it is in old_text and new_text, or change it with"
-               " update_doc.")
+CUTS_A_MARK = "{text} cuts through {mark}. Quote the mark whole, with ⟦ and ⟧{way}"
+CUTS_A_BREAK = ", and it can be replaced like a word."
+CUTS_AN_IMAGE = ". To put another image in its place, use add_image_to_doc (replaces)."
+CUTS_ANOTHER = ". What it stands for is not text: change that with update_doc."
 PLACES_OVERLAP = "{text}: its places overlap; give more of the words around it."
 OVERLAP = "{text} overlaps with replacement {other}."
 OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses for things that are not text. Change it"
@@ -161,6 +165,7 @@ class _Edit:
     last: int
     text: str
     look: dict          # the textStyle of `text`
+    inside: int | None  # the unit before which `text` goes in to have their link, when it has the link of words here
     line_end: bool      # the paragraph's line end goes too
     mixed: bool         # the words replaced had more than one look
 
@@ -277,7 +282,9 @@ def find(doc: Doc, text: str, *, tab: str = "", every: bool = False, advice: str
                                         places="\n".join(f"- {place}" for place in places), advice=advice))
     passages = [match for match in matches if not match.cut]
     if not passages:
-        raise DocRefused(CUTS_A_MARK.format(text=_quoted(text), mark=matches[0].cut if matches else cut))
+        mark = matches[0].cut if matches else cut
+        way = (CUTS_A_BREAK if mark == SHOWN_BREAK else CUTS_AN_IMAGE if mark.startswith("⟦image ") else CUTS_ANOTHER)
+        raise DocRefused(CUTS_A_MARK.format(text=_quoted(text), mark=mark, way=way))
     if any(one.paragraph is other.paragraph and other.first < one.last for one, other in pairwise(passages)):
         raise DocRefused(PLACES_OVERLAP.format(text=_quoted(text)))
     return matches
@@ -469,7 +476,8 @@ def _opens(quote: str, before: str) -> bool:
 
 def _stretch_edits(match: Match, first: int, last: int, written: list[str], new: str, quotes: set[str]) -> list[_Edit]:
     """The changes that make the units `first` up to `last`, a stretch without marks, read `new`: one for each part
-    that differs, between two words or signs that stay. A stretch begins and ends between whole characters, so its
+    that differs, between two words or signs that stay, but for the letters that a word with a link or a look on a part
+    of it shares with the new one at its ends. A stretch begins and ends between whole characters, so its
     clusters are the paragraph's. A word stays when `new` has it as the document or as the agent wrote it."""
     units = match.paragraph.units
     before = units[first - 1].text if first else ""
@@ -482,8 +490,8 @@ def _stretch_edits(match: Match, first: int, last: int, written: list[str], new:
         return word == "".join(old[start:end]) or (
             word == "".join(written[start:end]) and keys[at] == new_keys[other])
 
-    links = [units[first + start].style.get("link") for start, _ in old_words]
-    pairs = [pair for pair in _matched(keys, new_keys, links) if same(*pair)]
+    looks = [[_look(unit) for unit in units[first + start:first + end]] for start, end in old_words]
+    pairs = [pair for pair in _matched(keys, new_keys, looks) if same(*pair)]
     edits = []
     for (at, other), (end, new_end) in pairwise([(-1, -1), *pairs, (len(old_words), len(new_words))]):
         at, other = at + 1, other + 1
@@ -491,10 +499,22 @@ def _stretch_edits(match: Match, first: int, last: int, written: list[str], new:
             at, other = at + 1, other + 1
         while at < end and other < new_end and same(end - 1, new_end - 1):
             end, new_end = end - 1, new_end - 1
-        if at < end or other < new_end:
-            start = first + (old_words[at - 1][1] if at else 0)
-            text = curled[new_words[other][0]:new_words[new_end - 1][1]] if other < new_end else ""
-            edits.append(_edit(match, first, last, start, first + old_words[end - 1][1] if at < end else start, text))
+        if at == end and other == new_end:
+            continue
+        start = stop = first + (old_words[at - 1][1] if at else 0)
+        put = put_end = new_words[other - 1][1] if other else 0
+        if at < end:
+            stop = first + old_words[end - 1][1]
+        if other < new_end:
+            put_end = new_words[new_end - 1][1]
+        if at < end and other < new_end:            # what stays of a word that changes its look inside
+            if any(look != looks[at][0] for look in looks[at]):
+                size = _shared(units[start:stop], curled[put:put_end])
+                start, put = start + size, put + size
+            if any(look != looks[end - 1][0] for look in looks[end - 1]):
+                size = _shared(units[start:stop], curled[put:put_end], at_end=True)
+                stop, put_end = stop - size, put_end - size
+        edits.append(_edit(match, first, last, start, stop, curled[put:put_end]))
     return edits
 
 
@@ -510,54 +530,61 @@ def _keys(words: list[tuple[int, int]], texts, around, before: str, quotes: set[
     return keys
 
 
-def _matched(old: list[str], new: list[str], linked: list) -> list[tuple[int, int]]:
-    """The words and signs that old and new share, as pairs of indexes, matched in whole phrases, the longest first.
-    Spaces are left out: they are no reason to match, and do not end a phrase. `linked`: the link of each in old. Where
-    that would not keep a link whole whose text is still there ("Section" of one reference and "2" of another), the
-    links are matched first."""
+def _matched(old: list[str], new: list[str], looks: list[list[dict]]) -> list[tuple[int, int]]:
+    """The words and signs that stay, as pairs of indexes into old and new, in order: of all ways to keep them the one
+    that keeps most; of those, most that have a link, or a look (`looks`: of each in old, its characters') that is not
+    the usual one here; of those, most neighbours as neighbours, the ones of one look before others. Spaces are left
+    out. Where more than MOST_PAIRS pairs read the same, the words and signs there most often stay only beside others
+    that do."""
     ours, theirs = ([at for at, key in enumerate(keys) if not key.isspace()] for keys in (old, new))
-    old, put = [old[at] for at in ours], [new[at] for at in theirs]
-    links, there, at = [], [], 0                # as (start, end) among the words: the links, and their texts in new
-    for link, run in groupby(range(len(old)), key=lambda each: linked[ours[each]]):
-        run = list(run)
-        links += [(run[0], run[-1] + 1)] if link else []
-    texts = [tuple(old[start:end]) for start, end in links]
-    while at < len(put):
-        size = max((len(text) for text in texts if text == tuple(put[at:at + len(text)])), default=0)
-        there += [(at, at + size)] if size else []
-        at += size or 1
+    usual = Counter(json.dumps(looks[at][0], sort_keys=True) for at in ours).most_common(1)
+    usual = json.loads(usual[0][0]) if usual else {}
+    places, often, pairs = {}, Counter(old[at] for at in ours), 0
+    for other, at in enumerate(theirs):
+        places.setdefault(new[at], []).append(other)
+    for key in sorted(places, key=lambda key: often[key] * len(places[key])):
+        pairs += often[key] * len(places[key])
+        if pairs > MOST_PAIRS:
+            del places[key]
+    # What is worth more counts in a higher power of `base`, more than all that is worth less can add up to. A chain is
+    # (worth, its last link in `chain`); `best[n]` is the best one that ends in a span of places in new before n
+    # (a Fenwick tree), `above` those that end at the word before this one, by place.
+    base = len(ours) + 1
+    best, chain, last, above = [(0, -1)] * (len(theirs) + 1), [], (0, -1), {}
+    for number, at in enumerate(ours):
+        own = any("link" in look or look != usual for look in looks[at])
+        beside = 1 + base * (number > 0 and looks[ours[number - 1]][-1] == looks[at][0])
+        here = {}
+        for other in places.get(old[at], ()):
+            worth, before = above.get(other - 1, (0, -1))
+            worth += beside if before >= 0 else 0
+            span = other
+            while span:
+                if best[span][0] > worth:
+                    worth, before = best[span]
+                span &= span - 1
+            here[other] = (worth + base ** 3 + base ** 2 * own, len(chain))
+            chain.append((at, theirs[other], before))
+        for other, end in here.items():
+            last = max(last, end, key=itemgetter(0))
+            span = other + 1
+            while span < len(best):
+                best[span] = max(best[span], end, key=itemgetter(0))
+                span += span & -span
+        above = here
+    kept, link = [], last[1]
+    while link >= 0:
+        at, other, link = chain[link]
+        kept.append((at, other))
+    return kept[::-1]
 
-    def lost(pairs):
-        """How many of the links' texts in new, of two words or more, are not one piece of old."""
-        taken = {other: at for at, other in pairs}
-        found = [[taken.get(at) for at in range(start, end)] for start, end in there if end - start > 1]
-        return sum(None in each or each[-1] - each[0] != len(each) - 1 for each in found)
 
-    links_first, at, other = [], 0, 0
-    shared = [(links[one], there[two]) for one, two in _runs(texts, [tuple(put[slice(*each)]) for each in there])]
-    for (start, end), (new_start, new_end) in [*shared, ((len(old),) * 2, (len(put),) * 2)]:
-        links_first += [(at + one, other + two) for one, two in _phrases(old[at:start], put[other:new_start])]
-        links_first += zip(range(start, end), range(new_start, new_end))
-        at, other = end, new_end
-    return [(ours[at], theirs[other]) for at, other in min(_phrases(old, put), links_first, key=lost)]
-
-
-def _phrases(old: list, new: list) -> list[tuple[int, int]]:
-    """What two lists of words and signs share, as pairs of indexes: the longest run of words first, then those before
-    and after it; and between them, in the same way, the signs."""
-    ours, theirs = ([at for at, key in enumerate(keys) if _WORD.match(key)] for keys in (old, new))
-    pairs, at, other = [], 0, 0
-    for one, two in [*_runs([old[at] for at in ours], [new[at] for at in theirs]), (None, None)]:
-        end, new_end = (len(old), len(new)) if one is None else (ours[one], theirs[two])
-        pairs += [(at + sign, other + same) for sign, same in _runs(old[at:end], new[other:new_end])]
-        pairs += [] if one is None else [(end, new_end)]
-        at, other = end + 1, new_end + 1
-    return pairs
-
-
-def _runs(old: list, new: list) -> list[tuple[int, int]]:
-    blocks = SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
-    return [(block.a + at, block.b + at) for block in blocks for at in range(block.size)]
+def _shared(ours, theirs: str, *, at_end: bool = False) -> int:
+    """How many units at the start, or at the end, the new text has too, in whole characters."""
+    one, other = ([texts[start:end] for start, end in pairwise(clusters(texts))]
+                  for texts in ("".join(unit.text for unit in ours), theirs))
+    both = zip(reversed(one), reversed(other)) if at_end else zip(one, other)
+    return sum(len(text) for text, _ in takewhile(lambda pair: pair[0] == pair[1], both))
 
 
 def _edit(match: Match, first: int, last: int, start: int, end: int, text: str) -> _Edit:
@@ -573,11 +600,13 @@ def _edit(match: Match, first: int, last: int, start: int, end: int, text: str) 
     else:
         model = _nearest_text(match, start)
     look = _look(model) if model else {}
-    if start == end and "link" in look and not _inside_a_link(units, start):
+    if start == end and "link" in look and not _link_around(units, start):
         after_it = start < last and "link" not in units[start].style
         look = _look(units[start]) if after_it else {key: look[key] for key in look if key not in _LINK_LOOK}
     looks = [_look(unit) for unit in units[start:end] if not unit.text.isspace()]
-    return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end, text=text, look=look,
+    inside = next((start + at for at in clusters([unit.text for unit in units[start:end]])
+                   if text and "link" in look and _link_around(units, start + at) == look["link"]), None)
+    return _Edit(paragraph=paragraph, passage=match.first, first=start, last=end, text=text, look=look, inside=inside,
                  line_end=not text and (start, end) == (0, len(units))
                  and not paragraph.end_must_stay and not paragraph.image_beside,
                  mixed=bool(text) and any(each != looks[0] for each in looks))
@@ -587,10 +616,10 @@ def _look(unit: Unit) -> dict:
     return {key: unit.style[key] for key in TS if key in unit.style}
 
 
-def _inside_a_link(units, at: int) -> bool:
-    """Whether the units on either side of the place before unit `at` carry one and the same link."""
+def _link_around(units, at: int) -> dict | None:
+    """The link that the units on both sides of the place before unit `at` have."""
     links = [unit.style.get("link") for unit in units[max(at - 1, 0):at + 1]]
-    return len(links) == 2 and links[0] is not None and links[0] == links[1]
+    return links[0] if len(links) == 2 and links[0] == links[1] else None
 
 
 def _nearest_text(match: Match, at: int) -> Unit | None:
@@ -649,21 +678,28 @@ def _length(text: str) -> int:
 
 
 def _requests(edit: _Edit) -> list[dict]:
-    """The new text before the old, then the old text away, then the look of the new set outright."""
+    """The new text before the old, then the old text away, then the look of the new set outright. Text that is to have
+    a link goes inside the linked words and has it from there. Only a web address is set too, which holds when another
+    edit takes the words beside it away; Google sets no link to a bookmark. One linked character has no inside, so
+    there any link is set."""
     paragraph = edit.paragraph
     where = _segment(paragraph)
     start = _position(paragraph, edit.first)
     end = paragraph.end if edit.line_end else _position(paragraph, edit.last)
+    at = start if edit.inside is None else _position(paragraph, edit.inside)
     size = _length(edit.text)
     requests = []
     if edit.text:
-        requests.append({"insertText": {"location": {"index": start, **where}, "text": edit.text}})
-    if end > start:
-        requests.append({"deleteContentRange": {
-            "range": {"startIndex": start + size, "endIndex": end + size, **where}}})
+        requests.append({"insertText": {"location": {"index": at, **where}, "text": edit.text}})
+    for first, last in ((at + size, end + size), (start, at)):
+        if first < last:
+            requests.append({"deleteContentRange": {"range": {"startIndex": first, "endIndex": last, **where}}})
     if edit.text:
-        requests.append({"updateTextStyle": {"range": {"startIndex": start, "endIndex": start + size, **where},
-                                             "textStyle": edit.look, "fields": ",".join(TS)}})
+        is_set = edit.inside is None or "url" in edit.look["link"]
+        fields = [field for field in TS if field != "link" or is_set]
+        requests.append({"updateTextStyle": {
+            "range": {"startIndex": start, "endIndex": start + size, **where},
+            "textStyle": {key: edit.look[key] for key in fields if key in edit.look}, "fields": ",".join(fields)}})
     return requests
 
 
@@ -934,14 +970,14 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None) 
 
 def _numbers(doc: Doc, neighbour: Paragraph, style: str) -> bool:
     """Whether a new heading of this style cut from the neighbour has a number like those of its kind: it is one of
-    them in a list, or an item of the list, at the level, that numbers one."""
-    return bool(neighbour.list_id) and style.startswith("heading ") and (style == neighbour.kind or any(
+    them in a list of numbers, or an item of the list, at the level, that numbers one."""
+    return neighbour.numbered and style.startswith("heading ") and (style == neighbour.kind or any(
         (each.kind, each.tab, each.list_id, each.level) == (style, neighbour.tab, neighbour.list_id, neighbour.level)
         for each in doc.paragraphs))
 
 
 def _is_numbered_heading(paragraph: Paragraph) -> bool:
-    return bool(paragraph.list_id) and paragraph.kind.startswith("heading ")
+    return paragraph.numbered and paragraph.kind.startswith("heading ")
 
 
 def _joining(neighbour: Paragraph, styles: list[str]) -> int:
@@ -955,8 +991,8 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     list, at its level, and gets only its text's look; headings that the list numbers do so further on too, and get
     their style, but for the indent, when the carrier is of another kind. New numbers
     right after a numbered heading are made of the preset its list is not of: Google puts bullets in the list of the
-    paragraph before them when the preset is the same. Also the texts of the headings that are in no list while the
-    one they are modelled on is."""
+    paragraph before them when the preset is the same. Also the texts of the headings that get no number while others of
+    their style in the tab have one."""
     carrier, segment = group.carrier, _segment(group.carrier)
     text = "\n".join(text for _, text in group.new)
     text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
@@ -964,6 +1000,7 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     requests = [{"insertText": {"location": {"index": at, **segment}, "text": text}}] if text else []
     runs = [(style, [text for _, text in run]) for style, run in groupby(group.new, key=lambda each: each[0])]
     lists, unnumbered, start = [], [], group.start
+    numbered = {each.kind for each in doc.paragraphs if each.tab == carrier.tab and _is_numbered_heading(each)}
     above = carrier if group.side == "after" else _gap(doc, carrier, after=False)[0]
     for number, (style, texts) in enumerate(runs):
         end = start + _length("\n".join(texts)) + 1
@@ -971,7 +1008,8 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
         model = _nearest_of_its_kind(doc, group, style)
         paragraph_style, look = _looks(model, style)
         beside = number == (len(runs) - 1 if group.side == "before" else 0)
-        stays = _numbers(doc, carrier, style) or carrier.list_id and style == carrier.kind and beside
+        has_number = _numbers(doc, carrier, style)
+        stays = has_number or carrier.list_id and style == carrier.kind and beside
         if stays:
             paragraph_style = {key: value for side, of_list in ((paragraph_style, False), (carrier.style, True))
                                for key, value in side.items() if (key in _INDENT) == of_list}
@@ -980,13 +1018,12 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
         if not stays or style != carrier.kind:
             requests.append({"updateParagraphStyle": {"range": whole, "paragraphStyle": paragraph_style,
                                                       "fields": ",".join(PS)}})
-        if not stays:
-            if style in _PRESETS:
-                clause_above = above and _is_numbered_heading(above) and not above.list_nested
-                preset = _OTHER_NUMBERS if style == "numbered" and clause_above else _PRESETS[style]
-                lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": preset}})
-            elif model and model.list_id:
-                unnumbered += texts
+        if not stays and style in _PRESETS:
+            clause_above = above and _is_numbered_heading(above) and not above.list_nested
+            preset = _OTHER_NUMBERS if style == "numbered" and clause_above else _PRESETS[style]
+            lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": preset}})
+        if style in numbered and not has_number:
+            unnumbered += texts
         if any(texts):
             requests.append({"updateTextStyle": {"range": {**whole, "endIndex": end - 1}, "textStyle": look,
                                                  "fields": ",".join(TS)}})

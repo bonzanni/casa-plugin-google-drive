@@ -465,6 +465,8 @@ def test_kinds():
         ("first", "numbered", 0, "l.n"), ("a", "numbered", 1, "l.n"), ("i", "numbered", 2, "l.n"),
         ("task", "checklist", 0, "l.c"), ("heading item", "heading 2", 1, "l.n"),
         ("zero", "numbered", 0, "l.z"), ("upper", "numbered", 0, "l.u")]
+    assert [each.text for each in doc.paragraphs if each.numbered] == [
+        "first", "a", "i", "heading item", "zero", "upper"]
     listed = [line.split("] ")[0].split(" [")[1] for line in doc.lines[3:]]
     assert listed == ["title", "subtitle", *(f"heading {n}" for n in range(1, 7)), "bullet", "bullet, level 2",
                       "numbered", "numbered, level 2", "numbered, level 3", "checklist", "heading 2, level 2",

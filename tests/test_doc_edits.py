@@ -4,7 +4,7 @@ import json
 import random
 import re
 from functools import cache
-from itertools import count, pairwise
+from itertools import count, pairwise, takewhile
 from pathlib import Path
 
 import pytest
@@ -36,6 +36,13 @@ def reference(words):
     return text(words, underline=True, link={"url": f"https://a.example/{words.split()[-1].strip('§')}"})
 
 
+BOOKMARK = {"bookmark": {"id": "id.x", "tabId": "t.0"}}
+
+
+def in_link_of(number, words):
+    return text(words, underline=True, link={"url": f"https://a.example/{number}"})
+
+
 def one(*body, **kwargs):
     """A document of one tab."""
     return made(tab("t.0", "Tab 1", *body, **kwargs))
@@ -63,14 +70,15 @@ def shape(answer):
 
 
 def checked_plan(answer, *replacements, **kwargs):
-    """The plan, its requests held to what every one must have: its tab, and every text field set outright."""
+    """The plan, its requests held to what every one must have: its tab, and every text field but a link's set
+    outright."""
     plan = de.plan_replacements(dm.read(answer), list(replacements), **kwargs)
     for request in plan.requests:
         ((kind, inner),) = request.items()
         assert kind in ("insertText", "deleteContentRange", "updateTextStyle")
         assert (inner.get("range") or inner["location"])["tabId"]
-        if kind == "updateTextStyle":
-            assert inner["fields"] == TS
+        if kind == "updateTextStyle":       # what is put inside linked words has their link
+            assert inner["fields"] in (TS, TS.removesuffix(",link"))
     return plan
 
 
@@ -102,7 +110,8 @@ def recorded_shape(answer):
     ("186", "187", "188"), ("188", "189", "190"), ("190", "191", "192"),
     ("204", "205", "206"), ("206", "207", "208"), ("208", "209", "210"),
     ("279", "280", "281"), ("318", "319", "320"), ("320", "321", "322"), ("322", "323", "324"),
-    ("329", "330", "331"), ("331", "332", "333"), ("333", "334", "335"), ("335", "336", "337")])
+    ("329", "330", "331"), ("331", "332", "333"), ("333", "334", "335"), ("335", "336", "337"),
+    ("360", "361", "362"), ("362", "363", "364"), ("364", "367", "368")])
 def test_the_model_of_googles_rules_does_what_google_did(before, requests, after):
     assert recorded_shape(applied(RECORDED[before], RECORDED[requests])) == recorded_shape(RECORDED[after])
     assert recorded_shape(RECORDED[before]) != recorded_shape(RECORDED[after])
@@ -111,6 +120,34 @@ def test_the_model_of_googles_rules_does_what_google_did(before, requests, after
 def test_google_took_this_plan_for_two_words_of_one_sentence():
     plan = checked_plan(RECORDED["335"], change("A very bold word here.", "One very bold word there."))
     assert plan.requests == RECORDED["336"]
+
+
+def test_google_sets_no_link_to_a_bookmark():
+    with pytest.raises(docs_apply.Refused, match="Cannot link to an invalid bookmark ID"):
+        applied(RECORDED["353"], RECORDED["354"])
+
+
+def test_new_words_in_a_link_to_a_bookmark_go_where_google_gave_them_the_link():
+    """Recordings 360 to 364: before the last character of the link, and after the first when all of it goes."""
+    for before, old_text, new_text, requests, after in (
+            ("360", "Section 1", "Section 78", "361", "362"), ("362", "Section 2", "Clause 9", "363", "364")):
+        plan = checked_plan(RECORDED[before], change(old_text, new_text))
+        (style,) = [each["updateTextStyle"] for each in plan.requests if "updateTextStyle" in each]
+        assert [each for each in plan.requests if "updateTextStyle" not in each] == RECORDED[requests]
+        assert "link" not in style["textStyle"] and style["fields"] == TS.removesuffix(",link")
+        assert recorded_shape(applied(RECORDED[before], plan.requests)) == recorded_shape(RECORDED[after])
+        assert " keeps the link of the words it replaced: the bookmark id." in plan.result["note"]
+
+
+def test_a_link_to_a_web_address_is_set_too():
+    """Google takes it (356), and what text put at the edge of a link gets is not measured: where one character has the
+    link, and where another replacement takes away the linked words beside it."""
+    for words, replacements, left in (("1", [change("1", "2")], "2"),
+                                      ("1 2", [change("1 ", "1 3 "), change("2", "")], "1 3 ")):
+        before = one(paragraph("a ", text(words, **LINKED), "."))
+        plan = checked_plan(before, *replacements)
+        assert plan.requests[-1]["updateTextStyle"]["textStyle"] == LINKED
+        assert shape(applied(before, plan.requests)) == shape(one(paragraph("a ", text(left, **LINKED), ".")))
 
 
 def at(start, end=None, **more):
@@ -192,14 +229,55 @@ CASES = {
     "a space inside a link goes and the words before it change": (
         one(paragraph("See ", reference("§ 12"))), [change("See § 12", "Refer to §12")],
         one(paragraph("Refer to ", reference("§12")))),
-    "a reference that would be written anew in the link of another": (
+    "the one linked word of a sentence": (
+        one(paragraph("pay the ", reference("rent"), " and the applicable taxes")),
+        [change("pay the rent and the applicable taxes", "pay rent plus the taxes")],
+        one(paragraph("pay ", reference("rent"), " plus the taxes"))),
+    "of two that read the same the linked one stays": (
+        one(paragraph("Section 2 and ", reference("Section 2"))), [change("Section 2 and Section 2", "Section 2")],
+        one(paragraph(reference("Section 2")))),
+    "the end of a word that looks otherwise stays": (
+        one(paragraph("the 15", text("th", baselineOffset="SUPERSCRIPT"), " of May")),
+        [change("15th", "20th")],
+        one(paragraph("the 20", text("th", baselineOffset="SUPERSCRIPT"), " of May"))),
+    "the start of a word that is linked stays": (
+        one(paragraph("See ", reference("Section 12"), "a.")), [change("Section 12a", "Section 12b")],
+        one(paragraph("See ", reference("Section 12"), "b."))),
+    "both ends of such a word stay, and one that looks the same all over goes whole": (
+        one(paragraph("m", text("2", baselineOffset="SUPERSCRIPT"), "x, ", text("cat", bold=True))),
+        [change("m2x, cat", "m3x, cut")],
+        one(paragraph("m", text("3", baselineOffset="SUPERSCRIPT"), "x, ", text("cut", bold=True)))),
+    "letters put into such a word, whole characters only": (
+        one(paragraph("cafe", text("\u0301s", bold=True), ", 1", text("st", italic=True))),
+        [change("cafe\u0301s, 1st", "cafes, 21st")],
+        one(paragraph("cafe", text("s", bold=True), ", 21", text("st", italic=True)))),
+    "a letter is taken for one end only": (
+        one(paragraph("1", text("1", bold=True), ", 2", text("2", bold=True), "2")),
+        [change("11, 222", "111, 22")],
+        one(paragraph("1", text("11", bold=True), ", 2", text("2", bold=True)))),
+    "of several words changed side by side the ends are looked at": (
+        one(paragraph("12", text("a", bold=True), " or 3", text("b", italic=True))),
+        [change("12a or 3b", "12c and 4b")],
+        one(paragraph("12", text("c and 4", bold=True), text("b", italic=True)))),
+    "a sign before the linked word goes too": (
+        one(paragraph("x (", text("here", **LINKED), ") y")), [change("(here", "there")],
+        one(paragraph("x ", text("there", **LINKED), ") y"))),
+    "a sign in one link before a word in another": (
+        one(paragraph("x ", in_link_of(1, "(("), text("here", link=BOOKMARK), " y")), [change("((here", "there")],
+        one(paragraph("x ", text("there", link=BOOKMARK), " y"))),
+    "a linked sign before a word without the link": (
+        one(paragraph("x ", text("((", **LINKED), "here) y")), [change("((here", "there")],
+        one(paragraph("x there) y"))),
+    "two lines in a link": (
+        one(paragraph("see ", text("the plan", **LINKED), " x")), [change("the plan", "a\nb")],
+        one(paragraph("see ", text("a", **LINKED)), paragraph(text("b", **LINKED), " x"))),
+    "as many references as there were, two of them others: the words stay, each in the link it has": (
         one(paragraph("See ", reference("Section 1"), "; see ", reference("Section 2"), "; see ",
                       reference("Section 3"), ", ", reference("Section 4"), ".")),
         [change("See Section 1; see Section 2; see Section 3, Section 4.",
                 "Compare Section 78 or Section 3; see Section 65 or Section 4.")],
-        one(paragraph("Compare ", text("Section 78 or", link=reference("Section 1")["textRun"]["textStyle"]["link"],
-                                      underline=True), " ", reference("Section 3"), "; see Section 65 or ",
-                      reference("Section 4"), "."))),
+        one(paragraph("Compare ", in_link_of(1, "Section 78 or"), " ", in_link_of(2, "Section 3"), "; see ",
+                      in_link_of(3, "Section 65 or"), " ", reference("Section 4"), "."))),
     "one linked word that goes to the front: the rest stays": (
         one(paragraph("one ", text("two", bold=True), " three ", reference("four"))),
         [change("one two three four", "four one two three")],
@@ -253,7 +331,7 @@ CASES = {
         one(f"so {SKIN}!"), [change(f"so {SKIN}!", "so 👍!")], one("so 👍!")),
     "an accent makes another letter, whole": (
         one(paragraph("caf", text("e", bold=True), "!")), [change("cafe!", "cafe\u0301!")],
-        one("cafe\u0301!")),
+        one(paragraph("caf", text("e\u0301", bold=True), "!"))),
     "two whole paragraphs, the second before a table": (
         one("Keep", "First", "Second", table(["c"])), [change("First", ""), change("Second", "")],
         one("Keep", "", table(["c"]))),
@@ -641,8 +719,8 @@ CHIPS = paragraph("a ", person("Jo"), " b ", image("kix.i"), " c")
 CHIPS_SHOWN = "a ⟦person: Jo⟧ b ⟦image kix.i⟧ c"
 LONG = "word " * 40
 
-A_MARK = ("Quote a mark whole, with ⟦ and ⟧. What it stands for is not text, so replacing cannot change it: leave the"
-          " mark as it is in old_text and new_text, or change it with update_doc. Nothing was changed.")
+A_MARK = ("Quote the mark whole, with ⟦ and ⟧. What it stands for is not text: change that with update_doc."
+          " Nothing was changed.")
 REFUSALS = {
     "no replacements": (["x"], [], "Give 1 to 50 replacements. Nothing was changed."),
     "too many": (["x"], [change("x", "y")] * 51, "Give 1 to 50 replacements. Nothing was changed."),
@@ -1161,8 +1239,8 @@ def with_curly(tokens, kinds, before):
 
 def expected_stretch(stretch, new, left, right, nearest, curly, before):
     """`left`, `right`: the looks of what stands on either side of the stretch, a mark having none. `curly`: the
-    quotes to make curly; `before`: the token before the stretch. No word is there twice, so every word in both that
-    is in one order stays."""
+    quotes to make curly; `before`: the token before the stretch. Which words stay is the planner's own choice, held
+    to every other there is in `test_no_alignment_is_worth_more_than_the_one_taken`."""
     put = with_curly(new, curly, before)
     here = [(token, looks, wrote, earlier) for (token, looks, wrote), earlier in zip(
         stretch, [before, *(token for token, _, _ in stretch)])]
@@ -1174,29 +1252,11 @@ def expected_stretch(stretch, new, left, right, nearest, curly, before):
             wanted not in ("'", '"') or with_curly([wanted], "'\"", earlier) == with_curly([wanted], "'\"", before_it))
 
     def plain(token, earlier):
-        return with_curly([folded(token)], curly, earlier)
+        return token if token.isspace() else "".join(with_curly([folded(token)], curly, earlier))
 
-    def phrases(ours, theirs):
-        """The longest run that both have, the first of the longest; then the same before it and after it. `ours`,
-        `theirs`: places, of the words alone or, between two words that stay, of the signs."""
-        size, at, other = max(((run(ours[at:], theirs[other:]), -at, -other) for at in range(len(ours))
-                               for other in range(len(theirs))), default=(0, 0, 0))
-        if not size:
-            return []
-        return [*phrases(ours[:-at], theirs[:-other]), *zip(ours[-at:size - at], theirs[-other:size - other]),
-                *phrases(ours[size - at:], theirs[size - other:])]
-
-    def run(ours, theirs):
-        alike_ = [plain(here[one_][0], here[one_][3]) == plain(there[other][0], there[other][2])
-                  for one_, other in zip(ours, theirs)]
-        return (alike_ + [False]).index(False)
-
-    words = phrases(*([at for at, each in enumerate(side) if is_word(each[0])] for side in (here, there)))
-    pairs = []
-    for (one_, other), (next_, wanted) in pairwise([(-1, -1), *words, (len(here), len(there))]):
-        pairs += [*phrases([at for at in range(one_ + 1, next_) if not here[at][0].isspace()],
-                           [at for at in range(other + 1, wanted) if not there[at][0].isspace()]), (next_, wanted)]
-    pairs = [pair for pair in pairs[:-1] if same(here[pair[0]], there[pair[1]])]
+    pairs = de._matched([plain(token, earlier) for token, _, _, earlier in here],
+                        [plain(token, earlier) for token, _, earlier in there], [looks for _, looks, *_ in here])
+    pairs = [pair for pair in pairs if same(here[pair[0]], there[pair[1]])]
     steps = []
     for (one_, other), (next_, wanted) in pairwise([(-1, -1), *pairs, (len(here), len(there))]):
         ours, theirs, end = here[one_ + 1:next_], there[other + 1:wanted], []
@@ -1204,6 +1264,10 @@ def expected_stretch(stretch, new, left, right, nearest, curly, before):
             steps.append((ours.pop(0), theirs.pop(0)))
         while ours and theirs and same(ours[-1], theirs[-1]):
             end.insert(0, (ours.pop(), theirs.pop()))
+        if ours and theirs:
+            changes = [any(look != looks[0] for look in looks) for _, looks, *_ in (ours[0], ours[-1])]
+            steps += shared_letters(ours, theirs, False) if changes[0] else []
+            end[:0] = shared_letters(ours, theirs, True) if changes[1] and ours and theirs else []
         steps += [(ours, theirs)] if ours or theirs else []
         steps += end + ([(here[next_], there[wanted])] if next_ < len(here) else [])
     found = []
@@ -1221,6 +1285,25 @@ def expected_stretch(stretch, new, left, right, nearest, curly, before):
                 look = right_ if at and at + 1 < len(steps) else BOLD   # what is left of LINKED without its link
         found += [(token, [look] * len(token)) for _, token, _ in theirs]
     return found
+
+
+def shared_letters(ours, theirs, from_end):
+    """Takes off the first word of both, or the last, the letters they share there, and gives them as parts that
+    stay."""
+    edge = -1 if from_end else 0
+    (token, looks, *more), (_, wanted, earlier) = ours[edge], theirs[edge]
+    letters, others = (re.findall(r".[\u0300-\u036f]*", each, re.DOTALL)[::-1 if from_end else 1]
+                       for each in (token, wanted))
+    size = len("".join(letter for letter, _ in takewhile(lambda pair: pair[0] == pair[1], zip(letters, others))))
+    if not size:
+        return []
+    cut = len(token) - size if from_end else size
+    halves = [(token[:cut], looks[:cut]), (token[cut:], looks[cut:])]
+    (rest, its_looks), shared = halves if from_end else halves[::-1]
+    ours[edge:len(ours) if from_end else 1] = [(rest, its_looks, *more)] if rest else []
+    rest = wanted[:-size] if from_end else wanted[size:]
+    theirs[edge:len(theirs) if from_end else 1] = [(rest, rest, earlier)] if rest else []
+    return [(shared, None)]
 
 
 def nearest_look(old, marks_before):
@@ -1272,7 +1355,13 @@ def with_numbers(answer):
 
 def check_what_stays(document, before, requests):
     """Every character of a word that old and new text share, and of all that stands outside the passages, is still
-    there, the same one, with its look. Says nothing of how the planner compares."""
+    there, the same one, with its look; but where what they share is in another order, so that not all of it can stay.
+    Says nothing of how the planner compares."""
+    def in_order(old, pieces):
+        new_ = [folded(token) for piece in pieces for token in piece if not token.isspace()]
+        old = [folded(token) for token in old if not token.isspace() and token not in MARKS]
+        return [token for token in old if token in new_] == [token for token in new_ if token in old]
+
     before = with_numbers(before)
     left = {run["number"]: run for runs_ in characters(applied(before, requests)) for run in runs_ if "number" in run}
     lines = [line for content in document.contents() for line in content]
@@ -1281,8 +1370,10 @@ def check_what_stays(document, before, requests):
         for place, (token, _) in enumerate(line["tokens"]):
             if token in MARKS:
                 continue
-            passage = next((pieces for first, last, pieces, _ in line["edits"] if first <= place < last), None)
-            if passage is None or is_word(token) and any(token in piece for piece in passage):
+            passage, ordered = next(
+                ((pieces, in_order([each for each, _ in line["tokens"][first:last]], pieces))
+                 for first, last, pieces, _ in line["edits"] if first <= place < last), (None, False))
+            if passage is None or is_word(token) and ordered and any(token in piece for piece in passage):
                 for run in runs_[at:at + len(token)]:
                     assert left[run["number"]] == run
             at += len(token)
@@ -1301,33 +1392,70 @@ def compare(seed):
     return len(replacements)
 
 
-@pytest.mark.parametrize("sign", ["Section ", "§ ", "clause 4."])
-def test_a_reference_that_stays_keeps_its_own_link(sign):
-    """Sentences of linked references, of which some go, some are new, and the words between change: every old one
-    that is still there has its own link on all of it, and is never made of the parts of two."""
-    for seed in range(400):
+def worth(pairs, old, looks):
+    """What an alignment is worth, in this order: the words and signs it keeps; how many of those have a link or a look
+    that is not the usual one of the passage; their neighbours that stay neighbours, those of one look first."""
+    words = [at for at, word in enumerate(old) if not word.isspace()]
+    firsts = [looks[at][0] for at in words]
+    usual = max(firsts, key=firsts.count)
+    own = [at for at, _ in pairs if any("link" in look or look != usual for look in looks[at])]
+    near = [(one_, other) for (one_, there), (other, where) in pairwise(pairs)
+            if words.index(one_) + 1 == words.index(other) and there[1] + 1 == where[1]]
+    return len(pairs), len(own), sum(looks[one_][-1] == looks[other][0] for one_, other in near), len(near)
+
+
+def alignments(old, new):
+    """Every way to keep words of `old` in `new`, each as ((place in old, (place in new, its count among the words)),
+    ...) in order."""
+    places = [at for at, word in enumerate(new) if not word.isspace()]
+
+    def after(at, count_):
+        yield ()
+        for one_ in range(at, len(old)):
+            for other in range(count_, len(places)):
+                if old[one_] == new[places[other]] and not old[one_].isspace():
+                    for rest in after(one_ + 1, other + 1):
+                        yield ((one_, (places[other], other)), *rest)
+
+    return after(0, 0)
+
+
+def test_no_alignment_is_worth_more_than_the_one_taken():
+    """Short passages of few words, so that most are there more than once, against every alignment there is."""
+    links = [{"link": {"url": f"https://a.example/{number}"}} for number in (1, 2)]
+    for seed in range(1500):
         random_ = random.Random(seed)
 
-        def joined(references):
-            return [part for words in references for part in (
-                random_.choice((" and ", " or ", ", ", " and in ", "; see ")), words)][1:]
+        def words():
+            return [part for _ in range(random_.randint(1, 6))
+                    for part in (random_.choice("aab.,") if random_.random() < 0.8 else "c", " ")][:-1]
 
-        old = [f"{sign}{number}" for number in range(1, random_.randint(2, 6))]
-        kept = [each for each in old if random_.random() < 0.6] or old[-1:]
-        added = [part for words in kept for part in (
-            [f"{sign}{random_.randint(20, 99)}", words] if random_.random() < 0.2 else [words])]
-        start, end = random_.choice(("So ", "See ", "See also ")), random_.choice((" etc", ".", " now"))
-        before = one(paragraph(start, *(reference(part) if part in old else part for part in joined(old)), end))
-        old_text = dm.read(before).paragraphs[0].text
-        new_text = "".join((random_.choice((start, "Compare ")), *joined(added), end))
-        if new_text == old_text:
-            continue
-        after = dm.read(applied(before, checked_plan(before, change(old_text, new_text)).requests)).paragraphs[0]
-        assert after.text == new_text, seed
-        for words in kept:
-            at = re.search(re.escape(words) + r"(?!\d)", new_text).start()
-            links = [unit.style.get("link") for unit in after.units[at:at + len(words)]]
-            assert links == [reference(words)["textRun"]["textStyle"]["link"]] * len(words), (seed, old_text, new_text)
+        old, new_ = words(), words()
+        looks, look = [], {}
+        for word in old:
+            look = look if random_.random() < 0.5 else random_.choice([{}, {}, BOLD, *links])
+            looks.append([look, random_.choice([{}, BOLD])] if random_.random() < 0.1 else [look])
+        count_ = {at: number for number, at in enumerate(at for at, word in enumerate(new_) if word != " ")}
+        taken = [(at, (other, count_[other])) for at, other in de._matched(old, new_, looks)]
+        assert all(old[at] == new_[other] for at, (other, _) in taken), seed
+        assert worth(taken, old, looks) == max(worth(each, old, looks) for each in alignments(old, new_)), (
+            seed, old, new_, looks, taken)
+
+
+def test_a_passage_too_long_to_compare_whole_keeps_what_stands_beside_its_rarer_words(monkeypatch):
+    """Over the limit the words that are there most often are kept only beside others that stay."""
+    before = one(paragraph("the cat of ", text("the", bold=True), " dog of the house"))
+    cut = [change("the cat of the dog of the house", "the cat or the dog of a house")]
+    whole = checked_plan(before, *cut).requests
+    monkeypatch.setattr(de, "MOST_PAIRS", 4)
+    assert checked_plan(before, *cut).requests == whole
+    words = "the cat the dog".split()
+    assert de._matched(words, words, [[{}]] * 4) == [(1, 1), (3, 3)]
+
+
+def test_a_word_that_looks_the_same_all_over_is_changed_whole():
+    for old, new_ in (("cat", "cut"), ("cat", "cast")):
+        assert checked_plan(one(f"a {old}."), change(old, new_)).requests[0]["insertText"]["text"] == new_
 
 
 def test_random_replacements_leave_what_the_rules_say():
@@ -1762,7 +1890,7 @@ def test_the_requests_of_an_addition_with_lists():
 @pytest.mark.parametrize("before, where, first", [
     (one(clause("One"), lists=MORE), {"after_text": "One"}, "NESTED"),
     (one(clause("One"), lists={"kix.n": nested()}), {"after_text": "One"}, "ALPHA_ROMAN"),
-    (one(clause("One"), lists={"kix.n": bullets()}), {"after_text": "One"}, "NESTED"),
+    (one(clause("One"), lists={"kix.n": bullets()}), {"after_text": "One"}, "ALPHA_ROMAN"),
     (one(clause("One"), "Text", lists=MORE), {"after_text": "Text"}, "ALPHA_ROMAN"),
     (one("Text", clause("One"), lists=MORE), {"before_text": "One"}, "ALPHA_ROMAN"),
     (one(item("one", list_id="kix.c"), lists={"kix.c": checks()}), {"after_text": "one"}, "ALPHA_ROMAN"),
@@ -1861,6 +1989,34 @@ def test_a_heading_left_without_a_number_is_said():
     other = one(clause("One"), "Text", clause("Sub", heading=2, level=1), lists=MORE)
     assert addition(other, new(("a", "heading 1"), ("b", "heading 2")), after_text="Text").result["note"].endswith(
         '"a" has no number.')
+
+
+def test_only_a_list_of_numbers_or_letters_numbers_headings():
+    """A bullet or a check box beside a heading's words is no number to miss, and none that a new heading gets."""
+    def heading(words, list_id):
+        return item(words, list_id=list_id, style="HEADING_1")
+
+    lists = {**MORE, "kix.c": checks()}
+    for list_id in ("kix.a", "kix.c"):
+        alone = one(heading("One", list_id), "Text", lists=lists)
+        assert "note" not in addition(alone, new(("Two", "heading 1")), after_text="Text").result
+        both = one(heading("One", list_id), heading("Two", "kix.n"), "Text", heading("Last", list_id), lists=lists)
+        for where in ({"after_text": "One"}, {"before_text": "Two"}):
+            plan = addition(both, new(("New", "heading 1")), **where)
+            assert [each.list_id for each in dm.read(applied(both, plan.requests)).paragraphs] == [
+                list_id, "kix.n", "kix.n", "", list_id]
+            assert "note" not in plan.result
+        plan = addition(both, new(("New", "heading 1")), after_text="Last")
+        assert plan.result["note"].endswith('"New" has no number.')
+
+
+def test_a_heading_without_a_number_near_the_place_does_not_silence_the_note():
+    """As in recording 270, where the nearest heading of the kind had none."""
+    before = one(clause("One"), "Text", paragraph("Plain", style="HEADING_1"), "More", lists=MORE)
+    for where in ({"after_text": "Text"}, {"after_text": "Plain"}, {"at_end": True}):
+        assert addition(before, new(("Two", "heading 1")), **where).result["note"].endswith('"Two" has no number.')
+    tabs = made(tab("t.0", "One", clause("One"), lists=MORE), tab("t.1", "Two", paragraph("Plain", style="HEADING_1")))
+    assert "note" not in addition(tabs, new(("Two", "heading 1")), at_end=True, tab="t.1").result
 
 
 def test_the_note_names_only_the_headings_that_cannot_be_numbered():
@@ -2155,7 +2311,7 @@ class RandomPlaces:
     def add(self, paragraphs, stretch, at):
         """The rules: which neighbour's list a new item or heading joins, whose line it is cut from, whose look it
         takes. A line whose end is in a suggestion (`open`) is cut from by none. Gives the headings that miss the
-        number of their model; None when there is no line to cut from."""
+        number others of their kind have; None when there is no line to cut from."""
         styles, count = [style for _, style in paragraphs], len(paragraphs)
 
         def run(neighbour, order):
@@ -2165,9 +2321,14 @@ class RandomPlaces:
 
         everywhere = [line for lines, _ in self.stretches() for line in lines]
 
+        def is_numbered(line):
+            return line["list"] != "" and RANDOM_LISTS[line["list"]][0] == "numbered"
+
+        numbered_kinds = {line["kind"] for line in everywhere if is_numbered(line)}
+
         def numbers_it(neighbour, style):
             """Whether a heading cut from this line has the number of those of its kind: it is one, or in their list."""
-            return bool(neighbour and neighbour["list"] and style.startswith("heading") and (
+            return bool(neighbour and is_numbered(neighbour) and style.startswith("heading") and (
                 style == neighbour["kind"] or any((line["kind"], line["list"], line["level"]) == (
                     style, neighbour["list"], neighbour["level"]) for line in everywhere)))
 
@@ -2193,7 +2354,7 @@ class RandomPlaces:
         if not splits:
             return None
         self.most_numbered, *_, on_left = max(splits)
-        if filled and left["list"] and left["kind"].startswith("heading"):
+        if filled and is_numbered(left) and left["kind"].startswith("heading"):
             self.most_numbered -= 1         # the empty one that is there had a number
         joins_left, joins_right = min(run(left, 1), on_left), min(run(right, -1), count - on_left)
         lines, unnumbered, above = [], [], (stretch[-2:-1] or [None])[0] if filled else left
@@ -2205,8 +2366,9 @@ class RandomPlaces:
             line = {"kind": style, "open": False, "direction": carrier["direction"], "list": "", "level": 0,
                     "own": dict(model["own"]) if model else {},
                     "runs": [(words.replace(BREAK, "\x0b"), self.look(model))] if words else []}
-            if not joins and model and model["list"] and style.startswith("heading"):
+            if style.startswith("heading") and style in numbered_kinds and not numbers_it(carrier, style):
                 unnumbered.append(words)
+            if not joins and model and model["list"] and style.startswith("heading"):
                 line["own"] = {key: value for key, value in line["own"].items() if key not in indent()}
             if joins:
                 if style != carrier["kind"]:        # its model's, but for the indent, which is the list's
@@ -2266,7 +2428,7 @@ def compare_addition(seed):
     assert (NO_NUMBER in plan.result.get("note", "")) == bool(unnumbered), (seed, where, paragraphs)
     assert all(f'"{words}"' in plan.result["note"] for words in unnumbered), (seed, where, paragraphs)
     assert alike(after) == alike(document.made()), (seed, where, paragraphs)
-    in_lists = [sum(each.list_id != "" and each.kind.startswith("heading") for each in dm.read(answer).paragraphs)
+    in_lists = [sum(each.numbered and each.kind.startswith("heading") for each in dm.read(answer).paragraphs)
                 for answer in (before, after)]
     assert in_lists[1] - in_lists[0] == document.most_numbered, (seed, where, paragraphs)
 
@@ -2291,14 +2453,27 @@ def test_an_image_is_put_in_as_it_was_recorded():
     assert recorded_shape(applied(before, plan.requests)) == recorded_shape(RECORDED["192"])
 
 
+@pytest.mark.parametrize("mark, words, way", [
+    ("a\x0bb", "line break", "Quote the mark whole, with ⟦ and ⟧, and it can be replaced like a word."),
+    (image("kix.i"), "image", "Quote the mark whole, with ⟦ and ⟧. To put another image in its"
+     " place, use add_image_to_doc (replaces)."),
+    (PAGE_BREAK, "page", A_MARK.removesuffix(" Nothing was changed."))])
+def test_a_text_that_cuts_a_mark_is_told_what_works(mark, words, way):
+    said = refusal(one(paragraph(mark)), change(words, "x"))
+    assert said.startswith(f'Replacement 1: "{words}" cuts through ⟦')
+    assert said.endswith(f"⟧. {way} Nothing was changed.")
+    assert checked_plan(one("a\x0bb"), change(BREAK, " ")).result["changed"] == [{"text": "a b"}]
+
+
 @pytest.mark.parametrize("where, which", [
-    ("after_text", "the paragraph"), ("before_text", "the paragraph before it, which the image then follows")])
+    ("after_text", "the paragraph"), ("before_text", "the paragraph before it (an empty one takes the image itself;"
+                                                     " where there is none, make one with update_doc)")])
 def test_the_advice_for_an_image_names_the_position(where, which):
     with pytest.raises(de.DocRefused) as refused:
         de.plan_image(dm.read(one("x", "x")), PICTURE, **{where: "x"})
     assert str(refused.value) == (
         '"x" occurs 2 times:\n- "x"\n- "x"\nGive more of the words around it; where there are no more words, give'
-        f" at_index: the position at which read_doc lists {which}; and segment for one in a header or footer.")
+        f" at_index: the position of {which}; and segment for one in a header or footer.")
 
 
 def image_at(answer, at_index, **kwargs):
