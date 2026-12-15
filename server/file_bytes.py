@@ -165,8 +165,10 @@ class FileBytes:
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
                 return _too_large(UPLOAD_LIMIT_FILE.format(size=len(data), reason=reason)), reason
-            if not data and not drive_shape.is_google_file(mime_type):
-                return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
+            if not data:
+                if not _is_google_type(mime_type):
+                    return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
+                mime_type = mime_type.lower()           # Google's own spelling of its type
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
             return await self._call_write("create_file", arguments, len(data), convert), reason
         return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
@@ -187,7 +189,9 @@ class FileBytes:
 
     async def create_text(self, *, title: str, parent_id: str, mime_type: str, convert: bool, text: str) -> Written:
         size = len(text.encode("utf-8"))        # bytes, never the number of characters
-        if size == 0 and not drive_shape.is_google_file(mime_type):
+        if size == 0 and _is_google_type(mime_type):
+            mime_type = mime_type.lower()               # Google's own spelling of its type
+        elif size == 0:
             # Google's tool call refuses empty content for all but its own types; its CLI takes 0 bytes.
             build, reason = await self.route()
             if build is None:
@@ -329,6 +333,11 @@ class FileBytes:
 def _new_file(title: str, parent_id: str, mime_type: str, convert: bool) -> dict:
     return {"title": title, **({"parentId": parent_id} if parent_id else {}), "contentMimeType": mime_type,
             "disableConversionToGoogleType": not convert}
+
+
+def _is_google_type(mime_type: str) -> bool:
+    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive."""
+    return drive_shape.is_google_file(mime_type.lower())
 
 
 def _new_file_flags(title: str, parent_id: str, mime_type: str, convert: bool) -> dict[str, str]:

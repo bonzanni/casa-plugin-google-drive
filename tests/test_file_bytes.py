@@ -1071,6 +1071,38 @@ def test_an_empty_handoff_file_without_a_build_is_not_done_before_any_call(rig_o
         "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
 
 
+MIXED_DOC = "Application/VND.Google-Apps.Document"     # MIME types are case-insensitive
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_a_google_type_in_any_case_stays_on_the_tool_call_in_googles_spelling(rig_of, cli):
+    if cli == "available":
+        rig = rig_of()
+        rig.known()
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written = create_text(rig, "", title="Empty", mime_type=MIXED_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
+
+
+def test_an_empty_handoff_file_without_a_build_is_typed_in_any_case(rig_of):
+    rig = no_build(rig_of, NO_PLATFORM)
+    written, _ = create(rig, b"", mime_type="Text/Plain")
+    assert (written.outcome, written.words) == (Outcome.NOT_DONE, EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM))
+    assert rig.google.calls == []
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written, _ = create(rig, b"", title="Empty", mime_type=MIXED_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
+
+
 def test_text_that_is_not_empty_stays_on_the_tool_call(rig):
     rig.known()
     rig.google.answers["create_file"] = [dict(CREATED, fileSize="1")]
