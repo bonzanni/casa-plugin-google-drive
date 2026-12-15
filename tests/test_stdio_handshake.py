@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from test_manifest import _manifest, _qualified
+from test_served_tools import SERVED
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIENT_PROTOCOL = "2025-11-25"
@@ -98,7 +99,7 @@ def _ask(program: str, data: Path, log: Path, exchanges: list[tuple[list[dict], 
     return answers
 
 
-def test_the_handshake_lists_the_twenty_five_and_starts_nothing(tmp_path):
+def test_the_handshake_lists_the_served_tools_and_starts_nothing(tmp_path):
     data, log = tmp_path / "data", tmp_path / "events"
     data.mkdir()
     by_id = _ask(_SERVE, data, log, [
@@ -114,7 +115,7 @@ def test_the_handshake_lists_the_twenty_five_and_starts_nothing(tmp_path):
 
     listed = by_id[2]["result"]["tools"]
     names = [tool["name"] for tool in listed]
-    assert len(names) == len(set(names)) == 25
+    assert len(names) == len(set(names)) == len(SERVED)
     assert {full for name in names for full in _qualified(name)} == set(_manifest()["casa"]["provides_tools"])
     assert not [tool["name"] for tool in listed if not tool.get("description", "").strip()]
 

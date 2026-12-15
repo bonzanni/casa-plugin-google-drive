@@ -9,7 +9,7 @@ import os
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Annotated, Callable, NamedTuple
+from typing import Annotated, Callable, Literal, NamedTuple
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, WrapValidator
 from pydantic_core import ArgsKwargs
@@ -24,6 +24,7 @@ import chat_kinds
 import content
 import drive_shape
 import outcomes
+import raw_edits
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
@@ -39,6 +40,8 @@ PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 mcp = MCPServer("google-drive")
+# The served functions by name, wherever they are defined: `_tool` adds each.
+TOOLS: dict[str, Callable] = {}
 
 
 def _tool(fn):
@@ -80,6 +83,7 @@ def _tool(fn):
     call.__annotations__ = {**fn.__annotations__, "ctx": Context}
     mcp.tool(structured_output=False)(call)
     _refuse_undeclared(mcp._tool_manager.get_tool(fn.__name__))
+    TOOLS[fn.__name__] = fn
     return fn
 
 
@@ -659,6 +663,20 @@ async def get_shared_drive_metadata(sharedDriveId: str) -> str:
     arguments = _given(locals())
     _signin.require()
     return _ok(await _read("get_shared_drive_metadata", arguments))
+
+
+# ── Google's text about kinds of edit ──────────────────────────────────────────────────────────
+
+KINDS_LIMIT = 10
+KINDS_COUNT = "Give 1 to 10 kinds."
+
+
+@_tool
+def describe_edits(service: Literal["sheets", "docs"], kinds: list[str]) -> str:
+    """What Google's text says about kinds of edit that update_spreadsheet (service "sheets") and update_doc (service "docs") take: their fields, and this plugin's note where a kind does more than its name says. Look up a kind before its first use. Reads nothing and calls nobody."""
+    if not 1 <= len(kinds) <= KINDS_LIMIT:
+        raise ValueError(KINDS_COUNT)
+    return _ok({"service": service, "kinds": raw_edits.described(service, kinds)})
 
 
 # ── A file to the operator's chat ──────────────────────────────────────────────────────────────
