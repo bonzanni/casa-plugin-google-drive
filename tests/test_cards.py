@@ -8,11 +8,12 @@ from helpers import run
 # The protected tools this server serves itself, one set per stage; the two erase tools are the sign-in library's.
 DRIVE_TAPPED = {"share_file", "share_file_by_link", "allow_reading", "add_comment_reply", "resolve_comment_thread"}
 SHEETS_TAPPED = {"add_sheet_comment"}
-DOCS_TAPPED: set[str] = set()
+DOCS_TAPPED = {"add_image_to_doc"}
 TAPPED = DRIVE_TAPPED | SHEETS_TAPPED | DOCS_TAPPED
 # Each stage's cards, as the server writes them.
 SHEETS_CARDS = {"add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}'}
-DOCS_CARDS: dict[str, str] = {}
+DOCS_CARDS = {"add_image_to_doc": 'Put an image in "{current_title}", as a new one or in the place of another:'
+                                     ' {image_url}'}
 # What a protected tool's description says; the word alone is no sign: kinds such as addProtectedRange hold it.
 PROTECTED = "Protected: requires the user's tap-approval."
 

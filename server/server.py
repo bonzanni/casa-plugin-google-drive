@@ -22,6 +22,7 @@ from casa_google_signin import ConfirmationRequired, GoogleMcp, PluginConfig, Si
 import casa_handoff
 import chat_kinds
 import content
+import docs_tools
 import drive_shape
 import outcomes
 import raw_edits
@@ -1202,6 +1203,7 @@ CARD_SUMMARIES = {
     "share_file_by_link": ('Anyone with the link can open the Drive file "{current_title}" in "{current_folder}"'
                            ' as {role}'),
     "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
+    "add_image_to_doc": 'Put an image in "{current_title}", as a new one or in the place of another: {image_url}',
     "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
     "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
     "add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}',
@@ -1347,6 +1349,7 @@ async def resolve_comment_thread(
 
 
 sheets_tools.register(sys.modules[__name__])
+docs_tools.register(sys.modules[__name__])
 
 
 def main() -> None:

@@ -40,6 +40,8 @@ DRIVE_CALLS = {
     # Sheets
     "get_values": dict(spreadsheetId=FILE_ID, range="A1:C5"),
     "get_spreadsheet": dict(spreadsheetId=FILE_ID),
+    # Docs
+    "read_doc": dict(documentId=FILE_ID),
 }
 SIGN_IN_TOOLS = {"setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data"}
 # The tools that ask neither Google nor the sign-in.
@@ -62,12 +64,21 @@ WRITE_CALLS = {
     "batch_clear_values": dict(spreadsheetId=FILE_ID, ranges=["A1"]),
     "copy_sheet_to_another_spreadsheet": dict(spreadsheetId=FILE_ID, sheetId=0, destinationSpreadsheetId=FILE_ID),
     "update_spreadsheet": dict(spreadsheetId=FILE_ID, requests=[{"addSheet": {}}]),
+    # Docs
+    "replace_in_doc": dict(documentId=FILE_ID, replacements=[dict(old_text="old", new_text="new")]),
+    "add_to_doc": dict(documentId=FILE_ID, paragraphs=[dict(text="New", style="body")], at_end=True),
+    "update_doc": dict(documentId=FILE_ID, requests=[{"insertText": {"location": {"index": 1, "tabId": "t.0"},
+                                                                     "text": "x"}}], revision="rev-1"),
 }
 # The two sharing tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_server_sharing.py.
+# And Docs' image tool, behind the tap too: tests/test_docs_tools.py.
 SHARE_CALLS = {
     "share_file": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects",
                        emailAddress="jo@example.org"),
     "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
+    # Docs
+    "add_image_to_doc": dict(documentId=FILE_ID, image_url="https://example.org/a.png", current_title="Notes.md",
+                             at_end=True),
 }
 # The comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py and, for
 # Sheets, tests/test_sheets_tools.py.

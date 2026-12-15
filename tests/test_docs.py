@@ -2,13 +2,14 @@
 import re
 from pathlib import Path
 
+import doc_model
 import server
 import sheets
 from cli_builds import SOURCES
 from drive_config import CONFIG
 from helpers import run
 from test_manifest import PROTECTED
-from test_served_tools import SERVED, SHEETS_TOOLS
+from test_served_tools import DOCS_TOOLS, SERVED, SHEETS_TOOLS
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "google-drive" / "SKILL.md"
@@ -128,3 +129,31 @@ def test_a_comments_card_is_told_apart_by_the_files_link():
         assert tool in comments, tool
     assert "the file's link" in comments
     assert "two files of one title look the same on it" in readme and "the link in the message" in readme
+
+
+# What the texts said before Google Docs could be edited; none of it holds now.
+DOCS_BEFORE = ("No change inside a Google Doc", "Word files in place")
+
+
+def test_the_skill_and_the_readme_tell_docs_as_they_are():
+    skill_text, readme_text = SKILL.read_text(), README.read_text()
+    for text in (skill_text, readme_text):
+        for before in DOCS_BEFORE:
+            assert before not in " ".join(text.split()), before
+    assert DOCS_TOOLS <= named_in(SKILL)
+    assert "edited" in skill_text.split("---")[1]
+    docs = " ".join(skill_text.split("## Google Docs")[1].split("\n## ")[0].split())
+    for word in ("suggestion", "read_file_content", "version history"):
+        assert word in docs, word
+    limits = " ".join(readme_text.split("- **Google Docs**")[1].split("\n- ")[0].split())
+    assert f"{doc_model.LIMIT:,} characters" in limits and "comes whole" in limits
+    # What a result does not promise: every changed paragraph; the card does not say which image.
+    assert "each changed paragraph" not in docs and "counts the rest" in docs
+    assert "which one it replaces" in docs.split("- **An image**")[1]
+
+
+def test_the_chain_to_a_signed_pdf_stands_once():
+    """From a Doc to a signed PDF filed in Drive: one chain in the skill, every step of it named once."""
+    skill = SKILL.read_text()
+    for step in ("open_pdf", "sign_pdf", "send_pdf_to_chat"):
+        assert skill.count(f"`{step}`") == 1, step

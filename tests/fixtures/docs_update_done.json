@@ -1,0 +1,17 @@
+{
+  "replies": [
+    {
+      "api_replies": [
+        {},
+        {},
+        {},
+        {}
+      ],
+      "errors": [],
+      "warnings": []
+    }
+  ],
+  "writeControl": {
+    "requiredRevisionId": "rev-1"
+  }
+}
