@@ -38,8 +38,8 @@ import file_bytes
 from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NO_PLATFORM, NO_START, UNLISTED, Build, Builds
 from cli_run import RunDirs
-from file_bytes import (FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
-                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
+from file_bytes import (EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
+                        TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
                         DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
 from outcomes import Outcome, Written
@@ -345,6 +345,11 @@ def test_the_fixed_values():
                              " about 10 MB down, no older versions).")
     assert NOT_STAGED == "The file could not be prepared for upload on this machine ({error})."
     assert NO_RUN_FOLDER == "The folder for this download could not be made on this machine ({error})."
+    assert EMPTY_TEXT_NEEDS_CLI == (
+        "Google's tool call takes no empty content except for its own file types, so an empty file can only be"
+        " made with Google's file-transfer program, and {reason}. Give some text, or for an empty Google Doc give"
+        " contentMimeType application/vnd.google-apps.document and no textContent. Run setup_google_drive to try"
+        " installing it.")
 
 
 # --- with a build: the CLI carries a handoff file ----------------------------------------------
@@ -991,6 +996,53 @@ def test_text_in_memory_never_starts_the_cli(rig, monkeypatch):
     assert rig.google.calls[-1] == ("download_file_content", {"fileId": FACTS.id}, "once")
     # Nothing was started, no token taken, no folder made, and nothing looked at the build.
     assert events == [] and rig.starts() == [] and rig.signin.asked == [] and rig.source.fetches == 0
+
+
+def create_text(rig: Rig, text: str, **given) -> Written:
+    given = {"title": "Empty.txt", "parent_id": PARENT, "mime_type": "text/plain", "convert": False, **given}
+    return run(lambda: rig.files.create_text(text=text, **given))
+
+
+def test_an_empty_text_goes_through_the_cli(rig):
+    """Google's tool call refuses empty content for anything but its own types; its CLI takes 0 bytes."""
+    empty = json.dumps({**json.loads(CLI_CREATED), "fileSize": "0"}, indent=2)
+    rig.plan(*takes(rig, empty))
+    written = create_text(rig, "")
+    assert (written.outcome, written.receipt) == (Outcome.DONE, json.loads(empty))
+    assert rig.google.calls == []
+    (arguments,) = rig.transfers()
+    assert arguments == ["drive", "create_file", f"--filePath={flags(arguments)['filePath']}", "--title=Empty.txt",
+                         f"--parentId={PARENT}", "--contentMimeType=text/plain",
+                         "--disableConversionToGoogleType=true", f"--oauth_token={rig.signin.values[0]}"]
+    assert (rig.seen / "uploaded").read_bytes() == b"" and rig.stdins() == [ALLOW_ONCE]
+    # At the top of My Drive, and Google may convert it.
+    rig.plan(*takes(rig, empty))
+    written = create_text(rig, "", title="Notes.md", parent_id="", mime_type="text/markdown", convert=True)
+    assert written.outcome is Outcome.DONE and rig.google.calls == []
+    arguments = flags(rig.transfers()[-1])
+    assert "parentId" not in arguments and arguments["disableConversionToGoogleType"] == "false"
+    assert (arguments["title"], arguments["contentMimeType"]) == ("Notes.md", "text/markdown")
+    assert (rig.seen / "uploaded").read_bytes() == b""
+
+
+@reasons
+def test_an_empty_text_without_a_build_is_not_done_before_any_call(rig_of, why):
+    rig = no_build(rig_of, why)
+    written = create_text(rig, "")
+    assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+    assert written.words == EMPTY_TEXT_NEEDS_CLI.format(reason=why)
+    assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
+
+
+def test_text_that_is_not_empty_stays_on_the_tool_call(rig):
+    rig.known()
+    rig.google.answers["create_file"] = [dict(CREATED, fileSize="1")]
+    written = create_text(rig, " ")
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty.txt", "parentId": PARENT, "contentMimeType": "text/plain",
+        "disableConversionToGoogleType": True, "textContent": " "}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
 
 
 def test_text_is_measured_in_bytes_not_characters(rig):

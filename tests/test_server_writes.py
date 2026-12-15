@@ -35,11 +35,11 @@ from cli_builds import NO_PLATFORM
 from content import NoToken
 from drive_config import CONFIG
 from drive_shape import FOLDER, METADATA_ARGS
-from file_bytes import (FALLBACK_NOTE, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT,
-                        UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT)
+from file_bytes import (EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
+                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT)
 from helpers import FakeGoogleMcp, run
 from outcomes import CHECK_LINE, TWIN_LINE, NotConfirmed, NotDone
-from test_file_bytes import ERR, OUT, Rig, flags, no_folder, standin, takes
+from test_file_bytes import ERR, OUT, Rig, flags, no_build, no_folder, standin, takes
 
 # The library's own fake Google MCP server (a real local endpoint) and its stand-in grant.
 from signin.test_signin_google_mcp import Grant, _servers, endpoint, google  # noqa: F401
@@ -725,10 +725,13 @@ def test_an_empty_create_is_done(served, fake, rig_of, how):
         got = done("create_file", title="Empty.bin", handoff_path=put("Empty.bin", b""))
         assert (rig.seen / "uploaded").read_bytes() == b"" and len(rig.transfers()) == 1 and sent(fake) == []
     elif how == "text":
-        fake.answers["create_file"] = empty
+        # Google's tool call refuses empty content for anything but its own types (seen live): the CLI carries it.
+        rig = routed(BY_CLI, rig_of)
+        rig.plan(*takes(rig, json.dumps(dict(CLI_MADE, fileSize="0", mimeType="text/plain"))))
         got = done("create_file", title="Empty.txt", textContent="")
-        ((_, arguments, _),) = sent(fake)
-        assert arguments["textContent"] == "" and "base64Content" not in arguments
+        assert (rig.seen / "uploaded").read_bytes() == b"" and len(rig.transfers()) == 1 and sent(fake) == []
+        assert flags(rig.transfers()[0])["contentMimeType"] == "text/plain"
+        assert got["became"] == "text/plain" and "sha256" not in got and "note" not in got
     else:
         fake.answers["create_file"] = empty
         got = done("create_file", title="Empty.bin", handoff_path=put("Empty.bin", b""))
@@ -737,6 +740,18 @@ def test_an_empty_create_is_done(served, fake, rig_of, how):
     assert got["fileSize"] == "0"
     if "handoff" in how:
         assert got["sha256"] == hashlib.sha256(b"").hexdigest()
+
+
+def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(served, fake, rig_of):
+    no_build(rig_of, NO_PLATFORM)
+    said = not_done("create_file", title="Empty.txt", textContent="")
+    assert said == f"Not done: Creating the file. {EMPTY_TEXT_NEEDS_CLI.format(reason=NO_PLATFORM)}"
+    assert sent(fake) == []
+    # Some text still goes by tool call.
+    fake.answers["create_file"] = dict(CREATED, fileSize="1")
+    assert done("create_file", title="Empty.txt", textContent=" ")["fileSize"] == "1"
+    ((_, arguments, _),) = sent(fake)
+    assert arguments["textContent"] == " "
 
 
 @pytest.mark.parametrize("how", ["text", "a handoff file by tool call", "a handoff file by the CLI"])

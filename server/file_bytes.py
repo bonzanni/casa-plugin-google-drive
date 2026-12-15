@@ -3,7 +3,9 @@
 A handoff file goes through Google's CLI when this session has a build it has seen
 start: the CLI streams, so the only size limit is the handoff folder's. Without one
 the tool call carries it, inside its limits, and the caller is told why. Text held
-in memory always travels in the tool call.
+in memory travels in the tool call, except an empty text: Google's tool call refuses
+empty content for anything but its own file types, so that goes through the CLI or
+not at all.
 
 Three things are decided here and nowhere else. No build is given a token before
 this process has seen it start (`route`, `check_start`). The token is taken in one
@@ -44,6 +46,10 @@ UPLOAD_LIMIT_FILE = ("This file is {size} bytes. Without Google's file-transfer 
                      " 7,000,000 bytes, and {reason}. Run setup_google_drive to try installing it.")
 UPLOAD_LIMIT_TEXT = ("This text is {size} bytes and text given inline travels in the tool call, which takes at most"
                      " 7,000,000 bytes. Put it in a file and pass handoff_path.")
+EMPTY_TEXT_NEEDS_CLI = ("Google's tool call takes no empty content except for its own file types, so an empty file can"
+                        " only be made with Google's file-transfer program, and {reason}. Give some text, or for an"
+                        " empty Google Doc give contentMimeType application/vnd.google-apps.document and no"
+                        " textContent. Run setup_google_drive to try installing it.")
 OLD_REVISION_NEEDS_CLI = "An older version can only be downloaded with Google's file-transfer program, and {reason}."
 FALLBACK_NOTE = ("Moved inside the tool call because {reason}; its limits apply (7,000,000 bytes up, about 10 MB down,"
                  " no older versions).")
@@ -157,9 +163,8 @@ class FileBytes:
                 return _too_large(UPLOAD_LIMIT_FILE.format(size=len(data), reason=reason)), reason
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
             return await self._call_write("create_file", arguments, len(data), convert), reason
-        flags = {"title": title, **({"parentId": parent_id} if parent_id else {}), "contentMimeType": mime_type,
-                 "disableConversionToGoogleType": "false" if convert else "true"}
-        return await self._upload(build, "create_file", flags, data, len(data), convert), ""
+        return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
+                                  len(data), convert), ""
 
     async def revise(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> tuple[Written, str]:
         """A new revision of a file with these bytes. The text is as for `create`."""
@@ -172,10 +177,17 @@ class FileBytes:
         flags = {"fileId": file_id, "etag": etag, "contentMimeType": mime_type}
         return await self._upload(build, "upload_file_revision", flags, data, None), ""
 
-    # --- text held in memory: always the tool call ---
+    # --- text held in memory: the tool call, except an empty text ---
 
     async def create_text(self, *, title: str, parent_id: str, mime_type: str, convert: bool, text: str) -> Written:
         size = len(text.encode("utf-8"))        # bytes, never the number of characters
+        if size == 0:
+            # Google's tool call refuses empty content for all but its own types; its CLI takes 0 bytes.
+            build, reason = await self.route()
+            if build is None:
+                return Written(Outcome.NOT_DONE, None, EMPTY_TEXT_NEEDS_CLI.format(reason=reason), True, "")
+            return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), b"",
+                                      0, convert)
         if size > TOOL_CALL_UPLOAD_LIMIT:
             return _too_large(UPLOAD_LIMIT_TEXT.format(size=size))
         arguments = {**_new_file(title, parent_id, mime_type, convert), "textContent": text}
@@ -311,6 +323,12 @@ class FileBytes:
 def _new_file(title: str, parent_id: str, mime_type: str, convert: bool) -> dict:
     return {"title": title, **({"parentId": parent_id} if parent_id else {}), "contentMimeType": mime_type,
             "disableConversionToGoogleType": not convert}
+
+
+def _new_file_flags(title: str, parent_id: str, mime_type: str, convert: bool) -> dict[str, str]:
+    """`_new_file` as the CLI's flags."""
+    return {"title": title, **({"parentId": parent_id} if parent_id else {}), "contentMimeType": mime_type,
+            "disableConversionToGoogleType": "false" if convert else "true"}
 
 
 def _base64(data: bytes) -> str:
