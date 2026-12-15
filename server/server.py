@@ -1204,6 +1204,7 @@ CARD_SUMMARIES = {
     "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
     "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
     "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
+    "add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}',
 }
 # The place of a file in no folder, or at the top of My Drive.
 MY_DRIVE = "My Drive"

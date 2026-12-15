@@ -11,7 +11,8 @@ DRIVE_TOOLS = {
     "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits",
     "add_comment_reply", "resolve_comment_thread"}
 SHEETS_TOOLS = {"get_values", "get_spreadsheet", "update_values", "append_values", "update_formulas",
-                "insert_dimension", "batch_clear_values", "copy_sheet_to_another_spreadsheet", "update_spreadsheet"}
+                "insert_dimension", "batch_clear_values", "copy_sheet_to_another_spreadsheet", "update_spreadsheet",
+                "add_sheet_comment"}
 DOCS_TOOLS: set[str] = set()
 SERVED = DRIVE_TOOLS | SHEETS_TOOLS | DOCS_TOOLS
 NOT_SERVED = {"download_file_content", "request_access"}

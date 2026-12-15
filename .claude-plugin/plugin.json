@@ -62,7 +62,8 @@
       "mcp__plugin_google-drive_google-drive__insert_dimension",
       "mcp__plugin_google-drive_google-drive__batch_clear_values",
       "mcp__plugin_google-drive_google-drive__copy_sheet_to_another_spreadsheet",
-      "mcp__plugin_google-drive_google-drive__update_spreadsheet"
+      "mcp__plugin_google-drive_google-drive__update_spreadsheet",
+      "mcp__plugin_google-drive_google-drive__add_sheet_comment"
     ],
     "profiles": {
       "read": [
@@ -115,7 +116,8 @@
         "insert_dimension",
         "batch_clear_values",
         "copy_sheet_to_another_spreadsheet",
-        "update_spreadsheet"
+        "update_spreadsheet",
+        "add_sheet_comment"
       ]
     },
     "protectedTools": [
@@ -138,6 +140,10 @@
       {
         "name": "resolve_comment_thread",
         "summary": "{operation} a comment thread on \"{current_title}\""
+      },
+      {
+        "name": "add_sheet_comment",
+        "summary": "Comment on {tab} {cell} in \"{current_title}\": {content}"
       },
       {
         "name": "erase_google_drive",
@@ -273,6 +279,9 @@
           "result": "safe"
         },
         "update_spreadsheet": {
+          "result": "safe"
+        },
+        "add_sheet_comment": {
           "result": "safe"
         }
       }

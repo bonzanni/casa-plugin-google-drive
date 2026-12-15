@@ -97,6 +97,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
 | `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment on any file; resolve or reopen a comment thread |
+| `add_sheet_comment` ⚠️ | Comment on one cell of a Google Sheet |
 | `allow_reading` ⚠️ | Let the agent make one read Google asks you about |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
 

@@ -453,3 +453,134 @@ def test_the_value_tools_state_how_sheets_reads_text():
         assert "2026-04-03" in own and "apostrophe" in own and "leading zero" in own, tool
     assert "twice" in sheets_tools.append_values.own_doc
     assert "=SUM(1,2)" in sheets_tools.update_formulas.own_doc and "1.2" in sheets_tools.update_formulas.own_doc
+
+
+# ── add_sheet_comment, behind a tap (Sheets design 4a) ─────────────────────────────────────────
+
+COMMENTED = recorded("sheets_insert_comment.json")          # the new thread, commentId "doco.comment-1"
+# The workbook's tabs as the tool reads them: one with sheetId 0, one whose title has a space and a quote, and two
+# that differ from it only in a space or a letter's case.
+TAB_IDS = {"content": {"sheets": [{"properties": {"sheetId": 0, "title": "Untitled"}},
+                                  {"properties": {"sheetId": 1001, "title": "Q1 '26"}},
+                                  {"properties": {"sheetId": 1003, "title": "Q1 '26 "}},
+                                  {"properties": {"sheetId": 1004, "title": "q1 '26"}}]}}
+TAB_READ = ("get_spreadsheet", {"spreadsheetId": SHEET_ID,
+                                "fields": ["sheets.properties.sheetId", "sheets.properties.title"]}, "none")
+COMMENT = dict(spreadsheetId=SHEET_ID, tab="Q1 '26", cell="B3", content="Is this total right?",
+               current_title="stage2-sheet")
+LOOK_AT_COMMENTS = "read the comments: read_file_content with includeComments"
+COMMENT_NOT_CONFIRMED = f"Not confirmed: Writing the comment.{NO_ANSWER} {CHECK.format(look=LOOK_AT_COMMENTS)}"
+
+
+def insert_call(sheet_id: int, row: int, column: int) -> tuple:
+    """The write Google's Sheets server gets: one insertComment, its prompt answered once."""
+    return ("update_spreadsheet", {"spreadsheetId": SHEET_ID, "requests": [{"insertComment": {
+        "content": COMMENT["content"], "coordinate": {"sheetId": sheet_id, "rowIndex": row, "columnIndex": column}}}]},
+            "once")
+
+
+def set_comment_answers(fakes, receipt=COMMENTED):
+    fakes["sheets"].answers["get_spreadsheet"] = copy.deepcopy(TAB_IDS)
+    fakes["sheets"].answers["update_spreadsheet"] = copy.deepcopy(receipt)
+
+
+@pytest.mark.parametrize("tab, sheet_id", [("Q1 '26", 1001), ("Untitled", 0)])
+def test_a_comment_goes_to_the_cell_of_the_tab_named_once(served, fakes, tab, sheet_id):
+    set_comment_answers(fakes)
+    got = json.loads(sdk("add_sheet_comment", {**COMMENT, "tab": tab}))
+    assert fakes["sheets"].calls == [TAB_READ, insert_call(sheet_id, 2, 1)]
+    # The file as approved before, who can open it after; neither answers Google.
+    assert fakes["drive"].calls == [details_call(SHEET_ID), details_call(SHEET_ID)]
+    assert fakes["docs"].calls == []
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", "commentId": "doco.comment-1", "tab": tab,
+                   "cell": "B3"}
+
+
+def test_a_comment_names_the_people_outside(served, fakes):
+    set_comment_answers(fakes)
+    fakes["drive"].files[SHEET_ID] = [plain(SHEET, id=SHEET_ID, title="stage2-sheet"),
+                                      dict(SHARED_OUTSIDE, id=SHEET_ID, mimeType=SHEET["mimeType"])]
+    got = json.loads(sdk("add_sheet_comment", COMMENT))
+    assert got["outside"] == server.OUTSIDE_SHARED.format(who=EVERYONE)
+
+
+# A comment that is not sent: (the call's arguments changed, the Sheet as it is now, the refusal after "Not done: ",
+# whether the tabs were read).
+UNSENT = {
+    "renamed since": ({}, {"title": "Budget 2027"},
+                      server.TITLE_CHANGED.format(title="Budget 2027", nothing="nothing was written"), False),
+    "in the bin": ({}, {"trashed": True}, server.IN_THE_BIN.format(nothing="nothing was written"), False),
+    "an unknown tab": (dict(tab="Q2"), {}, 'There is no tab "Q2". The tabs are: "Untitled", "Q1 \'26", "Q1 \'26 ",'
+                                           ' "q1 \'26".', True),
+    "a tab with a space more": (dict(tab="Q1 '26  "), {}, 'There is no tab "Q1 \'26  ". The tabs are: "Untitled",'
+                                                          ' "Q1 \'26", "Q1 \'26 ", "q1 \'26".', True),
+    **{f"the cell {cell}": (dict(cell=cell), {}, sheets.NOT_A_CELL.format(a1=json.dumps(cell)), False)
+       for cell in ("B", "3", "B3:C4", "B0")},
+}
+
+
+@pytest.mark.parametrize("case", list(UNSENT))
+def test_a_comment_that_is_not_the_one_approved_is_not_written(served, fakes, case):
+    changed, now, refusal, tabs_read = UNSENT[case]
+    set_comment_answers(fakes)
+    fakes["drive"].files[SHEET_ID].update(now)
+    result = called("add_sheet_comment", {**COMMENT, **changed})
+    # What left for Google first: no write, and the tabs read only once the file is the one approved.
+    assert all(call[0] != "update_spreadsheet" for call in fakes["sheets"].calls)
+    assert fakes["sheets"].calls == ([TAB_READ] if tabs_read else [])
+    assert result.is_error and result.content[0].text == f"Error executing tool add_sheet_comment: Not done: {refusal}"
+
+
+def test_a_bad_cell_asks_no_server(served, fakes):
+    set_comment_answers(fakes)
+    sdk_error("add_sheet_comment", {**COMMENT, "cell": "B3:C4"})
+    assert no_calls(fakes)
+
+
+def thread_id_as(receipt: dict, *value) -> dict:
+    """The receipt with the new thread's commentId set to `value`, or gone when none is given."""
+    thread = receipt["content"]["replies"][0]["insertComment"]["commentThread"]
+    del thread["commentId"]
+    thread.update({"commentId": value[0]} if value else {})
+    return receipt
+
+
+NOT_SAVED = {
+    "no commentUpdateState": lambda receipt: {"content": {k: v for k, v in receipt["content"].items()
+                                                          if k != "commentUpdateState"}},
+    "another commentUpdateState": lambda receipt: {"content": {**receipt["content"], "commentUpdateState": "SAVING"}},
+    "ALL_SAVED without the thread's commentId": thread_id_as,
+    "ALL_SAVED with an empty commentId": lambda receipt: thread_id_as(receipt, ""),
+    "ALL_SAVED with a commentId that is no text": lambda receipt: thread_id_as(receipt, 7),
+    "ALL_SAVED without replies": lambda receipt: {"content": {**receipt["content"], "replies": []}},
+    "text": lambda receipt: {"text": "not data"},
+}
+
+
+@pytest.mark.parametrize("case", list(NOT_SAVED))
+def test_a_comment_without_its_saved_thread_is_not_confirmed_and_sent_once(served, fakes, case):
+    set_comment_answers(fakes, NOT_SAVED[case](copy.deepcopy(COMMENTED)))
+    with pytest.raises(NotConfirmed) as raised:
+        run(sheets_tools.add_sheet_comment, **COMMENT)
+    assert str(raised.value) == COMMENT_NOT_CONFIRMED
+    assert fakes["sheets"].calls == [TAB_READ, insert_call(1001, 2, 1)]
+    assert fakes["drive"].calls == [details_call(SHEET_ID)]
+
+
+def test_the_raw_tool_still_refuses_a_comment(served, fakes):
+    request = insert_call(1001, 2, 1)[1]["requests"]
+    said = sdk_error("update_spreadsheet", dict(spreadsheetId=SHEET_ID, requests=request))
+    assert said == ("Not done: Request 1: this plugin does not send insertComment. "
+                    + raw_edits.INSTEAD["sheets"]["insertComment"] + raw_edits.NOTHING_SENT)
+    assert no_calls(fakes)
+
+
+def test_the_comment_tool_takes_the_cell_and_the_title_and_says_it_is_behind_a_tap(served):
+    tool = next(t for t in run(server.mcp.list_tools) if t.name == "add_sheet_comment")
+    names = {"spreadsheetId", "tab", "cell", "content", "current_title"}
+    assert set(tool.input_schema["properties"]) == set(tool.input_schema["required"]) == names
+    assert "Protected: requires the user's tap-approval." in tool.description
+    assert 'An error that begins "Not done:"' in tool.description
+    assert 'One that begins "Not confirmed:" may have' in tool.description
+    assert len(tool.description) <= server.DESCRIPTION_LIMIT
+    assert server.CARD_SUMMARIES["add_sheet_comment"] == 'Comment on {tab} {cell} in "{current_title}": {content}'

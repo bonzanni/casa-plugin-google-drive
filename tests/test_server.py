@@ -69,10 +69,13 @@ SHARE_CALLS = {
                        emailAddress="jo@example.org"),
     "share_file_by_link": dict(fileId=FILE_ID, role="reader", current_title="Notes.md", current_folder="Projects"),
 }
-# The two comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py.
+# The comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py and, for
+# Sheets, tests/test_sheets_tools.py.
 COMMENT_CALLS = {
     "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks", current_title="Notes.md"),
     "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE", current_title="Notes.md"),
+    # Sheets
+    "add_sheet_comment": dict(spreadsheetId=FILE_ID, tab="Sheet1", cell="B3", content="Check", current_title="Notes.md"),
 }
 
 

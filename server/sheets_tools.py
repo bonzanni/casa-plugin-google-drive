@@ -1,5 +1,6 @@
 """Google Sheets' nine tools under Google's names, served by the server module handed to `register` (Sheets
-design 2): two reads and seven writes, none behind a tap.
+design 2): two reads and seven writes, none behind a tap. And the plugin's own add_sheet_comment, behind the tap
+(design 4a).
 
 A read never answers Google's prompt: when Google asks first, the result says how to ask the user (`allow_reading`,
 to which both reads are added). What a read gives is cut to `sheets.LIMIT`. A write is sent once to Google's Sheets
@@ -9,7 +10,9 @@ can open the spreadsheet written to when people outside the organisation can.
 
 The tools reach the server only through `_app`, so that this module never imports it: run as a script, the server
 is `__main__`, and an import would build a second one."""
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 import raw_edits
 import sheets
@@ -165,6 +168,70 @@ update_spreadsheet.__doc__ = (
                                                                 " again")
     + " Kinds: " + ", ".join(raw_edits.ALLOWED["sheets"]) + ".")
 
+
+# ── A comment on a cell, behind a tap ──────────────────────────────────────────────────────────
+#
+# The plugin's own tool, one of Casa's protected tools: the title on the card is checked against the file just before
+# the write (server._titled), the tab is found by its exact title, and Google's insertComment goes out once through
+# update_spreadsheet, whose raw requests never carry it. Done only when Google says the comment is saved and names
+# the new thread.
+
+NOTHING_WRITTEN = "nothing was written"
+NO_TAB = 'There is no tab "{tab}". The tabs are: {titles}.'
+TAB_FIELDS = ["sheets.properties.sheetId", "sheets.properties.title"]
+
+
+async def _tab_id(spreadsheetId: str, tab: str) -> int:
+    """The sheetId of the tab whose title is `tab`, compared exactly, read now without answering Google; else
+    refused, naming the tabs there are."""
+    answer = await _app._call("get_spreadsheet", {"spreadsheetId": spreadsheetId, "fields": TAB_FIELDS},
+                              service="sheets")
+    tabs = [found["properties"] for found in answer["content"]["sheets"]]
+    for properties in tabs:
+        if properties["title"] == tab:
+            return properties["sheetId"]
+    raise sheets.SheetRefused(NO_TAB.format(tab=tab, titles=", ".join(f'"{p["title"]}"' for p in tabs)))
+
+
+def _thread_id(answer: dict):
+    """The new thread's commentId in insertComment's answer."""
+    return answer["content"]["replies"][0]["insertComment"]["commentThread"]["commentId"]
+
+
+def _comment_saved(answer: dict) -> str | None:
+    """insertComment's receipt: Google says every comment is saved, and the new thread's commentId is a text."""
+    thread = _thread_id(answer)
+    if answer["content"]["commentUpdateState"] == "ALL_SAVED" and isinstance(thread, str) and thread:
+        return None
+    return ""
+
+
+async def add_sheet_comment(
+        spreadsheetId: Annotated[str, Field(description="The ID of the spreadsheet.")],
+        tab: Annotated[str, Field(description=(
+            "The tab's title, exactly as get_spreadsheet gave it. The approval card shows it."))],
+        cell: Annotated[str, Field(description=(
+            "One cell of the tab, its column's letters then its row from 1, such as B3. The approval card shows"
+            " it."))],
+        content: Annotated[str, Field(description="The plain text of the comment. The approval card shows it.")],
+        current_title: Annotated[str, Field(description=(
+            "The spreadsheet's title, exactly as read (get_spreadsheet or get_file_metadata). The approval card shows"
+            " it, and nothing is written if the title is now another."))]) -> str:
+    """Comment on one cell of a Google Sheet: a new comment thread on cell (such as B3) of the tab titled tab. Protected: requires the user's tap-approval. Replies and resolving go through add_comment_reply and resolve_comment_thread, with the commentId the result gives. Nothing is written unless the spreadsheet still has current_title and is not in the bin. The result has status "done", the new thread's commentId, tab and cell; outside says who can open the spreadsheet when people outside the organisation can. An error that begins "Not done:" wrote nothing. One that begins "Not confirmed:" may have added it: read the comments (read_file_content with includeComments) before trying again, or the comment may be there twice."""
+    with _app._nothing_sent():
+        row, column = sheets.cell(cell)
+        _app._signin.require()
+        await _app._titled(spreadsheetId, current_title, NOTHING_WRITTEN)
+        sheet_id = await _tab_id(spreadsheetId, tab)
+    comment = {"content": content, "coordinate": {"sheetId": sheet_id, "rowIndex": row, "columnIndex": column}}
+    written = await _app._call_write("update_spreadsheet", {"spreadsheetId": spreadsheetId,
+                                                            "requests": [{"insertComment": comment}]},
+                                     service="sheets", judge=_comment_saved)
+    return await _app._finish(written, what="Writing the comment", target_id=spreadsheetId,
+                              show=lambda receipt: {"commentId": _thread_id(receipt), "tab": tab, "cell": cell},
+                              look=_app.LOOK_AT_COMMENTS)
+
+
 _READS = (get_values, get_spreadsheet)
 _WRITES = (update_values, append_values, update_formulas, insert_dimension, batch_clear_values,
            copy_sheet_to_another_spreadsheet, update_spreadsheet)
@@ -172,9 +239,10 @@ _WRITES = (update_values, append_values, update_formulas, insert_dimension, batc
 
 def register(app) -> None:
     """Serve the nine tools from the server module `app`, each described as Google's tool of the same name, and
-    let allow_reading run the two reads."""
+    let allow_reading run the two reads; and add_sheet_comment, in its own words."""
     global _app
     _app = app
     for tool in (*_READS, *_WRITES):
         app._tool(app._google_described(tool))
     app._READERS.update({"get_values": _read_values, "get_spreadsheet": _read_workbook})
+    app._tool(add_sheet_comment)

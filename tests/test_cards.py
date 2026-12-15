@@ -5,8 +5,14 @@ import string
 import server
 from helpers import run
 
-# The protected tools this server serves itself; the two erase tools are the sign-in library's.
-TAPPED = {"share_file", "share_file_by_link", "allow_reading", "add_comment_reply", "resolve_comment_thread"}
+# The protected tools this server serves itself, one set per stage; the two erase tools are the sign-in library's.
+DRIVE_TAPPED = {"share_file", "share_file_by_link", "allow_reading", "add_comment_reply", "resolve_comment_thread"}
+SHEETS_TAPPED = {"add_sheet_comment"}
+DOCS_TAPPED: set[str] = set()
+TAPPED = DRIVE_TAPPED | SHEETS_TAPPED | DOCS_TAPPED
+# Each stage's cards, as the server writes them.
+SHEETS_CARDS = {"add_sheet_comment": 'Comment on {tab} {cell} in "{current_title}": {content}'}
+DOCS_CARDS: dict[str, str] = {}
 # What a protected tool's description says; the word alone is no sign: kinds such as addProtectedRange hold it.
 PROTECTED = "Protected: requires the user's tap-approval."
 
@@ -27,6 +33,7 @@ def test_the_summaries_are_the_fixed_ones():
         "allow_reading": "Let the assistant read a Drive file from outside your organisation ({tool})",
         "add_comment_reply": 'Reply to a comment on "{current_title}": {replyContent}',
         "resolve_comment_thread": '{operation} a comment thread on "{current_title}"',
+        **SHEETS_CARDS, **DOCS_CARDS,
     }
 
 
