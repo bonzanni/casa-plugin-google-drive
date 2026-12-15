@@ -5,6 +5,7 @@ rows of the two tables that say so, and no other. Everything else is not confirm
 Google, the library or the CLI said, passed on as it came and never sorted by what it says."""
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -58,6 +59,10 @@ class Written:
     words: str              # what Google or the library said, as it came; "" when nothing usable came
     go_on: bool             # whether update_files may go on to its next item
     said_by: str = "Google"  # "" for a sentence the plugin composed itself
+
+
+# Given Google's answer to a write: None when it is that write's receipt, else the words to pass on ("" for none).
+Judge = Callable[[dict], str | None]
 
 
 class NotDone(ValueError):
@@ -178,12 +183,15 @@ _NOTHING_USABLE = Written(Outcome.NOT_CONFIRMED, None, "", False)
 
 
 def of_tool_call(write: str, *, result: dict | None = None, error: BaseException | None = None,
-                 sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "") -> Written:
+                 sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "",
+                 judge: Judge | None = None) -> Written:
     """The outcome of a write sent as one tool call: what `GoogleMcp.call` returned or raised.
 
     `sent_bytes` is the size of the content a create carried, `convert_asked` whether Google was
     asked to make a Google file of it, and `asked_type` the type the create asked for ("" for a write
-    that is no create of content): see `held_to`."""
+    that is no create of content): see `held_to`. `judge`, for a write to another server than Drive's,
+    decides in their place whether an answer is the receipt: done when it returns None, otherwise not
+    confirmed with its words; a judge that raises gives no words. What was raised is decided as always."""
     if error is not None:
         # By the exact class: one the plugin does not know says nothing about whether the write was taken.
         kind = type(error)
@@ -196,6 +204,14 @@ def of_tool_call(write: str, *, result: dict | None = None, error: BaseException
         if kind is GoogleQuotaExceeded:
             return Written(Outcome.NOT_CONFIRMED, None, str(error), False)
         return _NOTHING_USABLE
+    if judge is not None:
+        try:
+            words = judge(result)
+        except Exception:
+            words = ""
+        if words is None:
+            return Written(Outcome.DONE, result, "", True)
+        return Written(Outcome.NOT_CONFIRMED, None, words, True)
     return _of_answer(write, result, sent_bytes, convert_asked, asked_type)
 
 

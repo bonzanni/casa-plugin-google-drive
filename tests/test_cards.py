@@ -7,6 +7,8 @@ from helpers import run
 
 # The protected tools this server serves itself; the two erase tools are the sign-in library's.
 TAPPED = {"share_file", "share_file_by_link", "allow_reading"}
+# What a protected tool's description says; the word alone is no sign: kinds such as addProtectedRange hold it.
+PROTECTED = "Protected: requires the user's tap-approval."
 
 
 def served() -> dict:
@@ -41,7 +43,5 @@ def test_exactly_the_tapped_tools_say_they_are_protected():
     """Guard 1 on the server's side: the tools with a card are the tapped ones, each says so, and no other
     tool claims a tap it does not get."""
     assert set(server.CARD_SUMMARIES) == TAPPED
-    protected = {name for name, tool in served().items() if "Protected" in tool.description}
+    protected = {name for name, tool in served().items() if PROTECTED in tool.description}
     assert protected == TAPPED
-    for name in TAPPED:
-        assert "Protected: requires the user's tap-approval." in served()[name].description

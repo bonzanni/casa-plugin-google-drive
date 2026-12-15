@@ -1017,8 +1017,8 @@ def test_allow_reading_takes_what_the_relayed_read_gave(served, fake):
 
 
 @pytest.mark.parametrize("tool, arguments, said", [
-    ("search_files", {"query": "x"}, "'search_files' cannot be allowed here: tool must be read_file_content,"
-                                     " get_file_metadata or download_file, as the blocked read named it."),
+    ("search_files", {"query": "x"}, "'search_files' cannot be allowed here: tool must be one of download_file,"
+                                     " get_file_metadata, read_file_content, as the blocked read named it."),
     ("download_file", {"fileId": TEXT["id"], "notAnArgument": 1},
      "download_file does not take notAnArgument; pass the arguments the blocked read returned."),
     ("read_file_content", {"fileId": TEXT["id"], "confirm": "once"},

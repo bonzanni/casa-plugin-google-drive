@@ -6,12 +6,13 @@ import server
 from cli_builds import SOURCES
 from drive_config import CONFIG
 from helpers import run
+from test_manifest import PROTECTED
+from test_served_tools import SERVED
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "google-drive" / "SKILL.md"
 README = ROOT / "README.md"
 
-PROTECTED = ("share_file", "share_file_by_link", "allow_reading", "erase_google_drive", "erase_google_drive_data")
 # Tools of Casa and of other plugins that the skill names in its chains.
 ELSEWHERE = {"download_attachment", "open_pdf", "sign_pdf", "share_inbound_file"}
 # Casa's own settings that the README names.
@@ -25,7 +26,7 @@ def test_readme_names_the_settings_the_protected_tools_and_the_cli_address():
     text = README.read_text()
     for setting in ("CLIENT_ID", "CLIENT_SECRET", "USER_EMAIL"):
         assert f"{CONFIG.env_prefix}_{setting}" in text
-    for tool in PROTECTED:
+    for tool in sorted(PROTECTED):
         assert f"`{tool}`" in text
     for address in SOURCES.values():
         assert address in text
@@ -62,4 +63,4 @@ def test_every_tool_the_readme_names_exists():
     named = named_in(README)
     assert named - served - arguments - RESULT_WORDS - ELSEWHERE - CASA_SETTINGS == set()
     assert CASA_SETTINGS <= named
-    assert len(named & served) == 25
+    assert named & served == SERVED

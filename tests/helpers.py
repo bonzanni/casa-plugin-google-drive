@@ -11,14 +11,16 @@ def run(fn, /, **kwargs):
 
 
 class FakeGoogleMcp:
-    """Google's MCP server, as `GoogleMcp.call` answers.
+    """Google's MCP server of one service (Drive, Sheets or Docs), as `GoogleMcp.call` answers.
 
     `answers[tool]` is a result, a list of results given in order, or an
     exception raised when the tool is called. `calls` records each call as
     `(tool, arguments, confirm)`, the
-    arguments copied as they were sent."""
+    arguments copied as they were sent; which server took them is the fake's
+    own `service`."""
 
-    def __init__(self):
+    def __init__(self, service: str = "drive"):
+        self.service = service
         self.answers: dict = {}
         self.calls: list[tuple[str, dict, str]] = []
 

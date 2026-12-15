@@ -24,6 +24,10 @@ from test_file_bytes import BUILD, Rig, takes
 
 HERE = Path(__file__).parent
 FILE_ID = "1oV-wYnhwsCqHdreCi038J7i5ELS0A1m3"
+# The reads allow_reading runs, one set per stage: a stage adds its own.
+DRIVE_READERS = {"read_file_content", "get_file_metadata", "download_file"}
+SHEETS_READERS: set[str] = set()
+DOCS_READERS: set[str] = set()
 LIMITS = "7,000,000 bytes up, about 10 MB down, no older versions"
 
 
@@ -239,7 +243,7 @@ def test_a_read_never_answers_google(served, fake):
     assert list(shown)[0] == "content_origin"
     assert shown["contentSnippet"] == METADATA["contentSnippet"]    # a field FileFacts does not have
     assert shown["resourceUri"] == METADATA["resourceUri"] and "etag" not in shown
-    assert set(server._READERS) == {"read_file_content", "get_file_metadata", "download_file"}
+    assert set(server._READERS) == DRIVE_READERS | SHEETS_READERS | DOCS_READERS
 
 
 @pytest.mark.parametrize("tool", set(READS) - {"get_file_metadata"})

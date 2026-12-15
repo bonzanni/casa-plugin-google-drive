@@ -9,7 +9,7 @@ import os
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Annotated, NamedTuple
+from typing import Annotated, Callable, Literal, NamedTuple
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, WrapValidator
 from pydantic_core import ArgsKwargs
@@ -17,17 +17,18 @@ from pydantic_core import ArgsKwargs
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from casa_google_signin import ConfirmationRequired, GoogleMcp, SignIn, casa_broker
+from casa_google_signin import ConfirmationRequired, GoogleMcp, PluginConfig, SignIn, casa_broker
 
 import casa_handoff
 import chat_kinds
 import content
 import drive_shape
 import outcomes
+import raw_edits
 from cli_builds import NO_START, Build, Builds
 from cli_run import RunDirs
 from content import NoToken
-from drive_config import CONFIG
+from drive_config import CONFIG, SERVICES
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
 from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
                         TextTooLarge, check_start)
@@ -39,6 +40,8 @@ PLUGIN_ROOT = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 mcp = MCPServer("google-drive")
+# The served functions by name, wherever they are defined: `_tool` adds each.
+TOOLS: dict[str, Callable] = {}
 
 
 def _tool(fn):
@@ -80,6 +83,7 @@ def _tool(fn):
     call.__annotations__ = {**fn.__annotations__, "ctx": Context}
     mcp.tool(structured_output=False)(call)
     _refuse_undeclared(mcp._tool_manager.get_tool(fn.__name__))
+    TOOLS[fn.__name__] = fn
     return fn
 
 
@@ -146,11 +150,18 @@ def _given(arguments: dict) -> dict:
 # The Google sign-in is the shared library's (`casa_google_signin`, carried in
 # this directory). This module holds one `SignIn`, the builds of Google's CLI
 # and the run folders, all for the life of the process, signed in or not; and
-# what it builds from a sign-in in service: the client for Google's Drive MCP
-# server and the file route over it.
+# what it builds from a sign-in in service: the clients for Google's Drive,
+# Sheets and Docs MCP servers and the file route over Drive's.
 
 _google: GoogleMcp | None = None
+_services: dict[str, GoogleMcp] = {}
 _files: FileBytes | None = None
+
+
+def _client(config: PluginConfig) -> GoogleMcp:
+    """A client for the Google MCP server of `config`, on the one sign-in: what `_signin.google_mcp()` builds
+    for Drive, with another configuration. It asks for the grant in service at each call."""
+    return GoogleMcp(_signin.auth.google_grant, config)
 
 
 def _on_activate() -> None:
@@ -158,14 +169,15 @@ def _on_activate() -> None:
     inside every activation; if it raises, the process is not in service and
     `_on_leave` drops whatever was built.
 
-    The Google client holds no grant: it asks the library for the one in
+    The Google clients hold no grant: they ask the library for the one in
     service at every call, and the file route asks for a token at every
-    transfer. So both are built once and kept when a newer sign-in of the same
+    transfer. So all are built once and kept when a newer sign-in of the same
     session takes over in place. Building them calls nobody and waits for
     nothing."""
-    global _google, _files
+    global _google, _services, _files
     if _google is None:
         _google = _signin.google_mcp()
+        _services = {name: _client(config) for name, config in SERVICES.items()}
         _files = FileBytes(_signin, _google, _builds, _run_dirs)
 
 
@@ -173,8 +185,9 @@ def _on_leave() -> None:
     """Drop what `_on_activate` built, each time the process stops serving. The
     builds and the run folders are kept: what this process has seen start is
     about the machine, not the sign-in."""
-    global _google, _files
+    global _google, _services, _files
     _google = None
+    _services = {}
     _files = None
 
 
@@ -215,15 +228,17 @@ def _marked(result: dict) -> dict:
     return {"content_origin": THIRD_PARTY, **{key: value for key, value in result.items() if key != "content_origin"}}
 
 
-async def _call(tool: str, arguments: dict, *, confirm: str = "none") -> dict:
-    """The only way the server calls Google. A read never answers Google's prompt unless told to."""
-    return content.as_data(await _google.call(tool, arguments, confirm=confirm))
+async def _call(tool: str, arguments: dict, *, confirm: str = "none", service: str = "drive") -> dict:
+    """The only way the server calls Google: to the server of `service`, drive, sheets or docs. A read never
+    answers Google's prompt unless told to."""
+    client = _google if service == "drive" else _services[service]
+    return content.as_data(await client.call(tool, arguments, confirm=confirm))
 
 
-async def _read(tool: str, arguments: dict, *, confirm: str = "none") -> dict:
+async def _read(tool: str, arguments: dict, *, confirm: str = "none", service: str = "drive") -> dict:
     """Google's answer to a read, marked. An answer that carries tokens and is still text after
     `as_data` cannot be filtered, so it is not passed on."""
-    answer = await _call(tool, arguments, confirm=confirm)
+    answer = await _call(tool, arguments, confirm=confirm, service=service)
     if tool in _TOKEN_READS and list(answer) == ["text"]:
         raise ValueError(UNREADABLE.format(tool=tool))
     return _marked(answer)
@@ -547,10 +562,10 @@ async def _download(fileId: str, exportMimeType: str = "", revisionId: str = "",
 
 # ── The reads Google may ask about ───────────────────────────────────────────────────────────
 
-# Each a coroutine that takes `confirm` and gives the result's text; allow_reading runs one.
+# Each a coroutine function that takes a keyword-only `confirm` and gives the result's text; allow_reading runs
+# one. A stage adds its reads here.
 _READERS = {"read_file_content": _read_content, "get_file_metadata": _read_metadata, "download_file": _download}
-NOT_A_READ = ("{tool!r} cannot be allowed here: tool must be read_file_content, get_file_metadata or download_file,"
-              " as the blocked read named it.")
+NOT_A_READ = "{tool!r} cannot be allowed here: tool must be one of {readers}, as the blocked read named it."
 NOT_TAKEN = "{tool} does not take {names}; pass the arguments the blocked read returned."
 NOT_FITTING = "The arguments do not fit {tool}, so nothing was asked or read: {error}"
 
@@ -569,7 +584,7 @@ async def allow_reading(tool: str, arguments: dict) -> str:
     """Ask the user to let the assistant read one Drive file Google held back, then read it, once. Pass the tool and arguments a read_file_content, get_file_metadata or download_file result gave when Google asked first. Protected: requires the user's tap-approval."""
     reader = _READERS.get(tool)
     if reader is None:
-        raise ValueError(NOT_A_READ.format(tool=tool))
+        raise ValueError(NOT_A_READ.format(tool=tool, readers=", ".join(sorted(_READERS))))
     unknown = sorted(set(arguments) - {name for name in inspect.signature(reader).parameters if name != "confirm"})
     if unknown:
         raise ValueError(NOT_TAKEN.format(tool=tool, names=", ".join(unknown)))
@@ -598,7 +613,7 @@ async def read_file_content(
         offset: Annotated[Offset, Field(description=(
             "For a text file only: where to start, in characters into its text, as a cut result names it."
             " A part carries no etag."))] = 0) -> str:
-    """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading."""
+    """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading. All of Google's text about this tool is in fileId's description."""
     return await _read_or_relay("read_file_content", _given(locals()))
 
 
@@ -648,6 +663,20 @@ async def get_shared_drive_metadata(sharedDriveId: str) -> str:
     arguments = _given(locals())
     _signin.require()
     return _ok(await _read("get_shared_drive_metadata", arguments))
+
+
+# ── Google's text about kinds of edit ──────────────────────────────────────────────────────────
+
+KINDS_LIMIT = 10
+KINDS_COUNT = "Give 1 to 10 kinds."
+
+
+@_tool
+def describe_edits(service: Literal["sheets", "docs"], kinds: list[str]) -> str:
+    """What Google's text says about kinds of edit that update_spreadsheet (service "sheets") and update_doc (service "docs") take: their fields, and this plugin's note where a kind does more than its name says. Look up a kind before its first use. Reads nothing and calls nobody."""
+    if not 1 <= len(kinds) <= KINDS_LIMIT:
+        raise ValueError(KINDS_COUNT)
+    return _ok({"service": service, "kinds": raw_edits.described(service, kinds)})
 
 
 # ── A file to the operator's chat ──────────────────────────────────────────────────────────────
@@ -880,15 +909,17 @@ def _nothing_sent():
         raise NotDone(f"Not done: {str(error) or type(error).__name__}") from error
 
 
-async def _call_write(tool: str, arguments: dict, *, write: str = "", asked_type: str = "") -> Written:
-    """A write sent as one tool call, Google's prompt answered once, and its outcome. `write` is the plugin's
-    tool when it is not Google's (whose receipt it then is); `asked_type` the type a create asked for, which
-    its receipt is held to (`outcomes.held_to`)."""
+async def _call_write(tool: str, arguments: dict, *, write: str = "", asked_type: str = "", service: str = "drive",
+                      judge: outcomes.Judge | None = None) -> Written:
+    """A write sent as one tool call to the server of `service`, Google's prompt answered once, and its outcome.
+    `write` is the plugin's tool when it is not Google's (whose receipt it then is); `asked_type` the type a
+    create asked for, which its receipt is held to (`outcomes.held_to`); `judge` what decides a receipt of
+    another server than Drive's (`outcomes.of_tool_call`)."""
     try:
-        answer = await _call(tool, arguments, confirm="once")
+        answer = await _call(tool, arguments, confirm="once", service=service)
     except Exception as error:
         return outcomes.of_tool_call(write or tool, error=error)
-    return outcomes.of_tool_call(write or tool, result=answer, asked_type=asked_type)
+    return outcomes.of_tool_call(write or tool, result=answer, asked_type=asked_type, judge=judge)
 
 
 async def _outside(file_id: str) -> str | None:
@@ -911,12 +942,12 @@ async def _outside(file_id: str) -> str | None:
 
 
 async def _finish(w: Written, *, what: str, twin_risk: bool = False, target_id: str | None,
-                  more: dict | None = None) -> str:
-    """The result of a write: raised unless it is done; then Google's receipt with the status, what the
-    tool adds (`more`) and, when people outside can open the file the write touched, who. `target_id` is
-    that file; None for the new file the receipt names."""
+                  more: dict | None = None, show: Callable[[dict], dict] | None = None) -> str:
+    """The result of a write: raised unless it is done; then Google's receipt, or what `show` makes of it,
+    with the status, what the tool adds (`more`) and, when people outside can open the file the write
+    touched, who. `target_id` is that file; None for the new file the receipt names."""
     receipt = outcomes.raise_unless_done(w, what=what, twin_risk=twin_risk)
-    result = {"status": "done", **receipt, **(more or {})}
+    result = {"status": "done", **(show(receipt) if show else receipt), **(more or {})}
     result["status"] = "done"
     outside = await _outside(target_id or receipt["id"])
     if outside:
