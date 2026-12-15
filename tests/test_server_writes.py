@@ -39,7 +39,7 @@ from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOT
                         NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE,
                         UPLOAD_LIMIT_TEXT)
 from helpers import FakeGoogleMcp, run
-from outcomes import CHECK_LINE, TWIN_LINE, NotConfirmed, NotDone
+from outcomes import CHECK_LINE, TWIN_LINE, WRONG_TYPE, NotConfirmed, NotDone
 from test_file_bytes import ERR, OUT, Rig, flags, no_build, no_folder, standin, takes
 
 # The library's own fake Google MCP server (a real local endpoint) and its stand-in grant.
@@ -83,6 +83,9 @@ CURRENT = (HERE / "fixtures" / "rev_current.md").read_bytes()
 SIX_BYTES = b"6bytes"                                   # the size the CLI's recorded create names
 PDF_BYTES = b"%PDF-1.7\n" + bytes(range(256))
 CREATED = recorded("create_file.json")
+# The same receipt for the type a create asked for: a receipt is held to the type asked (outcomes.held_to).
+KEPT_BINARY = dict(CREATED, mimeType="application/octet-stream")
+PLAIN_MADE = dict(CREATED, mimeType="text/plain")
 CONVERTED = recorded("create_file_converted.json")
 FOLDER_MADE = recorded("create_folder.json")
 UPDATED = recorded("update_file.json")
@@ -273,7 +276,7 @@ def arranged(tool: str, fake) -> tuple[dict, str, dict]:
     """Arguments with which `tool` reaches its write by tool call, Google's tool it sends, and the recorded
     receipt of that tool."""
     if tool == "create_file":
-        return dict(title="Draft.md", textContent=OLD.decode()), "create_file", CREATED
+        return dict(title="Draft.md", textContent=OLD.decode(), contentMimeType="text/markdown"), "create_file", CREATED
     if tool == "upload_file_revision":
         return dict(fileId=TEXT["id"], etag=A, handoff_path=put("Notes.md", CURRENT)), REV, REVISED
     if tool == "edit_text_file":
@@ -508,7 +511,7 @@ def test_a_file_keeps_its_type_unless_asked(served, fake, rig_of, how, convert):
     receipt = CONVERTED if convert else CREATED
     fake.answers["create_file"] = receipt
     given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Draft.md", OLD)}
-    got = done("create_file", title="Draft.md", **given, **asked_for)
+    got = done("create_file", title="Draft.md", **given, contentMimeType="text/markdown", **asked_for)
     ((_, arguments, confirm),) = sent(fake)
     assert arguments["disableConversionToGoogleType"] is (not convert) and confirm == "once"
     assert got["became"] == receipt["mimeType"]
@@ -534,7 +537,7 @@ def test_a_create_from_a_handoff_file_says_what_was_sent(served, fake, rig_of, r
         rig.plan(*takes(rig, CLI_CREATED))
         receipt, note = CLI_MADE, {}
     else:
-        receipt = dict(CREATED, fileSize="6")
+        receipt = dict(KEPT_BINARY, fileSize="6")
         fake.answers["create_file"] = receipt
         note = {"note": FALLBACK_NOTE.format(reason=NO_PLATFORM)}
     got = done("create_file", title="Upload.bin", parentId=CLI_MADE["parentId"], handoff_path=path)
@@ -614,7 +617,7 @@ def test_the_handoff_file_is_read_off_the_event_loop(served, fake, monkeypatch):
         where.append(threading.get_ident())
         return real(path)
     monkeypatch.setattr(casa_handoff, "capture", capture)
-    fake.answers["create_file"] = dict(CREATED, fileSize="6")
+    fake.answers["create_file"] = dict(KEPT_BINARY, fileSize="6")
     fake.answers[REV] = REVISED
     loop_thread = threading.get_ident()
     done("create_file", title="Upload.bin", handoff_path=put("Upload.bin", SIX_BYTES))
@@ -641,16 +644,20 @@ def test_an_omitted_content_type_is_settled_before_the_upload(served, fake, rig_
         ((_, call, _),) = sent(fake)
         return call["contentMimeType"]
 
-    def created(name: str, **more) -> str:
-        return type_sent("create_file", CLI_CREATED, title="Kept title.txt", handoff_path=put(name, SIX_BYTES), **more)
+    def created(name: str, kind: str, **more) -> str:
+        """The type sent for a create Google answers with a receipt of type `kind`, the type expected."""
+        fake.answers["create_file"] = dict(CREATED, fileSize="6", mimeType=kind)
+        receipt = json.dumps({**CLI_MADE, "mimeType": kind}, indent=2)
+        return type_sent("create_file", receipt, title="Kept title.txt", handoff_path=put(name, SIX_BYTES), **more)
 
     # From the handoff file's own name, by Python's built-in table; never from the title.
-    assert created("Report.pdf") == "application/pdf"
-    assert created("Picture.PNG") == "image/png"
-    assert created("Data.zzz9") == "application/octet-stream"
-    assert created("NoSuffix") == "application/octet-stream"
-    assert created("Table.csv.gz") == "application/octet-stream"       # compressed: not the type of what is inside
-    assert created("Report.pdf", contentMimeType="application/x-own") == "application/x-own"
+    assert created("Report.pdf", "application/pdf") == "application/pdf"
+    assert created("Picture.PNG", "image/png") == "image/png"
+    assert created("Data.zzz9", "application/octet-stream") == "application/octet-stream"
+    assert created("NoSuffix", "application/octet-stream") == "application/octet-stream"
+    # Compressed: not the type of what is inside.
+    assert created("Table.csv.gz", "application/octet-stream") == "application/octet-stream"
+    assert created("Report.pdf", "application/x-own", contentMimeType="application/x-own") == "application/x-own"
     # A revision: the file's own type, whatever the handoff file is called.
     revised = dict(fileId=TEXT["id"], etag=A, handoff_path=put("Report.pdf", CURRENT))
     assert type_sent(REV, CLI_REVISED, **revised) == "text/markdown"
@@ -665,14 +672,14 @@ def test_the_content_type_never_comes_from_the_machines_own_table(served, fake, 
         monkeypatch.setattr(mimetypes, name, getattr(mimetypes, name))      # put back afterwards
     mimetypes.knownfiles, mimetypes.inited, mimetypes._db = [str(table)], False, None
     assert mimetypes.guess_type("Data.zzz9")[0] == "application/x-of-this-machine"
-    fake.answers["create_file"] = dict(CREATED, fileSize="6")
+    fake.answers["create_file"] = dict(KEPT_BINARY, fileSize="6")
     done("create_file", title="Data.zzz9", handoff_path=put("Data.zzz9", SIX_BYTES))
     ((_, arguments, _),) = sent(fake)
     assert arguments["contentMimeType"] == "application/octet-stream"
 
 
 def test_text_given_inline_is_plain_text_unless_said(served, fake):
-    fake.answers["create_file"] = CREATED
+    fake.answers["create_file"] = [PLAIN_MADE, CREATED]
     done("create_file", title="Draft.txt", textContent=OLD.decode())
     done("create_file", title="Draft.md", textContent=OLD.decode(), contentMimeType="text/markdown")
     assert [call[1]["contentMimeType"] for call in sent(fake)] == ["text/plain", "text/markdown"]
@@ -683,7 +690,7 @@ def test_text_that_looks_like_json_is_kept_as_text(served, fake):
     for text in ("null", "{}", "[]", "12", "true", '"quoted"', '{"a": 1}'):
         fake.calls.clear()
         size = len(text.encode())
-        fake.answers["create_file"] = [dict(CREATED, fileSize=str(size)), dict(CREATED, fileSize=str(size + 1))]
+        fake.answers["create_file"] = [dict(PLAIN_MADE, fileSize=str(size)), dict(PLAIN_MADE, fileSize=str(size + 1))]
         assert through_the_sdk("create_file", {"title": "Value.json", "textContent": text})["status"] == "done"
         # The receipt's size is compared with the bytes of that text: one more is not this file.
         said = refused_by_the_sdk("create_file", {"title": "Value.json", "textContent": text})
@@ -707,8 +714,8 @@ def test_text_that_looks_like_json_is_kept_as_text(served, fake):
 
 def test_an_inline_create_is_sized_in_bytes(served, fake):
     letter = chr(233)                                       # one character, two bytes
-    fake.answers["create_file"] = [dict(CREATED, fileSize="2"), dict(CREATED, fileSize="1")]
-    assert done("create_file", title="E.txt", textContent=letter)["became"] == CREATED["mimeType"]
+    fake.answers["create_file"] = [dict(PLAIN_MADE, fileSize="2"), dict(PLAIN_MADE, fileSize="1")]
+    assert done("create_file", title="E.txt", textContent=letter)["became"] == "text/plain"
     assert len(sent(fake)) == 1
     said = not_confirmed("create_file", title="E.txt", textContent=letter)
     assert said == (f"Not confirmed: Creating the file. The file's size reads 1 bytes and 2 were sent."
@@ -771,7 +778,7 @@ def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(serve
     assert sent(fake) == []
     # Some text still goes by tool call.
     fake.calls.clear()
-    fake.answers["create_file"] = dict(CREATED, fileSize="1")
+    fake.answers["create_file"] = dict(PLAIN_MADE, fileSize="1")
     assert done("create_file", title="Empty.txt", textContent=" ")["fileSize"] == "1"
     ((_, arguments, _),) = sent(fake)
     assert arguments["textContent"] == " "
@@ -792,6 +799,7 @@ def test_a_create_whose_receipt_names_another_size_is_not_confirmed(served, fake
         assert len(rig.transfers()) == 2 and sent(fake) == []
         return
     given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Draft.md", OLD)}
+    given["contentMimeType"] = "text/markdown"      # the type the recorded receipt names
     fake.answers["create_file"] = [dict(CREATED, fileSize="34"),
                                    {key: CREATED[key] for key in CREATED if key != "fileSize"},
                                    dict(CREATED, fileSize="34")]
@@ -803,7 +811,6 @@ def test_a_create_whose_receipt_names_another_size_is_not_confirmed(served, fake
     assert len(sent(fake)) == 3 and fake.calls[-1][0] == "create_file"
 
 
-KEPT_BINARY = dict(CREATED, mimeType="application/octet-stream")
 # What Google answers to a create of 35 bytes it was asked to convert: (its receipt, the words when not done).
 ASKED_TO_CONVERT = {
     "it became a Google file": (CONVERTED, None),
@@ -828,7 +835,9 @@ def test_a_create_asked_to_convert_is_held_to_its_size_unless_it_became_a_google
         rig.plan(*takes(rig, json.dumps(receipt, indent=2)))
     else:
         fake.answers["create_file"] = [receipt]
-    given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Upload.bin", OLD)}
+    # Both ask for application/octet-stream: the receipt kept as it was names that type.
+    given = ({"textContent": OLD.decode(), "contentMimeType": "application/octet-stream"} if how == "text"
+             else {"handoff_path": put("Upload.bin", OLD)})
     arguments = dict(title="Upload.bin", **given, convertToGoogleType=True)
     if words is None:
         got = done("create_file", **arguments)
@@ -855,8 +864,10 @@ def test_a_create_not_asked_to_convert_that_became_a_google_file_is_not_confirme
     else:
         fake.answers["create_file"] = [CONVERTED]
     given = {"textContent": OLD.decode()} if how == "text" else {"handoff_path": put("Upload.bin", OLD)}
+    wrong = WRONG_TYPE.format(made=CONVERTED["mimeType"],
+                              asked="text/plain" if how == "text" else "application/octet-stream")
     assert not_confirmed("create_file", title="Upload.bin", **given) == (
-        f"Not confirmed: Creating the file. The file's size reads 1 bytes and 35 were sent. {CHECK_LINE} {TWIN_LINE}")
+        f"Not confirmed: Creating the file. {wrong} {CHECK_LINE} {TWIN_LINE}")
     assert len(rig.transfers()) == 1 and sent(fake) == [] if by_cli else len(sent(fake)) == 1
 
 

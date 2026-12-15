@@ -164,7 +164,6 @@ class FileBytes:
         """A new file with these bytes. The text is the reason the tool call carried it, "" when the CLI did."""
         if _is_folder_type(mime_type):
             return _refused(FOLDER_HOLDS_NO_CONTENT), ""
-        asked = _asked_type(mime_type)
         build, reason = await self.route()
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -174,9 +173,9 @@ class FileBytes:
                     return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
                 mime_type = mime_type.lower()           # Google's own spelling of its type
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
-            return await self._call_write("create_file", arguments, len(data), convert, asked), reason
+            return await self._call_write("create_file", arguments, len(data), convert, mime_type), reason
         return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
-                                  len(data), convert, asked), ""
+                                  len(data), convert, mime_type), ""
 
     async def revise(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> tuple[Written, str]:
         """A new revision of a file with these bytes. The text is as for `create`."""
@@ -203,11 +202,11 @@ class FileBytes:
             if build is None:
                 return _refused(EMPTY_TEXT_NEEDS_CLI.format(reason=reason))
             return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), b"",
-                                      0, convert)
+                                      0, convert, mime_type)
         if size > TOOL_CALL_UPLOAD_LIMIT:
             return _too_large(UPLOAD_LIMIT_TEXT.format(size=size))
         arguments = {**_new_file(title, parent_id, mime_type, convert), "textContent": text}
-        return await self._call_write("create_file", arguments, size, convert, _asked_type(mime_type))
+        return await self._call_write("create_file", arguments, size, convert, mime_type)
 
     async def revise_text(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> Written:
         if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -254,8 +253,8 @@ class FileBytes:
     async def _call_write(self, write: str, arguments: dict, sent_bytes: int | None,
                           convert_asked: bool = False, asked_type: str = "") -> Written:
         """A write by tool call. `sent_bytes` is the size of the content a create carries, `convert_asked`
-        whether Google was asked to make a Google file of it, and `asked_type` the Google type it asked
-        for: see `outcomes`."""
+        whether Google was asked to make a Google file of it, and `asked_type` the type a create asked
+        for: see `outcomes.held_to`."""
         try:
             answer = content.as_data(await self._google.call(write, arguments, confirm="once"))
         except Exception as error:
@@ -352,12 +351,6 @@ def _is_google_type(mime_type: str) -> bool:
 
 def _is_folder_type(mime_type: str) -> bool:
     return drive_shape.is_folder(mime_type.lower())
-
-
-def _asked_type(mime_type: str) -> str:
-    """The Google type a create asks for, in lower case; "" for any other. Asking for one asks Google to
-    make a Google file of that type, whose size is not the bytes sent (see `outcomes`)."""
-    return mime_type.lower() if _is_google_type(mime_type) else ""
 
 
 def _new_file_flags(title: str, parent_id: str, mime_type: str, convert: bool) -> dict[str, str]:

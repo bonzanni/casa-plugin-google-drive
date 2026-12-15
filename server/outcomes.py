@@ -182,8 +182,8 @@ def of_tool_call(write: str, *, result: dict | None = None, error: BaseException
     """The outcome of a write sent as one tool call: what `GoogleMcp.call` returned or raised.
 
     `sent_bytes` is the size of the content a create carried, `convert_asked` whether Google was
-    asked to make a Google file of it, and `asked_type` the Google type the create asked for, in lower
-    case ("" for none)."""
+    asked to make a Google file of it, and `asked_type` the type the create asked for ("" for a write
+    that is no create of content): see `held_to`."""
     if error is not None:
         # By the exact class: one the plugin does not know says nothing about whether the write was taken.
         kind = type(error)
@@ -226,26 +226,33 @@ MADE, WRONG, SIZE = "made", "wrong type", "size"
 
 
 def held_to(asked_type: str, convert_asked: bool, received) -> str:
-    """What a write's receipt is held to, by what the write asked for and the type the receipt names.
-    Every type is compared in lower case.
+    """What a create's receipt is held to, by the type the create asked for, whether it asked Google to
+    convert, and the type the receipt names. Every type is compared in lower case.
 
-    | asked for                            | the receipt names    | held to                       |
-    |--------------------------------------|----------------------|-------------------------------|
-    | a Google type T                      | T                    | MADE: done, size not compared |
-    | a Google type T                      | any other type       | WRONG: not confirmed, any size|
-    | no Google type, conversion           | a Google type        | MADE: done, size not compared |
-    | no Google type, conversion           | any other type       | SIZE: the bytes sent          |
-    | no Google type, no conversion        | any type             | SIZE: the bytes sent          |
+    | asked for       | conversion | the receipt names            | held to                         |
+    |-----------------|------------|------------------------------|---------------------------------|
+    | a Google type T | either     | T                            | MADE: done, size not compared   |
+    | a Google type T | either     | any other type               | WRONG: not confirmed, any size  |
+    | another type R  | no         | R                            | SIZE: done at the bytes sent    |
+    | another type R  | no         | any other type               | WRONG: not confirmed, any size  |
+    | another type R  | yes        | a Google type, not a folder  | MADE: done, size not compared   |
+    | another type R  | yes        | R                            | SIZE: done at the bytes sent    |
+    | another type R  | yes        | any other type, or a folder  | WRONG: not confirmed, any size  |
+    | nothing         |            | any type                     | SIZE (a write that is no create)|
 
-    A Google file's size is never the bytes sent, so a Google file that was asked for is not held
-    to it. Asked to convert, Google keeps as it was sent what it has no Google type for, and that
-    file is as many bytes as were sent. A Google file nobody asked for is held to the size, which it
-    does not meet. Only a write that carried content is held to the size (`_of_answer`)."""
-    if asked_type:
-        return MADE if isinstance(received, str) and received.lower() == asked_type.lower() else WRONG
-    if convert_asked and _is_google_type(received):
+    A Google file's size is never the bytes sent, so a Google file that was asked for is not held to
+    it. Asked to convert, Google keeps as it was sent what it has no Google type for, and that file
+    is of the type and as many bytes as were sent. A folder holds no content, so it is never what
+    content became. Only a write that carried content is held to the size (`_of_answer`)."""
+    if not asked_type:
+        return SIZE
+    asked = asked_type.lower()
+    kind = received.lower() if isinstance(received, str) else None
+    if _is_google_type(asked):
+        return MADE if kind == asked else WRONG
+    if convert_asked and _is_google_type(received) and kind != drive_shape.FOLDER:
         return MADE
-    return SIZE
+    return SIZE if kind == asked else WRONG
 
 
 def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool, asked_type: str = "") -> Written:
