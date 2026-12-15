@@ -819,6 +819,58 @@ def test_words_of_more_than_one_look_are_said_when_another_change_is_beside_them
     assert checked_plan(before, change(old_text, "1 2")).result["note"].startswith(de.MIXED)
 
 
+def linked(words, **link):
+    return text(words, underline=True, link=link)
+
+
+def test_new_words_that_take_a_link_are_said_with_its_address():
+    before = one(paragraph("See ", reference("Section 1"), " and ", reference("Section 2"), "."))
+    plan = checked_plan(before, change("Section 1", "Section 78"))
+    assert plan.result == {"places_changed": 1, "changed": [{"text": "See Section 78 and Section 2."}],
+                           "note": '"78" keeps the link of the words it replaced: https://a.example/1'}
+    both = checked_plan(before, change("Section 2", "Section 9"), change("Section 1", "Clause 7"))
+    assert both.result["note"] == ('New words keep the link of those they replaced: "Clause 7" (https://a.example/1);'
+                                   ' "9" (https://a.example/2)')
+
+
+@pytest.mark.parametrize("old_text, new_text", [
+    ("See Section 1", "Read Section 1"), ("Section 1 or", "Section 1 and"), ("Section 1 or Section 2", "Section 2"),
+    ("Section 1 or", "Section 1 b or"), ("Section 1", "Section number 1"), ("Section 1", ""), ("See", "Section 5")])
+def test_a_link_that_no_new_word_takes_is_not_said(old_text, new_text):
+    before = one(paragraph("See ", reference("Section 1"), " or ", reference("Section 2"), "."))
+    assert "note" not in checked_plan(before, change(old_text, new_text)).result
+
+
+def test_a_link_within_the_document_is_named_by_what_it_leads_to():
+    def leads(**link):
+        before = made(tab("t.0", "Tab 1", paragraph(linked("here", **link))),
+                      tab("t.1", "Annex", paragraph("Fees", style="HEADING_1", headingId="h.1")),
+                      tab("t.2", "Copy", paragraph("Costs", style="HEADING_1", headingId="h.1")))
+        return checked_plan(before, change("here", "there")).result["note"]
+
+    said = '"there" keeps the link of the words it replaced: '
+    assert leads(heading={"id": "h.1", "tabId": "t.1"}) == said + 'the heading "Fees"'
+    assert leads(heading={"id": "h.1", "tabId": "t.2"}) == said + 'the heading "Costs"'
+    assert leads(heading={"id": "h.gone", "tabId": "t.1"}) == said + "the heading h.gone"
+    assert leads(bookmark={"id": "kix.b", "tabId": "t.1"}) == said + "the bookmark kix.b"
+    assert leads(tabId="t.1") == said + 'the tab "Annex"'
+
+
+def test_links_that_new_words_take_are_said_once_each_and_the_first_few():
+    again = one(*[paragraph(linked("old", url="https://a.example/"))] * 3)
+    assert checked_plan(again, change("old", "new", all=True)).result["note"] == (
+        '"new" keeps the link of the words it replaced: https://a.example/')
+    many = one(*(paragraph(linked("old", url=f"https://a.example/{at}")) for at in range(12)))
+    note = checked_plan(many, change("old", "new", all=True)).result["note"]
+    assert note.endswith('; "new" (https://a.example/9); and 2 more') and note.count("https://") == 10
+
+
+def test_a_link_is_said_after_the_words_of_more_than_one_look():
+    before = one(paragraph(linked("one", url="https://a.example/"), " two"))
+    assert checked_plan(before, change("one two", "three")).result["note"] == (
+        f'{de.MIXED} In: "three" "three" keeps the link of the words it replaced: https://a.example/')
+
+
 def test_a_place_that_needs_no_change_is_not_counted():
     before = one("say “x”", 'say "x"')
     plan = checked_plan(before, change('"x"', "“x”", all=True))

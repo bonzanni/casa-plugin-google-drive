@@ -62,6 +62,8 @@ LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X
 LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
 LEFT = "{text}: {count} more are inside {marks}, left as they are."
 MIXED = "The words replaced did not all look the same; the new text has the look of the first one."
+KEEPS_LINK = "{text} keeps the link of the words it replaced: {link}"
+KEEP_LINKS = "New words keep the link of those they replaced: {each}"
 
 HOW_MANY_PARAGRAPHS = f"Give 1 to {MOST_PARAGRAPHS} paragraphs."
 ONE_ENTRY_EACH = "there is a line break in it; give one entry per paragraph."
@@ -668,12 +670,12 @@ def _requests(edit: _Edit) -> list[dict]:
 # --- what the result says ---
 
 def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
-    """Each changed paragraph as it reads after all edits, in document order, and as a note these and where words of
-    several looks were replaced."""
+    """Each changed paragraph as it reads after all edits, in document order, and as a note these, where words of
+    several looks were replaced, and which new text has the link of the words it replaced."""
     by_paragraph = {}
     for edit in edits:
         by_paragraph.setdefault(_key(edit.paragraph), []).append(edit)
-    changed, mixed = [], []
+    changed, mixed, linked = [], [], []
     for paragraph in doc.paragraphs:
         own = by_paragraph.get(_key(paragraph))
         if own:
@@ -681,10 +683,35 @@ def _result(doc: Doc, edits: list[_Edit], notes: list[str]) -> dict:
             changed.append({**({"tab": paragraph.tab_title} if len(doc.tabs) > 1 else {}), "text": reads})
             if any(edit.mixed for edit in own):
                 mixed.append(_quoted(reads))
+            linked += [(_quoted(edit.text.replace(LINE_BREAK, SHOWN_BREAK)), _leads_to(doc, edit.look["link"]))
+                       for edit in sorted(own, key=lambda edit: edit.first)
+                       if edit.text and edit.first < edit.last and "link" in edit.look]
     result = {"changed": _up_to_limit(changed)}
     if mixed:
         notes = [*notes, f"{MIXED} In: {'; '.join(_and_more(mixed[:PLACES], len(mixed)))}"]
+    linked = list(dict.fromkeys(linked))
+    if len(linked) == 1:
+        notes = [*notes, KEEPS_LINK.format(text=linked[0][0], link=linked[0][1])]
+    elif linked:
+        named = [f"{text} ({link})" for text, link in linked[:PLACES]]
+        notes = [*notes, KEEP_LINKS.format(each="; ".join(_and_more(named, len(linked))))]
     return {**result, "note": " ".join(notes)} if notes else result
+
+
+def _leads_to(doc: Doc, link: dict) -> str:
+    """A link's address; for one within the document the heading or tab it leads to, or the ID when that is all there
+    is, as for a bookmark."""
+    if "heading" in link:
+        place = link["heading"]
+        texts = [_quoted(each.text) for each in doc.paragraphs
+                 if (each.tab, each.style.get("headingId")) == (place.get("tabId"), place.get("id"))]
+        return f"the heading {texts[0] if texts else place.get('id')}"
+    if "bookmark" in link:
+        return f"the bookmark {link['bookmark'].get('id')}"
+    if "tabId" in link:
+        titles = dict(doc.tabs)
+        return f"the tab {_quoted(titles[link['tabId']]) if link['tabId'] in titles else link['tabId']}"
+    return link.get("url", "a place in the document")
 
 
 def _reads(paragraph: Paragraph, edits: list[_Edit]) -> str:
