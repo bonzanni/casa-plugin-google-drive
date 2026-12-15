@@ -41,6 +41,7 @@ NOT_FOUND = ("{text} is not in the document as read_doc lists it. Text copied fr
 SEVERAL = "{text} occurs {count} times:\n{places}\n{advice}"
 _NO_MORE = "; where there are no more words, use update_doc with the position read_doc gives."
 MORE_WORDS = "Give more of the words around it" + _NO_MORE
+MORE_WORDS_FOR_IMAGE = "Give more of the words around it."          # update_doc puts in no images
 MORE_WORDS_OR_ALL = "Give more of the words around it, or all: true to change every one" + _NO_MORE
 PLACES_OVERLAP = "{text}: its places overlap; give more of the words around it."
 OVERLAP = "{text} overlaps with replacement {other}."
@@ -62,6 +63,9 @@ WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
 END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
+
+NO_NUMBER = ("The headings like {them} are numbered by a list, which Google's tools cannot put a new heading into here:"
+             " {names} {have} no number.")
 
 NAME_THE_TAB = "Request {at} ({kind}): name the tab in {path} (tabs are in read_doc); without it {what}."
 FIRST_TAB = "Google takes the first tab"
@@ -408,14 +412,14 @@ def _curled_quotes(units, written: list[str]) -> set[str]:
 
 def _curl(text: str, quotes: set[str], before: str) -> str:
     """`text` with these straight quotes made curly: the opening one at the start of a paragraph and after white
-    space or an opening bracket, else the closing one. `before` is what stands before it in its paragraph."""
+    space, an opening bracket or an opening quote, else the closing one. `before` is what stands before it in its
+    paragraph."""
     curled = []
     for character in text:
         if character in quotes:
-            opens = not before or before[-1].isspace() or unicodedata.category(before[-1]) == "Ps"
-            curled.append(_AS_CURLY[character][0 if opens else 1])
-        else:
-            curled.append(character)
+            opens = not before or before[-1].isspace() or unicodedata.category(before[-1]) in ("Ps", "Pi")
+            character = _AS_CURLY[character][0 if opens else 1]
+        curled.append(character)
         before = character
     return "".join(curled)
 
@@ -597,15 +601,21 @@ def _up_to_limit(changed: list[dict]) -> list:
 def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", before_text: str = "",
                     at_end: bool = False, tab: str = "") -> Plan:
     """The requests that add paragraphs (`text`, and `style` from STYLES) after or before the one a passage is in, or
-    at the end of the body."""
+    at the end of the body. The result names the headings left without the number those like them have."""
     if not 1 <= len(paragraphs) <= MOST_PARAGRAPHS:
         raise DocRefused(HOW_MANY_PARAGRAPHS)
     new = [(each["style"], each["text"]) for each in paragraphs]
     for number, (style, text) in enumerate(new, 1):
         _check_paragraph(style, text, f"Paragraph {number}")
-    groups, where = _groups(doc, new, after_text, before_text, at_end, tab)
-    return Plan([request for group in groups for request in _addition(doc, group)],
-                {"added": len(new), "where": where})
+    groups, where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS)
+    additions = [_addition(doc, group) for group in groups]
+    result = {"added": len(new), "where": where}
+    unnumbered = [_quoted(text) for _, texts in additions for text in texts]
+    if unnumbered:
+        them, have = ("them", "have") if len(unnumbered) > 1 else ("it", "has")
+        names = ", ".join(_and_more(unnumbered[:PLACES], len(unnumbered)))
+        result["note"] = NO_NUMBER.format(them=them, names=names, have=have)
+    return Plan([request for requests, _ in additions for request in requests], result)
 
 
 def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "", at_end: bool = False, tab: str = "",
@@ -613,12 +623,13 @@ def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "
     """The requests that add an image in a paragraph of its own, placed as body text is; `width` and `height` in
     points, 0 for one not given."""
     _check_address(url)
-    (group,), where = _groups(doc, [("body", "")], after_text, before_text, at_end, tab)
+    (group,), where = _groups(doc, [("body", "")], after_text, before_text, at_end, tab, MORE_WORDS_FOR_IMAGE)
     size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))
             if points}
     image = {"uri": url, "location": {"index": group.start, **_segment(group.carrier)},
              **({"objectSize": size} if size else {})}
-    return Plan([*_addition(doc, group), {"insertInlineImage": image}], {"added": 1, "where": where})
+    requests, _ = _addition(doc, group)
+    return Plan([*requests, {"insertInlineImage": image}], {"added": 1, "where": where})
 
 
 def plan_image_swap(doc: Doc, url: str, image_id: str) -> Plan:
@@ -650,7 +661,8 @@ def _check_address(url: str) -> None:
         raise DocRefused(OPEN_ADDRESS)
 
 
-def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str) -> tuple[list[_Group], str]:
+def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str,
+            advice: str) -> tuple[list[_Group], str]:
     """The new paragraphs in groups, each with its carrier, the later one in the document first, so that none moves
     the other's positions; and in words where they go."""
     if [bool(after_text), bool(before_text), bool(at_end)].count(True) != 1:
@@ -659,7 +671,7 @@ def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool
         left, right, where = _end_of_body(doc, tab), None, "at the end of "
         where += f'tab "{left.tab_title}"' if len(doc.tabs) > 1 else "the document"
     else:
-        (match,) = find(doc, after_text or before_text, tab=tab)
+        (match,) = find(doc, after_text or before_text, tab=tab, advice=advice)
         left, right = _gap(doc, match.paragraph, after=bool(after_text))
         words = _quoted("".join(_shown(unit) for unit in match.paragraph.units))
         where = f"{'after' if after_text else 'before'} {words}"
@@ -703,70 +715,82 @@ def _is_body(paragraph: Paragraph) -> bool:
 
 
 def _hung(new: list, left: Paragraph | None, right: Paragraph | None) -> list[_Group]:
-    """The new paragraphs on their carriers: all on the one before the gap, except list items at their end of the
-    kind of the one after it, which join its list; when all are such and the one before is of that kind too, they join
-    that one's. So a gap gives the same requests from whichever side it is named."""
+    """The new paragraphs on their carriers: all on the one before the gap, except those at their end of the kind of
+    the one after it when that is in a list (an item, or a heading numbered by one), which join its list; when all are
+    such and the one before is in a list and of that kind too, they join that one's. So a gap gives the same requests
+    from whichever side it is named."""
     if not left:
         return [_Group(right, "before", new)]
     joining = 0
-    if right and right.kind in _PRESETS:
+    if right and right.list_id:
         while joining < len(new) and new[-1 - joining][0] == right.kind:
             joining += 1
-    if joining == len(new) and left.kind == right.kind:
+    if joining == len(new) and left.list_id and left.kind == right.kind:
         joining = 0
     first = len(new) - joining
     return [group for group in (_Group(right, "before", new[first:]), _Group(left, "after", new[:first])) if group.new]
 
 
-def _addition(doc: Doc, group: _Group) -> list[dict]:
+def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     """The requests of one group: the text, then per run of paragraphs of one style what they get, then the new
-    lists, the last one first. A run of the carrier's own kind of list right beside it stays in that list, at its
-    level, and gets only its text's look."""
+    lists, the last one first. A run of the carrier's own kind right beside it, when that is in a list, stays in that
+    list, at its level, and gets only its text's look. Also the texts of the headings that are in no list while the
+    one they are modelled on is."""
     carrier, segment = group.carrier, _segment(group.carrier)
     text = "\n".join(text for _, text in group.new)
     text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
     at = carrier.end - 1 if group.side == "after" else carrier.start
     requests = [{"insertText": {"location": {"index": at, **segment}, "text": text}}] if text else []
     runs = [(style, [text for _, text in run]) for style, run in groupby(group.new, key=lambda each: each[0])]
-    lists, start = [], group.start
+    lists, unnumbered, start = [], [], group.start
     for number, (style, texts) in enumerate(runs):
         end = start + _length("\n".join(texts)) + 1
         whole = {"startIndex": start, "endIndex": end, **segment}
-        paragraph_style, look = _looks_of_its_kind(doc, carrier, style)
+        model = _nearest_of_its_kind(doc, carrier, style)
+        paragraph_style, look = _looks(model, style)
         beside = number == (len(runs) - 1 if group.side == "before" else 0)
-        if not (beside and style in _PRESETS and style == carrier.kind):
+        if not (beside and carrier.list_id and style == carrier.kind):
             if carrier.list_id:
                 requests.append({"deleteParagraphBullets": {"range": whole}})
             requests.append({"updateParagraphStyle": {"range": whole, "paragraphStyle": paragraph_style,
                                                       "fields": ",".join(PS)}})
             if style in _PRESETS:
                 lists.append({"createParagraphBullets": {"range": whole, "bulletPreset": _PRESETS[style]}})
+            elif model and model.list_id:
+                unnumbered += texts
         if any(texts):
             requests.append({"updateTextStyle": {"range": {**whole, "endIndex": end - 1}, "textStyle": look,
                                                  "fields": ",".join(TS)}})
         start = end
-    return requests + lists[::-1]
+    return requests + lists[::-1], unnumbered
 
 
-def _looks_of_its_kind(doc: Doc, carrier: Paragraph, style: str) -> tuple[dict, dict]:
-    """The paragraphStyle and the textStyle of a new paragraph of this style: those of the nearest paragraph of the
-    kind that has text, and of its text the look most characters have, without a link. The carrier is the nearest,
-    then the others of its cell or segment, then the tab's body, counted in paragraphs, the one before when two are
-    as near. Without one, the named style alone."""
-    named = {"namedStyleType": "HEADING_" + style[-1] if style.startswith("heading ") else "NORMAL_TEXT"}
+def _nearest_of_its_kind(doc: Doc, carrier: Paragraph, style: str) -> Paragraph | None:
+    """The paragraph that a new one of this style is modelled on: the nearest of the kind that has text. The carrier
+    is the nearest, then the others of its cell or segment, then the tab's body, counted in paragraphs, the one before
+    when two are as near."""
     here = next(at for at, each in enumerate(doc.paragraphs) if each is carrier)
     fitting = [at for at, each in enumerate(doc.paragraphs) if each.kind == style and each.tab == carrier.tab
                and any(not unit.mark for unit in each.units)]
     beside = [at for at in fitting if _stretch(doc.paragraphs[at]) == _stretch(carrier)]
     body = [at for at in fitting if _is_body(doc.paragraphs[at])]
     nearest = min(beside or body, key=lambda at: (abs(at - here), at), default=None)
-    if nearest is None:
+    return None if nearest is None else doc.paragraphs[nearest]
+
+
+def _looks(model: Paragraph | None, style: str) -> tuple[dict, dict]:
+    """The paragraphStyle and the textStyle of a new paragraph of this style: its model's, and of the model's text the
+    look most characters have, without a link and what makes one seen. A heading does not get the indent that a list
+    gives its model. Without a model, the named style alone."""
+    named = {"namedStyleType": "HEADING_" + style[-1] if style.startswith("heading ") else "NORMAL_TEXT"}
+    if model is None:
         return named, {}
-    model = doc.paragraphs[nearest]
     looks = Counter(json.dumps(_look(unit), sort_keys=True) for unit in model.units if not unit.mark)
     look = json.loads(looks.most_common(1)[0][0])
-    look.pop("link", None)
-    return {**named, **{key: model.style[key] for key in PS if key in model.style}}, look
+    if "link" in look:
+        look = {key: value for key, value in look.items() if key not in _LINK_LOOK}
+    of_the_list = ("indentStart", "indentFirstLine") if model.list_id and style not in _PRESETS else ()
+    return {**named, **{key: model.style[key] for key in PS if key in model.style and key not in of_the_list}}, look
 
 
 # --- Google's raw update_doc ---

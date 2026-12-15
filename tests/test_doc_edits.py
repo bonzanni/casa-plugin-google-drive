@@ -215,6 +215,10 @@ CASES = {
         one("„Hello said Bob"), [change('"Hello said Bob', '"Hi" said Rob')], one("„Hi” said Rob")),
     "every quote put in: after a space, a bracket and a line break, and inside a word": (
         one("A “b” c"), [change('A "b" c', '"D" ("e") \'f\' it\'s\n"g"')], one("“D” (“e”) ‘f’ it’s", "“g”")),
+    "a quote in a quote": (
+        one("“a” b"), [change('"a" b', '"a" "\'Hi\'" c')], one("“a” “‘Hi’” c")),
+    "a quote after an opening one that stays": (
+        one("“a b”"), [change('"a b"', '"\'c\' b"')], one("“‘c’ b”")),
     "a quote after what stays": (
         one("‘a’ (b c"), [change("'a' (b c", "'a' ('d' c")], one("‘a’ (‘d’ c")),
     "a quote after a chip closes": (
@@ -902,7 +906,7 @@ def with_curly(tokens, kinds, before):
     found = []
     for token in tokens:
         if token in kinds:
-            token = ("‘’" if token == "'" else "“”")[before[-1] not in " \u00a0\n\x0b"]
+            token = ("‘’" if token == "'" else "“”")[before[-1] not in " \u00a0\n\x0b“‘"]
         found.append(token)
         before = token
     return found
@@ -1007,6 +1011,11 @@ DASHES, MORE = {"kix.a": bullets("-")}, {"kix.a": bullets("-"), "kix.b": bullets
 DASHES_AND_NEW = {**DASHES, "new.1": bullets(), "new.2": numbers()}
 
 
+def clause(*parts_, level=0, heading=1, **style):
+    """A heading numbered by a list."""
+    return item(text(*parts_, **RED), list_id="kix.n", level=level, style=f"HEADING_{heading}", **{**SPACED, **style})
+
+
 def item(*parts_, list_id="kix.a", level=0, **style):
     return paragraph(*parts_, list_id=list_id, level=level, **{**indent(level), **style})
 
@@ -1068,6 +1077,36 @@ ADDED = {
         new(("a", "bullet"), ("b", "body")), {"after_text": "One"},
         one(paragraph("One", style="HEADING_1", list_id="kix.n", **indent()), item("a", list_id="new.1"), "b", "Text",
             lists={**MORE, "new.1": bullets()})),
+    "a heading after a numbered one of its kind is numbered, one further on is not": (
+        one(clause("One", level=1), "Text", lists=MORE),
+        new(("Two", "heading 1"), ("a", "body"), ("Three", "heading 1")), {"after_text": "One"},
+        one(clause("One", level=1), clause("Two", level=1), "a",
+            paragraph(text("Three", **RED), style="HEADING_1", **SPACED), "Text", lists=MORE)),
+    "a heading before a numbered one of its kind": (
+        one("Text", clause("One", level=1), lists=MORE),
+        new(("a", "body"), ("Zero", "heading 1")), {"after_text": "Text"},
+        one("Text", "a", clause("Zero", level=1), clause("One", level=1), lists=MORE)),
+    "a heading between a plain one of its kind and a numbered one": (
+        one(paragraph("Plain", style="HEADING_1"), clause("One"), lists=MORE),
+        new(("Zero", "heading 1")), {"after_text": "Plain"},
+        one(paragraph("Plain", style="HEADING_1"), clause("Zero"), clause("One"), lists=MORE)),
+    "a heading between a numbered one of its kind and a plain one": (
+        one(clause("One"), paragraph("Plain", style="HEADING_1"), lists=MORE),
+        new(("Two", "heading 1")), {"before_text": "Plain"},
+        one(clause("One"), clause("Two"), paragraph("Plain", style="HEADING_1"), lists=MORE)),
+    "a heading between two numbered ones: like the one before": (
+        one(clause("One", level=1), clause("Two"), lists=MORE), new(("New", "heading 1")), {"before_text": "Two"},
+        one(clause("One", level=1), clause("New", level=1), clause("Two"), lists=MORE)),
+    "a heading of another kind after a numbered one": (
+        one(clause("One"), "Text", clause("Sub", heading=2, level=1, **CENTRED), lists=MORE),
+        new(("New", "heading 2")), {"after_text": "One"},
+        one(clause("One"), paragraph(text("New", **RED), style="HEADING_2", **SPACED, **CENTRED), "Text",
+            clause("Sub", heading=2, level=1, **CENTRED), lists=MORE)),
+    "a plain heading keeps the indent of its model": (
+        one(paragraph("Head", style="HEADING_1", indentStart={"magnitude": 7, "unit": "PT"}), "Text"),
+        new(("New", "heading 1")), {"after_text": "Text"},
+        one(paragraph("Head", style="HEADING_1", indentStart={"magnitude": 7, "unit": "PT"}), "Text",
+            paragraph("New", style="HEADING_1", indentStart={"magnitude": 7, "unit": "PT"}))),
     "in a list, with the look of its text and the spacing of the item": (
         one(item(text("one", **FONT), **SPACED), lists=DASHES), new(("a", "bullet"), ("", "bullet")),
         {"after_text": "one"},
@@ -1121,7 +1160,7 @@ ADDED = {
                       image("kix.i"))),
         new(("New", "body")), {"after_text": "abc"},
         one(paragraph(text("ab ", italic=True), text("long words", **LINKED), text("abc", italic=True), image("kix.i")),
-            paragraph(text("New", **{key: value for key, value in LINKED.items() if key != "link"})))),
+            paragraph(text("New", bold=True)))),
     "the look of characters, not of things that are not text": (
         one(paragraph(image("kix.i"), person("Jo"), text("a", bold=True))), new(("New", "body")), {"after_text": "a"},
         one(paragraph(image("kix.i"), person("Jo"), text("a", bold=True)), paragraph(text("New", bold=True)))),
@@ -1201,9 +1240,11 @@ def test_a_gap_named_from_either_side_is_the_same_gap(one_side, other_side):
         assert requests == de.plan_paragraphs(doc, paragraphs, **other_side).requests
 
 
-@pytest.mark.parametrize("paragraphs", [new(("x", "body")), new(("x", "body"), ("y", "bullet")), new(("x", "bullet"))])
-def test_the_same_gap_between_neighbours_of_different_looks(paragraphs):
-    before = one(paragraph(text("one", bold=True), **CENTRED), item(text("two", italic=True)), lists=DASHES)
+@pytest.mark.parametrize("right", [item(text("two", italic=True)), clause("two")])
+@pytest.mark.parametrize("paragraphs", [new(("x", "body")), new(("x", "body"), ("y", "bullet")), new(("x", "bullet")),
+                                        new(("x", "heading 1")), new(("x", "heading 1"), ("y", "body"))])
+def test_the_same_gap_between_neighbours_of_different_looks(paragraphs, right):
+    before = one(paragraph(text("one", bold=True), **CENTRED), right, lists=MORE)
     requests = addition(before, paragraphs, after_text="one").requests
     assert requests == addition(before, paragraphs, before_text="two").requests
 
@@ -1333,6 +1374,24 @@ def test_where_the_paragraphs_went():
     assert addition(two, paragraphs, at_end=True, tab="t.1").result["where"] == 'at the end of tab "Two"'
 
 
+NO_NUMBER = "numbered by a list, which Google's tools cannot put a new heading into here:"
+
+
+def test_a_heading_left_without_a_number_is_said():
+    before = one(clause("One"), "Text", paragraph("Plain", style="HEADING_2"), lists=MORE)
+
+    def note(*pairs):
+        return addition(before, new(*pairs), after_text="Text").result.get("note")
+
+    assert note(("Two", "heading 1"), ("x", "body")) == f'The headings like it are {NO_NUMBER} "Two" has no number.'
+    assert note(("Two", "heading 1"), ("x" * 90, "heading 1")) == (
+        f'The headings like them are {NO_NUMBER} "Two", "{"x" * 79}…" have no number.')
+    assert note(*[("N", "heading 1")] * 12).endswith(f'{NO_NUMBER} "' + '", "'.join("N" * 10)
+                                                     + '", and 2 more have no number.')
+    assert note(("a", "heading 2"), ("b", "heading 3"), ("c", "numbered"), ("d", "body")) is None
+    assert "note" not in addition(before, new(("Two", "heading 1")), after_text="One").result
+
+
 WHERE = "Say where: one of after_text, before_text or at_end."
 END = {"at_end": True}
 REFUSED_ADDITIONS = {
@@ -1426,8 +1485,8 @@ class RandomPlaces:
         if kind == "list":
             list_id, level = self.random.choice(list(RANDOM_LISTS)), self.random.choice((0, 0, 1))
             kind, own = RANDOM_LISTS[list_id][0], {**own, **indent(level)}
-            if self.random.random() < 0.15:
-                kind = "heading 1"
+            if self.random.random() < 0.4:
+                kind = self.random.choice(("heading 1", "heading 1", "heading 3"))
         return {"runs": runs, "kind": kind, "list": list_id, "level": level, "own": own,
                 "direction": self.random.choice(("LEFT_TO_RIGHT", "RIGHT_TO_LEFT"))}
 
@@ -1466,30 +1525,34 @@ class RandomPlaces:
         return {side: stretch[at]["runs"][0][0]}, stretch, at + (side == "after_text")
 
     def paragraphs(self):
-        favourites = self.random.sample(de.STYLES, 2) + ["bullet", "body"]
+        favourites = self.random.sample(de.STYLES, 2) + ["bullet", "body", "heading 1"]
         return [(self.random.choice(("New", "", "👍 text", "wörds")), self.random.choice(favourites))
                 for _ in range(self.random.randint(1, 5))]
 
     def add(self, paragraphs, stretch, at):
-        """The rules: which neighbour's list a new item joins, whose line it is cut from, whose look it takes."""
+        """The rules: which neighbour's list a new item or heading joins, whose line it is cut from, whose look it
+        takes. Gives the headings that miss the number of their model."""
         filled = at is None
         left = stretch[-1] if filled else stretch[at - 1] if at else None
         right = None if filled or at == len(stretch) else stretch[at]
         styles, count = [style for _, style in paragraphs], len(paragraphs)
         joins_left = joins_right = 0
-        if left and left["kind"] in ("bullet", "numbered"):
+        if left and left["list"]:
             while joins_left < count and styles[joins_left] == left["kind"]:
                 joins_left += 1
-        if right and right["kind"] in ("bullet", "numbered") and joins_left < count:
+        if right and right["list"] and joins_left < count:
             while joins_right < count and styles[-1 - joins_right] == right["kind"]:
                 joins_right += 1
-        lines, above = [], (stretch[-2:-1] or [None])[0] if filled else left
+        lines, unnumbered, above = [], [], (stretch[-2:-1] or [None])[0] if filled else left
         for index, (words, style) in enumerate(paragraphs):
             on_left = left and index < count - joins_right
             carrier, joins = (left, index < joins_left) if on_left else (right, index >= count - joins_right)
             model = self.model(stretch, carrier, style)
             line = {"kind": style, "direction": carrier["direction"], "list": "", "level": 0,
                     "own": dict(model["own"]) if model else {}, "runs": [(words, self.look(model))] if words else []}
+            if not joins and model and model["list"] and style.startswith("heading"):
+                unnumbered.append(words)
+                line["own"] = {key: value for key, value in line["own"].items() if key not in indent()}
             if joins:
                 line.update(list=carrier["list"], level=carrier["level"], own=carrier["own"])
             elif style in ("bullet", "numbered"):
@@ -1504,6 +1567,7 @@ class RandomPlaces:
             stretch[-1:] = lines
         else:
             stretch[at:at] = lines
+        return unnumbered
 
     def model(self, stretch, carrier, style):
         """The nearest line of the style with words: of the carrier's own place, else of the body, which is one place
@@ -1524,14 +1588,16 @@ class RandomPlaces:
         characters = [look for words, look in model["runs"] for _ in words]
         most = max(characters.count(look) for look in characters)
         look = next(look for look in characters if characters.count(look) == most)
-        return {key: value for key, value in look.items() if key != "link"}
+        return BOLD if look == LINKED else look
 
 
 def compare_addition(seed):
     document = RandomPlaces(seed)
     before, paragraphs, (where, stretch, at) = document.made(), document.paragraphs(), document.place()
-    after = applied(before, addition(before, new(*paragraphs), **where).requests)
-    document.add(paragraphs, stretch, at)
+    plan = addition(before, new(*paragraphs), **where)
+    after, unnumbered = applied(before, plan.requests), document.add(paragraphs, stretch, at)
+    assert (NO_NUMBER in plan.result.get("note", "")) == bool(unnumbered), (seed, where, paragraphs)
+    assert all(f'"{words}"' in plan.result["note"] for words in unnumbered), (seed, where, paragraphs)
     assert alike(after) == alike(document.made()), (seed, where, paragraphs)
 
 
@@ -1553,6 +1619,12 @@ def test_an_image_is_put_in_as_it_was_recorded():
     assert plan.requests == [RECORDED["191"][0], style, RECORDED["191"][1]]
     assert plan.result == {"added": 1, "where": 'after "After list."'}
     assert recorded_shape(applied(before, plan.requests)) == recorded_shape(RECORDED["192"])
+
+
+def test_the_advice_for_an_image_does_not_name_update_doc():
+    with pytest.raises(de.DocRefused) as refused:
+        de.plan_image(dm.read(one("x", "x")), PICTURE, after_text="x")
+    assert str(refused.value) == '"x" occurs 2 times:\n- "x"\n- "x"\nGive more of the words around it.'
 
 
 @pytest.mark.parametrize("size, given", [
