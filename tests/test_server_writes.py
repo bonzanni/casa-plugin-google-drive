@@ -34,8 +34,8 @@ import server
 from cli_builds import NO_PLATFORM
 from content import NoToken
 from drive_config import CONFIG
-from drive_shape import FOLDER, METADATA_ARGS
-from file_bytes import (EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
+from drive_shape import FOLDER, GOOGLE_DOC, METADATA_ARGS
+from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
                         TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT)
 from helpers import FakeGoogleMcp, run
 from outcomes import CHECK_LINE, TWIN_LINE, NotConfirmed, NotDone
@@ -733,8 +733,9 @@ def test_an_empty_create_is_done(served, fake, rig_of, how):
         assert flags(rig.transfers()[0])["contentMimeType"] == "text/plain"
         assert got["became"] == "text/plain" and "sha256" not in got and "note" not in got
     else:
+        # Only of Google's own types does its tool call take empty content.
         fake.answers["create_file"] = empty
-        got = done("create_file", title="Empty.bin", handoff_path=put("Empty.bin", b""))
+        got = done("create_file", title="Empty", handoff_path=put("Empty.bin", b""), contentMimeType=GOOGLE_DOC)
         ((_, arguments, _),) = sent(fake)
         assert arguments["base64Content"] == "" and "textContent" not in arguments
     assert got["fileSize"] == "0"
@@ -747,7 +748,17 @@ def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(serve
     said = not_done("create_file", title="Empty.txt", textContent="")
     assert said == f"Not done: Creating the file. {EMPTY_TEXT_NEEDS_CLI.format(reason=NO_PLATFORM)}"
     assert sent(fake) == []
+    # An empty handoff file the same, in words for a file.
+    said = not_done("create_file", title="Empty.bin", handoff_path=put("Empty.bin", b""))
+    assert said == f"Not done: Creating the file. {EMPTY_FILE_NEEDS_CLI.format(reason=NO_PLATFORM)}"
+    assert sent(fake) == []
+    # Of a Google type, empty text goes by tool call as before.
+    fake.answers["create_file"] = dict(CREATED, fileSize="0")
+    assert done("create_file", title="Empty", textContent="", contentMimeType=GOOGLE_DOC)["fileSize"] == "0"
+    ((_, arguments, _),) = sent(fake)
+    assert (arguments["textContent"], arguments["contentMimeType"]) == ("", GOOGLE_DOC)
     # Some text still goes by tool call.
+    fake.calls.clear()
     fake.answers["create_file"] = dict(CREATED, fileSize="1")
     assert done("create_file", title="Empty.txt", textContent=" ")["fileSize"] == "1"
     ((_, arguments, _),) = sent(fake)

@@ -38,7 +38,7 @@ import file_bytes
 from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NO_PLATFORM, NO_START, UNLISTED, Build, Builds
 from cli_run import RunDirs
-from file_bytes import (EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
+from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
                         TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
                         DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
@@ -349,6 +349,10 @@ def test_the_fixed_values():
         "Google's tool call takes no empty content except for its own file types, so an empty file can only be"
         " made with Google's file-transfer program, and {reason}. Give some text, or for an empty Google Doc give"
         " contentMimeType application/vnd.google-apps.document and no textContent. Run setup_google_drive to try"
+        " installing it.")
+    assert EMPTY_FILE_NEEDS_CLI == (
+        "This file is empty, and Google's tool call takes no empty content except for its own file types, so it can"
+        " only be uploaded with Google's file-transfer program, and {reason}. Run setup_google_drive to try"
         " installing it.")
 
 
@@ -1032,6 +1036,39 @@ def test_an_empty_text_without_a_build_is_not_done_before_any_call(rig_of, why):
     assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
     assert written.words == EMPTY_TEXT_NEEDS_CLI.format(reason=why)
     assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_a_google_type_stays_on_the_tool_call(rig_of, cli):
+    """Google's tool call takes empty content for its own types: that is how it makes an empty Google Doc."""
+    if cli == "available":
+        rig = rig_of()
+        rig.known()
+    else:
+        rig = no_build(rig_of, NO_PLATFORM)
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written = create_text(rig, "", title="Empty", mime_type=drive_shape.GOOGLE_DOC)
+    assert written.outcome is Outcome.DONE
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_DOC,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == [] and rig.signin.asked == []
+
+
+@reasons
+def test_an_empty_handoff_file_without_a_build_is_not_done_before_any_call(rig_of, why):
+    rig = no_build(rig_of, why)
+    written, said = create(rig, b"")
+    assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+    assert (written.words, said) == (EMPTY_FILE_NEEDS_CLI.format(reason=why), why)
+    assert rig.google.calls == [] and rig.signin.asked == [] and rig.starts() == []
+    # Of a Google type, the tool call takes it as before.
+    rig.google.answers["create_file"] = [dict(CONVERTED, fileSize="0")]
+    written, said = create(rig, b"", title="Empty", mime_type=drive_shape.GOOGLE_SHEET)
+    assert (written.outcome, said) == (Outcome.DONE, why)
+    assert rig.google.calls == [("create_file", {
+        "title": "Empty", "parentId": PARENT, "contentMimeType": drive_shape.GOOGLE_SHEET,
+        "disableConversionToGoogleType": True, "base64Content": ""}, "once")]
 
 
 def test_text_that_is_not_empty_stays_on_the_tool_call(rig):

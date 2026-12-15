@@ -4,8 +4,8 @@ A handoff file goes through Google's CLI when this session has a build it has se
 start: the CLI streams, so the only size limit is the handoff folder's. Without one
 the tool call carries it, inside its limits, and the caller is told why. Text held
 in memory travels in the tool call, except an empty text: Google's tool call refuses
-empty content for anything but its own file types, so that goes through the CLI or
-not at all.
+empty content for anything but its own file types, so an empty text or file of any
+other type goes through the CLI or not at all.
 
 Three things are decided here and nowhere else. No build is given a token before
 this process has seen it start (`route`, `check_start`). The token is taken in one
@@ -29,6 +29,7 @@ from casa_google_signin import GoogleSignInNeeded, GoogleToolError, GoogleUnavai
 import casa_handoff
 import cli_run
 import content
+import drive_shape
 import outcomes
 from cli_builds import NO_START, Build, BuildChanged, Builds
 from cli_run import CliRun, Refused, RunDirs
@@ -50,6 +51,9 @@ EMPTY_TEXT_NEEDS_CLI = ("Google's tool call takes no empty content except for it
                         " only be made with Google's file-transfer program, and {reason}. Give some text, or for an"
                         " empty Google Doc give contentMimeType application/vnd.google-apps.document and no"
                         " textContent. Run setup_google_drive to try installing it.")
+EMPTY_FILE_NEEDS_CLI = ("This file is empty, and Google's tool call takes no empty content except for its own file"
+                        " types, so it can only be uploaded with Google's file-transfer program, and {reason}. Run"
+                        " setup_google_drive to try installing it.")
 OLD_REVISION_NEEDS_CLI = "An older version can only be downloaded with Google's file-transfer program, and {reason}."
 FALLBACK_NOTE = ("Moved inside the tool call because {reason}; its limits apply (7,000,000 bytes up, about 10 MB down,"
                  " no older versions).")
@@ -161,6 +165,8 @@ class FileBytes:
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
                 return _too_large(UPLOAD_LIMIT_FILE.format(size=len(data), reason=reason)), reason
+            if not data and not drive_shape.is_google_file(mime_type):
+                return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
             return await self._call_write("create_file", arguments, len(data), convert), reason
         return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
@@ -181,11 +187,11 @@ class FileBytes:
 
     async def create_text(self, *, title: str, parent_id: str, mime_type: str, convert: bool, text: str) -> Written:
         size = len(text.encode("utf-8"))        # bytes, never the number of characters
-        if size == 0:
+        if size == 0 and not drive_shape.is_google_file(mime_type):
             # Google's tool call refuses empty content for all but its own types; its CLI takes 0 bytes.
             build, reason = await self.route()
             if build is None:
-                return Written(Outcome.NOT_DONE, None, EMPTY_TEXT_NEEDS_CLI.format(reason=reason), True, "")
+                return _refused(EMPTY_TEXT_NEEDS_CLI.format(reason=reason))
             return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), b"",
                                       0, convert)
         if size > TOOL_CALL_UPLOAD_LIMIT:
@@ -336,6 +342,11 @@ def _base64(data: bytes) -> str:
 
 
 def _too_large(sentence: str) -> Written:
+    return Written(Outcome.NOT_DONE, None, sentence, True, "")
+
+
+def _refused(sentence: str) -> Written:
+    """Not done, in the plugin's own words, before anything was sent."""
     return Written(Outcome.NOT_DONE, None, sentence, True, "")
 
 
