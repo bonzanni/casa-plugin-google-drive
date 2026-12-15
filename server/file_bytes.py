@@ -54,6 +54,7 @@ EMPTY_TEXT_NEEDS_CLI = ("Google's tool call takes no empty content except for it
 EMPTY_FILE_NEEDS_CLI = ("This file is empty, and Google's tool call takes no empty content except for its own file"
                         " types, so it can only be uploaded with Google's file-transfer program, and {reason}. Run"
                         " setup_google_drive to try installing it.")
+FOLDER_HOLDS_NO_CONTENT = "A folder holds no content. To make a folder, give neither textContent nor handoff_path."
 OLD_REVISION_NEEDS_CLI = "An older version can only be downloaded with Google's file-transfer program, and {reason}."
 FALLBACK_NOTE = ("Moved inside the tool call because {reason}; its limits apply (7,000,000 bytes up, about 10 MB down,"
                  " no older versions).")
@@ -161,7 +162,9 @@ class FileBytes:
     async def create(self, *, title: str, parent_id: str, mime_type: str, convert: bool,
                      data: bytes) -> tuple[Written, str]:
         """A new file with these bytes. The text is the reason the tool call carried it, "" when the CLI did."""
-        google_file_asked = convert or _is_google_type(mime_type)
+        if _is_folder_type(mime_type):
+            return _refused(FOLDER_HOLDS_NO_CONTENT), ""
+        asked = _asked_type(mime_type)
         build, reason = await self.route()
         if build is None:
             if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -171,9 +174,9 @@ class FileBytes:
                     return _refused(EMPTY_FILE_NEEDS_CLI.format(reason=reason)), reason
                 mime_type = mime_type.lower()           # Google's own spelling of its type
             arguments = {**_new_file(title, parent_id, mime_type, convert), "base64Content": _base64(data)}
-            return await self._call_write("create_file", arguments, len(data), google_file_asked), reason
+            return await self._call_write("create_file", arguments, len(data), convert, asked), reason
         return await self._upload(build, "create_file", _new_file_flags(title, parent_id, mime_type, convert), data,
-                                  len(data), google_file_asked), ""
+                                  len(data), convert, asked), ""
 
     async def revise(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> tuple[Written, str]:
         """A new revision of a file with these bytes. The text is as for `create`."""
@@ -190,6 +193,8 @@ class FileBytes:
 
     async def create_text(self, *, title: str, parent_id: str, mime_type: str, convert: bool, text: str) -> Written:
         size = len(text.encode("utf-8"))        # bytes, never the number of characters
+        if size and _is_folder_type(mime_type):
+            return _refused(FOLDER_HOLDS_NO_CONTENT)
         if size == 0 and _is_google_type(mime_type):
             mime_type = mime_type.lower()               # Google's own spelling of its type
         elif size == 0:
@@ -202,7 +207,7 @@ class FileBytes:
         if size > TOOL_CALL_UPLOAD_LIMIT:
             return _too_large(UPLOAD_LIMIT_TEXT.format(size=size))
         arguments = {**_new_file(title, parent_id, mime_type, convert), "textContent": text}
-        return await self._call_write("create_file", arguments, size, convert or _is_google_type(mime_type))
+        return await self._call_write("create_file", arguments, size, convert, _asked_type(mime_type))
 
     async def revise_text(self, *, file_id: str, etag: str, mime_type: str, data: bytes) -> Written:
         if len(data) > TOOL_CALL_UPLOAD_LIMIT:
@@ -247,14 +252,16 @@ class FileBytes:
     # --- by tool call ---
 
     async def _call_write(self, write: str, arguments: dict, sent_bytes: int | None,
-                          convert_asked: bool = False) -> Written:
-        """A write by tool call. `sent_bytes` is the size of the content a create carries, and
-        `convert_asked` whether Google was asked to make a Google file of it: see `outcomes`."""
+                          convert_asked: bool = False, asked_type: str = "") -> Written:
+        """A write by tool call. `sent_bytes` is the size of the content a create carries, `convert_asked`
+        whether Google was asked to make a Google file of it, and `asked_type` the Google type it asked
+        for: see `outcomes`."""
         try:
             answer = content.as_data(await self._google.call(write, arguments, confirm="once"))
         except Exception as error:
             return outcomes.of_tool_call(write, error=error)
-        return outcomes.of_tool_call(write, result=answer, sent_bytes=sent_bytes, convert_asked=convert_asked)
+        return outcomes.of_tool_call(write, result=answer, sent_bytes=sent_bytes, convert_asked=convert_asked,
+                                     asked_type=asked_type)
 
     async def _call_download(self, facts: FileFacts, export_mime: str, confirm: str) -> bytes:
         arguments = {"fileId": facts.id, **({"exportMimeType": export_mime} if export_mime else {})}
@@ -267,11 +274,11 @@ class FileBytes:
     # --- by the CLI ---
 
     async def _upload(self, build: Build, write: str, flags: dict[str, str], data: bytes,
-                      sent_bytes: int | None, convert_asked: bool = False) -> Written:
+                      sent_bytes: int | None, convert_asked: bool = False, asked_type: str = "") -> Written:
         """An upload through the CLI, run once. Whatever it ends as, nothing of it goes to the tool call."""
         try:
             return await self._transfer(build, write, flags, stdin=_ALLOW_ONCE, upload=data, sent_bytes=sent_bytes,
-                                        convert_asked=convert_asked)
+                                        convert_asked=convert_asked, asked_type=asked_type)
         except (GoogleSignInNeeded, GoogleUnavailable) as error:
             return outcomes.of_tool_call(write, error=error)            # no token: nothing was started
         except _NotPrepared as error:
@@ -280,7 +287,8 @@ class FileBytes:
             return outcomes.of_cli_run(write, None, refused=refused)
 
     async def _transfer(self, build: Build, command: str, flags: dict[str, str], *, stdin: bytes,
-                        upload: bytes | None = None, sent_bytes: int | None = None, convert_asked: bool = False):
+                        upload: bytes | None = None, sent_bytes: int | None = None, convert_asked: bool = False,
+                        asked_type: str = ""):
         """One transfer through the CLI, and the one place the access token is taken.
 
         An upload's outcome; or a download's bytes, None when no run of it started. Raises what
@@ -301,7 +309,8 @@ class FileBytes:
             if upload is not None:
                 run = await self._run(build, command, {"filePath": str(carried), **flags}, token, folder, stdin)
                 # Decided here, inside the folder, by this one run. It is never run again.
-                return outcomes.of_cli_run(command, run, sent_bytes=sent_bytes, convert_asked=convert_asked)
+                return outcomes.of_cli_run(command, run, sent_bytes=sent_bytes, convert_asked=convert_asked,
+                                           asked_type=asked_type)
             flags = {**flags, "destinationPath": str(carried)}
             run = await self._run(build, command, flags, token, folder, stdin)
             if not run.started:
@@ -337,9 +346,18 @@ def _new_file(title: str, parent_id: str, mime_type: str, convert: bool) -> dict
 
 
 def _is_google_type(mime_type: str) -> bool:
-    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive. Asking for one
-    asks Google to make a Google file, as converting does: its size is not the bytes sent (see `outcomes`)."""
+    """Whether a type is one of Google's own, in any case: MIME types are case-insensitive."""
     return drive_shape.is_google_file(mime_type.lower())
+
+
+def _is_folder_type(mime_type: str) -> bool:
+    return drive_shape.is_folder(mime_type.lower())
+
+
+def _asked_type(mime_type: str) -> str:
+    """The Google type a create asks for, in lower case; "" for any other. Asking for one asks Google to
+    make a Google file of that type, whose size is not the bytes sent (see `outcomes`)."""
+    return mime_type.lower() if _is_google_type(mime_type) else ""
 
 
 def _new_file_flags(title: str, parent_id: str, mime_type: str, convert: bool) -> dict[str, str]:

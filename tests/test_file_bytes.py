@@ -38,8 +38,9 @@ import file_bytes
 from builds_standin import Source, wait_for
 from cli_builds import FETCH_FAILED, NO_PLATFORM, NO_START, UNLISTED, Build, Builds
 from cli_run import RunDirs
-from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
-                        TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
+from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, FOLDER_HOLDS_NO_CONTENT,
+                        NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
+                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT, Downloaded, DownloadFailed,
                         DownloadTooBig, FileBytes, TextTooLarge, check_start)
 from helpers import run
 from outcomes import Outcome, Written
@@ -74,6 +75,7 @@ UNAUTHORIZED = NOT_FOUND.replace("(status 404)", "(status 401)")
 CREATED = recorded("create_file.json")                      # Google's receipt for a create of 35 bytes
 REVISED = recorded("upload_file_revision.json")
 CONVERTED = recorded("create_file_converted.json")          # Google's receipt for a create it made a Google Doc of
+FOLDER_MADE = recorded("create_folder.json")                # and for a folder: no fileSize
 CLI_CONVERTED = json.dumps({**json.loads(CLI_CREATED), "mimeType": CONVERTED["mimeType"], "fileSize": "1"}, indent=2)
 DOWNLOAD_ANSWER = recorded("download_file_content_text.json")
 NOTES = base64.b64decode(DOWNLOAD_ANSWER["content"])
@@ -350,6 +352,8 @@ def test_the_fixed_values():
         " made with Google's file-transfer program, and {reason}. Give some text, or for an empty Google Doc give"
         " contentMimeType application/vnd.google-apps.document and no textContent. Run setup_google_drive to try"
         " installing it.")
+    assert FOLDER_HOLDS_NO_CONTENT == ("A folder holds no content. To make a folder, give neither textContent nor"
+                                       " handoff_path.")
     assert EMPTY_FILE_NEEDS_CLI == (
         "This file is empty, and Google's tool call takes no empty content except for its own file types, so it can"
         " only be uploaded with Google's file-transfer program, and {reason}. Run setup_google_drive to try"
@@ -490,6 +494,62 @@ def test_a_create_of_a_google_type_is_not_held_to_its_size(rig_of, how, data):
     # Not a Google type: a size mismatch is still not confirmed.
     rig, written = created_as(rig_of, how, {**KEPT_BINARY, "fileSize": "6"}, convert=False, data=data or b"x")
     assert written.outcome is Outcome.NOT_CONFIRMED
+    # A Google file of another type than was asked for is no answer to the request, converted or not.
+    sheet = dict(CONVERTED, mimeType=drive_shape.GOOGLE_SHEET, fileSize="1")
+    for convert in (False, True):
+        rig, written = created_as(rig_of, how, sheet, convert=convert, mime_type=drive_shape.GOOGLE_DOC, data=data)
+        assert written.outcome is Outcome.NOT_CONFIRMED
+        assert written.words == f"The file's size reads 1 bytes and {len(data)} were sent."
+    # The receipt's type is compared in any case.
+    shouting = dict(CONVERTED, mimeType=drive_shape.GOOGLE_DOC.upper(), fileSize="1")
+    rig, written = created_as(rig_of, how, shouting, convert=False, mime_type=MIXED_DOC, data=data)
+    assert written.outcome is Outcome.DONE
+
+
+MIXED_FOLDER = "Application/Vnd.Google-Apps.FOLDER"
+
+
+# How content of the folder type is given: (the route, the content).
+FOLDER_CONTENT = {"a handoff file, with a build": (True, CURRENT), "an empty handoff file, with a build": (True, b""),
+                  "a handoff file, without a build": (False, CURRENT),
+                  "an empty handoff file, without a build": (False, b""),
+                  "text, with a build": (True, "x"), "text, without a build": (False, "x")}
+
+
+@pytest.mark.parametrize("given", list(FOLDER_CONTENT))
+def test_content_of_the_folder_type_is_not_done_before_anything_is_written(rig_of, given):
+    """A folder holds no content: a receipt for the folder would confirm bytes that went nowhere."""
+    with_build, content = FOLDER_CONTENT[given]
+    rig = rig_of()
+    if with_build:
+        rig.known()
+    else:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    for mime_type in (drive_shape.FOLDER, MIXED_FOLDER):
+        if isinstance(content, str):
+            written = create_text(rig, content, mime_type=mime_type)
+        else:
+            written, why = create(rig, content, mime_type=mime_type)
+            assert why == ""
+        assert (written.outcome, written.receipt, written.said_by, written.go_on) == (Outcome.NOT_DONE, None, "", True)
+        assert written.words == FOLDER_HOLDS_NO_CONTENT
+    assert rig.google.calls == [] and rig.starts() == [] and rig.signin.asked == []
+
+
+@pytest.mark.parametrize("cli", ["available", "unavailable"])
+def test_an_empty_text_of_the_folder_type_makes_the_folder_by_tool_call(rig_of, cli):
+    rig = rig_of()
+    if cli == "available":
+        rig.known()
+    else:
+        rig.builds.note_start_failure(rig.build, "noted by the test")
+    rig.google.answers["create_file"] = [FOLDER_MADE]
+    written = create_text(rig, "", title="Archive", mime_type=MIXED_FOLDER)
+    assert (written.outcome, written.receipt) == (Outcome.DONE, FOLDER_MADE)
+    assert rig.google.calls == [("create_file", {
+        "title": "Archive", "parentId": PARENT, "contentMimeType": drive_shape.FOLDER,
+        "disableConversionToGoogleType": True, "textContent": ""}, "once")]
+    assert rig.starts() == []
 
 
 def test_an_upload_reads_the_plugins_copy_not_the_handoff_path(rig, tmp_path):

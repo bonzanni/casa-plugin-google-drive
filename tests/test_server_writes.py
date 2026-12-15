@@ -35,8 +35,9 @@ from cli_builds import NO_PLATFORM
 from content import NoToken
 from drive_config import CONFIG
 from drive_shape import FOLDER, GOOGLE_DOC, METADATA_ARGS
-from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
-                        TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT)
+from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, FOLDER_HOLDS_NO_CONTENT,
+                        NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE,
+                        UPLOAD_LIMIT_TEXT)
 from helpers import FakeGoogleMcp, run
 from outcomes import CHECK_LINE, TWIN_LINE, NotConfirmed, NotDone
 from test_file_bytes import ERR, OUT, Rig, flags, no_build, no_folder, standin, takes
@@ -762,6 +763,12 @@ def test_an_empty_text_without_the_cli_is_not_done_before_anything_is_sent(serve
     fake.answers["create_file"] = dict(CONVERTED, fileSize="1")
     got = done("create_file", title="empty-doc", textContent="", contentMimeType=GOOGLE_DOC)
     assert (got["fileSize"], got["became"]) == ("1", GOOGLE_DOC)
+    # A folder holds no content: refused before anything is written.
+    fake.calls.clear()
+    for given in ({"textContent": "x"}, {"handoff_path": put("Notes.md", OLD)}, {"handoff_path": put("E.bin", b"")}):
+        said = not_done("create_file", title="Archive", contentMimeType=FOLDER, **given)
+        assert said == f"Not done: Creating the file. {FOLDER_HOLDS_NO_CONTENT}"
+    assert sent(fake) == []
     # Some text still goes by tool call.
     fake.calls.clear()
     fake.answers["create_file"] = dict(CREATED, fileSize="1")

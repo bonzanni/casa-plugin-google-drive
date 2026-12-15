@@ -177,11 +177,12 @@ _NOTHING_USABLE = Written(Outcome.NOT_CONFIRMED, None, "", False)
 
 
 def of_tool_call(write: str, *, result: dict | None = None, error: BaseException | None = None,
-                 sent_bytes: int | None = None, convert_asked: bool = False) -> Written:
+                 sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "") -> Written:
     """The outcome of a write sent as one tool call: what `GoogleMcp.call` returned or raised.
 
-    `sent_bytes` is the size of the content a create carried, and `convert_asked` whether Google was
-    asked to make a Google file of it."""
+    `sent_bytes` is the size of the content a create carried, `convert_asked` whether Google was
+    asked to make a Google file of it, and `asked_type` the Google type the create asked for, in lower
+    case ("" for none)."""
     if error is not None:
         # By the exact class: one the plugin does not know says nothing about whether the write was taken.
         kind = type(error)
@@ -194,11 +195,11 @@ def of_tool_call(write: str, *, result: dict | None = None, error: BaseException
         if kind is GoogleQuotaExceeded:
             return Written(Outcome.NOT_CONFIRMED, None, str(error), False)
         return _NOTHING_USABLE
-    return _of_answer(write, result, sent_bytes, convert_asked)
+    return _of_answer(write, result, sent_bytes, convert_asked, asked_type)
 
 
 def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None,
-               sent_bytes: int | None = None, convert_asked: bool = False) -> Written:
+               sent_bytes: int | None = None, convert_asked: bool = False, asked_type: str = "") -> Written:
     """The outcome of a write carried by Google's CLI. The first condition that fits decides."""
     if refused is not None or not run.started:
         # Whatever a refusal says, and it can be about the plugin's own state, the words here are these.
@@ -212,22 +213,27 @@ def of_cli_run(write: str, run: CliRun | None, *, refused: Refused | None = None
             printed = json.loads(run.stdout, parse_constant=_no_json)
         except (ValueError, RecursionError):
             return _NOTHING_USABLE
-        return _of_answer(write, printed, sent_bytes, convert_asked)
+        return _of_answer(write, printed, sent_bytes, convert_asked, asked_type)
     words = cli_words(run)
     if words.strip():
         return Written(Outcome.NOT_CONFIRMED, None, words, True, _PROGRAM)
     return _NOTHING_USABLE          # no words that can be passed on: none, blanks, JSON that cannot be filtered
 
 
-def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool) -> Written:
+def _of_answer(write: str, answer, sent_bytes: int | None, convert_asked: bool, asked_type: str = "") -> Written:
     """Done on that tool's receipt, at the size sent when content was sent; not confirmed otherwise.
 
     One receipt is not held to the size: the Google file that Google made of the content because it
     was asked to. Its size is not the content's. Asked, Google still keeps as it was sent what it has
-    no Google type for, and that file is as many bytes as were sent."""
+    no Google type for, and that file is as many bytes as were sent. Asked for one Google type, only
+    a file of that type is what was asked for."""
     if not is_receipt(write, answer):
         return _NOTHING_USABLE
-    converted = convert_asked and _is_google_file(answer)
+    kind = answer.get("mimeType")
+    if asked_type:
+        converted = isinstance(kind, str) and kind.lower() == asked_type
+    else:
+        converted = convert_asked and _is_google_file(answer)
     if sent_bytes is not None and not converted and not sizes_agree(answer, sent_bytes):
         got = _size_digits(answer)
         words = (f"The file's size reads {got} bytes and {sent_bytes} were sent." if got is not None
