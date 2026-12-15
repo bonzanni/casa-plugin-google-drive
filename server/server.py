@@ -3,7 +3,6 @@ import contextlib
 import functools
 import hashlib
 import inspect
-import json
 import mimetypes
 import os
 import secrets
@@ -219,8 +218,9 @@ _TOKEN_READS = frozenset({"get_file_metadata", "search_files", "list_recent_file
 
 
 def _ok(data) -> str:
-    """The one way a result leaves, apart from the two of `content` that carry a token: without any."""
-    return json.dumps(content.without_tokens(data))
+    """The one way a result leaves, apart from the two of `content` that carry a token: without any, its characters
+    as they are (escaped only when UTF-8 cannot carry one)."""
+    return content.as_json(content.without_tokens(data))
 
 
 def _marked(result: dict) -> dict:
@@ -945,9 +945,16 @@ async def _finish(w: Written, *, what: str, twin_risk: bool = False, target_id: 
                   more: dict | None = None, show: Callable[[dict], dict] | None = None) -> str:
     """The result of a write: raised unless it is done; then Google's receipt, or what `show` makes of it,
     with the status, what the tool adds (`more`) and, when people outside can open the file the write
-    touched, who. `target_id` is that file; None for the new file the receipt names."""
+    touched, who. `target_id` is that file; None for the new file the receipt names. A write that is done
+    never reads as an error: when `show` fails on the receipt, the receipt is shown as it came."""
     receipt = outcomes.raise_unless_done(w, what=what, twin_risk=twin_risk)
-    result = {"status": "done", **(show(receipt) if show else receipt), **(more or {})}
+    shown = receipt
+    if show:
+        try:
+            shown = show(receipt)
+        except Exception:
+            pass
+    result = {"status": "done", **shown, **(more or {})}
     result["status"] = "done"
     outside = await _outside(target_id or receipt["id"])
     if outside:
