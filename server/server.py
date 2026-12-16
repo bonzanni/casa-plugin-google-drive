@@ -410,23 +410,29 @@ SHEET_SAMPLE = "This is a description of the spreadsheet with a sample of its da
 TEXT_TOO_LARGE = "This text file is {size} bytes, more than a tool call can download (Google's limit is about 10 MB)."
 BY_DOWNLOAD = " download_file gets it whole."
 BY_LINK = " Its link: {link}"
-OFFSET_WITH_COMMENTS = ("offset reads on in a text file's own text, and includeComments gives Google's rendering"
-                        " instead, so nothing was read. Give one of them.")
-OFFSET_NOT_TEXT = ("This file is {mime_type}: offset is only for a text file (text/*, JSON), so nothing was read."
-                   " Ask without offset.")
-OFFSET_NOT_UTF8 = ("This file's text is not valid UTF-8, so it cannot be read in parts. Ask without offset for"
-                   " Google's rendering.")
+OFFSET_WITH_COMMENTS = ("offset and find work on a text file's own text, and includeComments gives Google's"
+                        " rendering instead, so nothing was read. Ask without includeComments, or without them.")
+OFFSET_NOT_TEXT = ("This file is {mime_type}: offset and find are only for a text file (text/*, JSON), so nothing was"
+                   " read. Ask without them.")
+OFFSET_NOT_UTF8 = ("This file's text is not valid UTF-8, so it cannot be read in parts or searched. Ask without offset"
+                   " and find for Google's rendering.")
+FIND_BLANK = "find holds only spaces, so nothing was read. Give the words to look for."
+LONGEST_TITLE = 300         # in a result of find, so that a place in the text always fits
 Offset = Annotated[int, Field(ge=0)]
 
 
-async def _read_content(fileId: str, includeComments: bool = False, offset: Offset = 0, *, confirm: str) -> str:
+async def _read_content(fileId: str, includeComments: bool = False, offset: Offset = 0, find: str = "", *,
+                        confirm: str) -> str:
     """A text file's own text from its bytes, from `offset` on, with the token of the details read before them
-    when the text is whole; any other file, or comments asked for, Google's rendering, which has no parts."""
-    if offset and includeComments:
+    when the text is whole, or the places where `find` is in it; any other file, or comments asked for, Google's
+    rendering, which has no parts."""
+    if (offset or find) and includeComments:
         raise ValueError(OFFSET_WITH_COMMENTS)
+    if find and not find.strip():
+        raise ValueError(FIND_BLANK)
     facts = await _facts(fileId, confirm=confirm)
     if includeComments or not drive_shape.is_text(facts.mime_type):
-        if offset:
+        if offset or find:
             raise ValueError(OFFSET_NOT_TEXT.format(mime_type=facts.mime_type))
         return await _rendering(facts, includeComments, NoToken.RENDERING, confirm=confirm)
     try:
@@ -438,7 +444,7 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
         raise ValueError(TEXT_TOO_LARGE.format(size=size) + way.format(link=facts.link)) from None
     text = content.exact_text(data)
     if text is None:
-        if offset:
+        if offset or find:
             raise ValueError(OFFSET_NOT_UTF8)
         return await _rendering(facts, False, NoToken.NOT_UTF8, confirm=confirm)
     complete = content.is_whole(data, facts.size)
@@ -449,7 +455,8 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
     # The version the text was taken from, so that parts read one by one can be told to belong together.
     before = {"modifiedTime": facts.modified, "size": facts.size}
     shown = {"title": facts.title, "link": facts.link}
-    if not offset and not content.is_cut(_marked({**shown, **before}), text=text, etag=etag, why_not=why_not):
+    if not (offset or find) and not content.is_cut(_marked({**shown, **before}), text=text, etag=etag,
+                                                   why_not=why_not):
         # Whole: its token is the one read before the bytes, and Google refuses a write with it if the file changed.
         return content.text_result(_marked({**shown, **before}), text=text, complete=complete, etag=etag,
                                    why_not=why_not)
@@ -460,6 +467,10 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
         again = content.CHANGED_DURING if label != before else None
     except Exception:
         label, again = {"modifiedTime": None, "size": None}, content.UNCONFIRMED
+    if find:
+        shown["title"] = shown["title"][:LONGEST_TITLE]
+        return content.places_result(_marked({**shown, **label}), text=text, phrase=find, offset=offset,
+                                     complete=complete, again=again)
     return content.text_result(_marked({**shown, **label}), text=text, offset=offset, complete=complete, etag=etag,
                                why_not=why_not, again=again)
 
@@ -616,7 +627,11 @@ async def read_file_content(
         fileId: str, includeComments: bool = False,
         offset: Annotated[Offset, Field(description=(
             "For a text file only: where to start, in characters into its text, as a cut result names it."
-            " A part carries no etag."))] = 0) -> str:
+            " A part carries no etag."))] = 0,
+        find: Annotated[str, Field(description=(
+            "For a text file only: words to look for. Gives, instead of the text, the places they are at, each with"
+            " a few lines around it and the offset to read on from. Capitals and line breaks make no difference."
+            " With offset, looks from there on."))] = "") -> str:
     """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading. All of Google's text about this tool is in fileId's description."""
     return await _read_or_relay("read_file_content", _given(locals()))
 

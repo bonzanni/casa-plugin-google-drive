@@ -1,6 +1,7 @@
 """When a read may be the basis for replacing a file, and text edits: pure checks."""
 import base64
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -565,3 +566,74 @@ def test_an_addition_goes_at_the_end_and_is_never_empty():
     with pytest.raises(content.EditRefused) as refusal:
         content.appended("abc", "")
     assert str(refusal.value) == content.ADDITION_EMPTY
+
+
+# --- where a phrase is ---
+
+def places(text, phrase, **kwargs):
+    result = content.places_result({**BASE, "etag": GOOGLES}, text=text, phrase=phrase, **kwargs)
+    assert GOOGLES not in result and len(result.encode("utf-8")) <= LIMIT
+    got = json.loads(result)
+    for place in got["places"]:
+        assert place["text"] and text.startswith(place["text"], place["offset"])
+    return got
+
+
+def test_a_phrase_is_found_whatever_its_capitals_and_line_breaks():
+    text = "one\ntwo\nthree\nThe Notice\r\n  period is six months.\nfive\nsix\nseven\n"
+    for phrase in ("the notice period", "Notice\nPERIOD", "  notice \t period  "):
+        got = places(text, phrase)
+        assert got == {**BASE, "found": 1, "replaceable": REASONS["PARTIAL"], "places": [
+            {"offset": 4, "text": "two\nthree\nThe Notice\r\n  period is six months.\nfive\nsix"}]}
+    # A phrase is words, never a pattern, and the characters in it count.
+    assert places("a.c abc", "a.c")["found"] == 1 and places("a(b", "a(b")["found"] == 1
+    for absent in ("noticeperiod", "notice, period", "the note"):
+        got = places(text, absent)
+        assert (got["found"], got["places"], got["end"]) == (0, [], content.NOWHERE.format(where=""))
+
+
+def test_places_at_the_edges_of_a_text_and_in_one_piece():
+    assert places("word", "word")["places"] == [{"offset": 0, "text": "word"}]
+    assert places("\nword\n", "word")["places"] == [{"offset": 0, "text": "\nword\n"}]
+    assert places("", "word")["found"] == 0
+    # Two in one piece: counted, shown once.
+    assert places("word word\nword\nx\ny\nz", "word") == {
+        **BASE, "found": 3, "replaceable": REASONS["PARTIAL"], "places": [{"offset": 0, "text": "word word\nword\nx"}]}
+
+
+def test_a_text_without_lines_is_cut_around_the_phrase():
+    text = "x" * 5_000 + "word" + "y" * 5_000
+    assert places(text, "word")["places"] == [
+        {"offset": 4_700, "text": "x" * 300 + "word" + "y" * 300}]
+    long = "a" * 30_000
+    (place,) = places(long, long)["places"]
+    assert place == {"offset": 0, "text": "a" * content.LONGEST_PLACE}
+
+
+@pytest.mark.parametrize("line", ["word {n:05d}", "word {n:05d} " + "\u20ac" * 250, "word {n:05d} " + "\x01" * 250],
+                         ids=["short lines", "three bytes a character", "six bytes a character"])
+def test_many_places_come_in_results_that_cover_each_once(line):
+    text = "".join(line.format(n=n) + "\n" * 5 for n in range(90))
+    seen, offset, left = [], 0, 90
+    for _ in range(90):
+        got = places(text, "WORD", offset=offset)
+        assert got["found"] == left and 1 <= len(got["places"]) <= content.MOST_PLACES
+        numbers = [int(number) for place in got["places"] for number in re.findall(r"word (\d+)", place["text"])]
+        seen += [n for n in numbers if not seen or n > max(seen)]
+        if "more" not in got:
+            break
+        offset = text.index(f"word {len(seen):05d}")
+        assert got["more"] == content.MORE_PLACES.format(offset=offset)
+        left = 90 - len(seen)
+    assert seen == list(range(90))
+
+
+def test_a_search_of_a_text_in_doubt_never_claims_a_phrase_is_not_in_the_file():
+    text = "word\n" * 5 + "x\n" * 400 + ("word" + "\n" * 9) * 40
+    for complete, again, doubt in ((False, None, content.NOT_THE_END), (True, content.CHANGED_DURING,
+                                                                        content.CHANGED_DURING)):
+        assert places(text, "absent", complete=complete, again=again)["more"] == doubt
+        assert places(text, "word", complete=complete, again=again)["more"].endswith(doubt)
+    # A version in doubt names no next offset.
+    assert places(text, "word", again=content.UNCONFIRMED)["more"] == content.UNCONFIRMED
+    assert places(text, "absent", offset=3)["end"] == content.NOWHERE.format(where=" from offset 3 on")

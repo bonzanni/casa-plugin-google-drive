@@ -40,7 +40,9 @@ said about the connection. An update does not by itself end a sign-in.
   comes in parts, none with an `etag`: each cut result names the `offset` to read the next part from,
   so read on to the end before you say what is or is not in it. Parts belong together only when they
   show the same `modifiedTime` and `size`; if one differs, or a part says the file changed while it was
-  read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
+  read, read again from offset 0. For one passage in a long text, give `read_file_content` a `find`: it
+  lists where those words are in the file, with the lines around them and the `offset` to read on from.
+  `search_files` only says which file may hold them. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
 - **A locked file** shows `readOnly` true in `get_file_metadata`, often with a reason; its `canEdit`
   can still be true. Google refuses to rename it or change its content, and may call that a missing

@@ -36,3 +36,10 @@ class FakeGoogleMcp:
         if isinstance(answer, BaseException):
             raise answer
         return answer
+
+
+def without_help(stderr: str) -> str:
+    """What Google's CLI printed, up to its help text, which follows every error."""
+    said, _, rest = stderr.partition("Usage:\n  gwscli ")
+    assert rest, "no help text in it"
+    return said

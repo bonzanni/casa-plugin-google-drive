@@ -42,7 +42,7 @@ from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOT
                         GOOGLE_TYPE_NEEDS_CONVERSION, NO_RUN_FOLDER, NOT_STAGED, OLD_REVISION_NEEDS_CLI,
                         TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT,
                         Downloaded, DownloadFailed, DownloadTooBig, FileBytes, TextTooLarge, check_start)
-from helpers import run
+from helpers import run, without_help
 from outcomes import WRONG_TYPE, Outcome, Written
 
 HERE = Path(__file__).parent
@@ -1377,7 +1377,8 @@ def one_pipe_only(monkeypatch) -> None:
 # name: (the transfer's steps, given the receipt; another launcher; the time limit; whether Google's or the
 # program's words are passed on)
 NOT_CONFIRMED = {
-    "a 401-looking error": (lambda receipt: [["write", ERR, UNAUTHORIZED], ["exit", 1]], "", None, UNAUTHORIZED),
+    "a 401-looking error": (lambda receipt: [["write", ERR, UNAUTHORIZED], ["exit", 1]], "", None,
+                            without_help(UNAUTHORIZED)),
     "past the time limit": (lambda receipt: [["write", OUT, receipt], ["sleep", 30]], "", 0.6, ""),
     "a 401-looking error and then the time limit": (lambda receipt: [["write", ERR, UNAUTHORIZED], ["sleep", 30]],
                                                     "", 0.6, ""),
@@ -1734,7 +1735,7 @@ def test_a_download_that_failed_says_what_the_program_said(rig, monkeypatch):
     rig.plan(["write", ERR, NOT_FOUND], ["exit", 1])
     with pytest.raises(DownloadFailed) as failed:
         download(rig)
-    assert str(failed.value) == NOT_FOUND and not isinstance(failed.value, DownloadTooBig)
+    assert str(failed.value) == without_help(NOT_FOUND) and not isinstance(failed.value, DownloadTooBig)
     # Ended well, and no file where it was to be.
     rig.plan(["write", OUT, CLI_DOWNLOADED])
     with pytest.raises(DownloadFailed) as failed:
@@ -1909,7 +1910,7 @@ def test_a_second_401_is_not_run_a_third_time(rig, monkeypatch):
     rig.plan(*REFUSES_THE_TOKEN)
     with pytest.raises(DownloadFailed) as failed:
         download(rig)
-    assert str(failed.value) == UNAUTHORIZED
+    assert str(failed.value) == without_help(UNAUTHORIZED)
     assert kinds(events) == ["token", "ready", "start", "refresh", "ready", "start"]
     assert len(rig.transfers()) == 2 and rig.signin.asked == [False, True] and rig.google.calls == []
 
@@ -1940,7 +1941,7 @@ def test_a_repeat_that_does_not_start_fails_the_download_and_goes_nowhere_else(r
     with pytest.raises(DownloadFailed) as failed:
         download(rig)
     # A run of this transfer had started: what it said is what failed, and nothing goes by tool call.
-    assert str(failed.value) == UNAUTHORIZED
+    assert str(failed.value) == without_help(UNAUTHORIZED)
     assert rig.signin.asked == [False, True] and len(rig.transfers()) == 1 and rig.google.calls == []
     assert not (rig.seen / "evil").exists()
     assert events[:5] == ["token", "ready", ("start", str(rig.program), "drive", "download_file_content"),
@@ -2000,7 +2001,7 @@ def test_a_leftover_that_cannot_be_removed_is_not_run_again(rig, monkeypatch):
         with pytest.raises(DownloadFailed) as failed:
             download(rig)
     # The first run's words, one start, no refresh, nothing by tool call.
-    assert str(failed.value) == UNAUTHORIZED and not isinstance(failed.value, DownloadTooBig)
+    assert str(failed.value) == without_help(UNAUTHORIZED) and not isinstance(failed.value, DownloadTooBig)
     assert kept == [OLD]                                # the removal was tried, once, and what was there stayed
     assert kinds(events) == ["token", "ready", "start"] and rig.signin.asked == [False]
     assert len(rig.transfers()) == 1 and rig.google.calls == []

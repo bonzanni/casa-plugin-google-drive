@@ -4,6 +4,7 @@ A replacement token is a file's `etag`. It leaves the plugin in a result only th
 `text_result` and `result_with_token`, which write it last and only when the caller gives no
 reason against it; `without_tokens` takes it out of everything else (section 7.6 of the design)."""
 import json
+import re
 from enum import StrEnum
 
 # Bytes of the complete serialised result. The caller's transport is the Claude Code CLI, which
@@ -40,6 +41,17 @@ CHANGED_DURING = ("The file changed while this part was read (its modifiedTime o
                   " mix two versions. Read it again from offset 0.")
 UNCONFIRMED = ("Which version of the file this part comes from could not be checked after it was read. Read it"
                " again with the same offset.")
+
+# A phrase looked for in a text: how many places one result shows, and how much of the text around each.
+MOST_PLACES = 20
+LINES_AROUND = 2
+CHARACTERS_AROUND = 300
+LONGEST_PLACE = 1_200
+MORE_PLACES = ("There are more places: read_file_content with the same find and offset {offset} gives the next. Every"
+               " result must show the same modifiedTime and size; if one differs, the file changed, so start again"
+               " from offset 0.")
+NOWHERE = ("The phrase is not in the text{where}. Capitals, spaces and line breaks make no difference, any other"
+           " character does: try a shorter piece, as a word can be split by a hyphen at the end of a line.")
 
 
 class NoToken(StrEnum):
@@ -176,6 +188,62 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
     # As much of the text as fits. The whole of it is no cut.
     text_shown = _longest(rest, len(rest) - 1, lambda piece: fits("text", piece))
     return _ended(cut("text", text_shown), None, NoToken.PARTIAL)
+
+
+def places_result(base: dict, *, text: str, phrase: str, offset: int = 0, complete: bool = True,
+                  again: str | None = None) -> str:
+    """`base` without Google's tokens and the places from `offset` on where `phrase` is in the text, each with
+    the lines around it and the offset that piece starts at. Never a token: pieces are not the file.
+
+    Capitals make no difference, and any space or line break matches any other. A place inside a piece already
+    shown is counted and not shown again. `complete` and `again` are as in `text_result`."""
+    wanted = re.compile(r"\s+".join(re.escape(word) for word in phrase.split()), re.IGNORECASE)
+    doubts = [again] if again else [] if complete else [NOT_THE_END]
+
+    def result(found: int, places: list[dict], next_offset: int | None) -> str:
+        shown = {**without_tokens(base), "found": found, "places": places}
+        if not found:
+            shown["end"] = NOWHERE.format(where=f" from offset {offset} on" if offset else "")
+        going_on = [MORE_PLACES.format(offset=next_offset)] if next_offset is not None and not again else []
+        if going_on or doubts:
+            shown["more"] = " ".join(going_on + doubts)
+        return _ended(shown, None, NoToken.PARTIAL)
+
+    found, places, shown_to, next_offset = 0, [], 0, None
+    for match in wanted.finditer(text, offset):
+        found += 1
+        if next_offset is not None or match.end() <= shown_to:
+            continue
+        start, end = _around(text, *match.span())
+        longer = [*places, {"offset": start, "text": text[start:end]}]
+        # Weighed with the longest numbers the result can hold. One place always fits.
+        if places and (len(longer) > MOST_PLACES or _size(result(len(text), longer, len(text))) > WHOLE_TEXT_LIMIT):
+            next_offset = match.start()
+        else:
+            places, shown_to = longer, end
+    return result(found, places, next_offset)
+
+
+def _around(text: str, start: int, end: int) -> tuple[int, int]:
+    """Where the piece shown for a match starts and ends: its own lines and LINES_AROUND on each side, within
+    CHARACTERS_AROUND of the match and no longer than LONGEST_PLACE."""
+    first = low = max(0, start - CHARACTERS_AROUND)
+    at = start
+    for _ in range(LINES_AROUND + 1):
+        at = text.rfind("\n", low, at)
+        if at == -1:
+            first = low
+            break
+        first = at + 1
+    last = high = min(len(text), end + CHARACTERS_AROUND, first + LONGEST_PLACE)
+    at = end - 1
+    for _ in range(LINES_AROUND + 1):
+        at = text.find("\n", at + 1, high)
+        if at == -1:
+            last = high
+            break
+        last = at
+    return first, last
 
 
 def _longest(text: str, most: int, fits) -> str:
