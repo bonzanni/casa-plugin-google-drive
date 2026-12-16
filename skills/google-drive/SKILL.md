@@ -42,6 +42,11 @@ said about the connection. An update does not by itself end a sign-in.
   show the same `modifiedTime` and `size`; if one differs, or a part says the file changed while it was
   read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
+- **A locked file** shows `readOnly` true in `get_file_metadata`, often with a reason; its `canEdit`
+  can still be true. Google refuses to rename it or change its content, and may call that a missing
+  permission. So when Google refuses a change, look at `readOnly` before you tell the user they have no
+  access. Someone locked it on purpose: unlock it (`update_file`, `readOnly` false) only if the user
+  wants that.
 - **A Google Sheet or Doc** is read and changed in place: see Google Sheets and Google Docs below.
   `read_file_content` gives a Sheet only as a description with sample data; an export (`download_file`
   as CSV, XLSX or PDF) is for another tool or the chat.
