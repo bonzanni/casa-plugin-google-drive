@@ -43,7 +43,7 @@ said about the connection. An update does not by itself end a sign-in.
   read, read again from offset 0. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
 - **A locked file** shows `readOnly` true in `get_file_metadata`, often with a reason; its `canEdit`
-  stays true all the same. Google refuses to rename it or change its content, and may call that a missing
+  can still be true. Google refuses to rename it or change its content, and may call that a missing
   permission. So when Google refuses a change, look at `readOnly` before you tell the user they have no
   access. Someone locked it on purpose: unlock it (`update_file`, `readOnly` false) only if the user
   wants that.

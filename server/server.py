@@ -987,7 +987,7 @@ def _type_by_name(name: str) -> str:
     table = mimetypes.MimeTypes()
     for ending, its_type in _MORE_TYPES.items():
         table.add_type(its_type, ending)
-    kind, packing = table.guess_type(name)
+    kind, packing = table.guess_type("./" + name)       # never read as a web address, whatever signs it has
     return kind if kind and not packing else "application/octet-stream"
 
 

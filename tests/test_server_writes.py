@@ -697,6 +697,9 @@ def test_the_common_types_pythons_table_lacks_are_known_by_name():
         "ods": open_document + "spreadsheet", "odp": open_document + "presentation", "webp": "image/webp"}
     # Compressed: not the type of what is inside.
     assert server._type_by_name("GUIDE.md.gz") == "application/octet-stream"
+    # A name that could be read as a web address is a file name all the same.
+    assert server._type_by_name("Re: GUIDE.md#1.gz") == "application/octet-stream"
+    assert server._type_by_name("Re: which one?.docx") == office + "wordprocessingml.document"
 
 
 def test_the_content_type_never_comes_from_the_machines_own_table(served, fake, tmp_path, monkeypatch):
