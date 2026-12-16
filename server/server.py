@@ -640,7 +640,7 @@ async def read_file_content(
             " With offset, looks from there on."))] = "",
         heading: Annotated[Find, Field(description=(
             'With find: how a heading or page mark starts in this file, such as "#" or "[p.". Each place then names'
-            " the nearest line above it that starts so."))] = "") -> str:
+            " the nearest line at or above it that starts so."))] = "") -> str:
     """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading. All of Google's text about this tool is in fileId's description."""
     return await _read_or_relay("read_file_content", _given(locals()))
 

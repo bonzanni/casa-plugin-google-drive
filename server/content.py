@@ -209,7 +209,8 @@ def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offs
 
     With `heading`, each place also names the nearest line that starts with it, at or above the place. Capitals
     make no difference, and any space or line break matches any other. A place inside a piece already shown is
-    counted and not shown again; one with so much white space in it that its piece ends first says where it ends. `complete` and `again` are as in `text_result`."""
+    counted and not shown again; one with so much white space in it that its piece ends first says where it ends.
+    `complete` and `again` are as in `text_result`."""
     wanted = re.compile(_pattern(phrase.strip(), r"\s+"), re.IGNORECASE)
     headings = [line.start() for line in re.finditer("^" + _pattern(heading, r"[^\S\r\n]+"), text,
                                                      re.IGNORECASE | re.MULTILINE)] if heading else []
@@ -226,7 +227,8 @@ def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offs
 
     def place(match: re.Match, start: int, end: int) -> dict:
         above = bisect_right(headings, match.start())
-        line = text[headings[above - 1]:headings[above - 1] + LONGEST_HEADING].split("\n")[0].rstrip() if above else None
+        at = headings[above - 1] if above else None
+        line = None if at is None else text[at:at + LONGEST_HEADING].split("\n")[0].rstrip()
         return {"offset": start, **({"heading": line} if heading else {}), "text": text[start:end],
                 **({"phrase_ends_at": match.end()} if match.end() > end else {})}
 

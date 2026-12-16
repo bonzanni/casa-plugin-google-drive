@@ -477,8 +477,8 @@ def test_the_sentences_of_a_part():
                                  " Every part must show the same modifiedTime and size; if one differs, the file"
                                  " changed, so read it again from offset 0.")
     assert content.PAST_THE_END == "The text has {length} characters, so there is nothing at this offset."
-    assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, or it reports none, so the file may go on"
-                                   " past this text. Read it again.")
+    assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, or it reports none, so"
+                                   " the file may go on past this text. Read it again.")
     assert content.CHANGED_DURING == ("The file changed while this part was read (its modifiedTime or size changed),"
                                       " so the part may mix two versions. Read it again from offset 0.")
     assert content.UNCONFIRMED == ("Which version of the file this part comes from could not be checked after it was"
@@ -659,8 +659,8 @@ def test_each_place_names_the_heading_it_is_under():
     assert [place["heading"] for place in got["places"]] == [None, "[p.1]", "[p.2]", "[p.3 | scan]", "[p.4]"]
     assert list(got["places"][0]) == ["offset", "heading", "text"] and got["found"] == 5
     # From an offset on, the heading may stand before it.
-    assert [p["heading"] for p in places(text, "the lease", heading="[P.", offset=text.index("clause 3"))["places"]] == [
-        "[p.3 | scan]", "[p.4]"]
+    rest = places(text, "the lease", heading="[P.", offset=text.index("clause 3"))
+    assert [place["heading"] for place in rest["places"]] == ["[p.3 | scan]", "[p.4]"]
     # Its own line counts, and one that only holds the mark further on does not.
     assert places("# One\nsee # Two\nword", "word", heading="#")["places"][0]["heading"] == "# One"
     assert places("# One word", "word", heading="# ")["places"][0]["heading"] == "# One word"
@@ -671,7 +671,8 @@ def test_each_place_names_the_heading_it_is_under():
 
 
 def test_the_backslashes_google_docs_adds_count_for_nothing():
-    plain, saved = "[p.7 | scan]\nArt. 12. The rent_free term\n", "\\[p\\.7 \\| scan\\]\nArt. 12\\. The rent\\_free term\n"
+    plain = "[p.7 | scan]\nArt. 12. The rent_free term\n"
+    saved = "\\[p\\.7 \\| scan\\]\nArt. 12\\. The rent\\_free term\n"
     for text in (plain, saved):
         got = places(text, "12. the rent_free", heading="[p.7 |")
         assert got["found"] == 1 and got["places"] == [
