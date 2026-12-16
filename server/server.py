@@ -506,7 +506,8 @@ async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", 
     """A file's details and then its bytes, as download_file takes them, checked so that nothing is handed
     over that may be short or too large (guard 5). Raises `_TooBig` for the size."""
     facts = await _facts(fileId, confirm=confirm)
-    export, extension = exportMimeType, ""
+    # Google ignores an export type for a file that is not its own, so such a file arrives as it is.
+    export, extension = exportMimeType if drive_shape.is_google_file(facts.mime_type) else "", ""
     if facts.mime_type in EXPORTS:                  # a Google Doc or Sheet is always an export
         export = export or DEFAULT_EXPORT[facts.mime_type]
         if export not in EXPORTS[facts.mime_type]:

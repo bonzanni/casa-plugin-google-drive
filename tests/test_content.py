@@ -24,7 +24,8 @@ REASONS = {
     "SHORT": "The number of bytes received differs from the size Drive reported, so this read cannot be the basis"
              " for replacing the file.",
     "RENDERING": "This is Google's rendering of the file, not its content.",
-    "EXPORT": "This is an export; a Google Doc or Sheet cannot be replaced in this version.",
+    "EXPORT": ("This is an export, not the file itself, so the file cannot be replaced with it. A Google Doc or Sheet"
+               " is changed in place, with the Docs and Sheets tools."),
     "OLD_REVISION": "This is an older revision, not the current file.",
     "TOO_LARGE": "The file is larger than this plugin can upload here, so it cannot be replaced.",
     "NO_ETAG": "Google gave no version token for this file, so this read is not a basis for replacing it.",

@@ -63,7 +63,7 @@ class Paragraph:
     kind: str           # "body" "title" "subtitle" "heading 1".."heading 6" "bullet" "numbered" "checklist"
     level: int          # list level from 0
     list_id: str        # "" outside a list
-    numbered: bool      # its list gives numbers or letters at its level; a heading's kind does not say
+    numbered: bool      # its list gives numbers or letters at its level; a heading's kind does not say, its line does
     list_nested: bool   # its list numbers the second level 1.1., not a.
     style: dict         # its paragraphStyle
     end_must_stay: bool  # Google refuses to delete this line end: last of its segment or cell, or before a table,
@@ -356,7 +356,8 @@ class _Reader:
             list_id=list_id, numbered=list_kind == "numbered",
             list_nested=len(levels) > 1 and levels[1].get("glyphFormat") == "%0.%1.", style=style,
             end_must_stay=must_stay, image_beside=bool(paragraph.get("positionedObjectIds"))))
-        label = kind + (f", level {level + 1}" if bullet and level else "")
+        in_list = f", {list_kind}" if list_kind not in ("", kind) else ""       # a heading that is a list item too
+        label = kind + in_list + (f", level {level + 1}" if bullet and level else "")
         self.line(f"{start}-{end} [{prefix}{label}] {_shown(units)}")
         looks = []
         own = {key: style[key] for key in PS[1:] if key in style}

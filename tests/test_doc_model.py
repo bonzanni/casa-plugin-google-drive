@@ -454,6 +454,7 @@ def test_kinds():
         paragraph("first", list_id="l.n"), paragraph("a", list_id="l.n", level=1),
         paragraph("i", list_id="l.n", level=2), paragraph("task", list_id="l.c"),
         paragraph("heading item", style="HEADING_2", list_id="l.n", level=1),
+        paragraph("clause", style="HEADING_1", list_id="l.n"), paragraph("dotted", style="HEADING_3", list_id="l.b"),
         paragraph("zero", list_id="l.z"), paragraph("upper", list_id="l.u"),
         lists={"l.b": bullets(), "l.n": numbers(), "l.c": checks(),
                "l.z": {"listProperties": {"nestingLevels": [{"glyphType": "ZERO_DECIMAL"}]}},
@@ -464,13 +465,14 @@ def test_kinds():
         ("dot", "bullet", 0, "l.b"), ("dot two", "bullet", 1, "l.b"),
         ("first", "numbered", 0, "l.n"), ("a", "numbered", 1, "l.n"), ("i", "numbered", 2, "l.n"),
         ("task", "checklist", 0, "l.c"), ("heading item", "heading 2", 1, "l.n"),
+        ("clause", "heading 1", 0, "l.n"), ("dotted", "heading 3", 0, "l.b"),
         ("zero", "numbered", 0, "l.z"), ("upper", "numbered", 0, "l.u")]
     assert [each.text for each in doc.paragraphs if each.numbered] == [
-        "first", "a", "i", "heading item", "zero", "upper"]
+        "first", "a", "i", "heading item", "clause", "zero", "upper"]
     listed = [line.split("] ")[0].split(" [")[1] for line in doc.lines[3:]]
     assert listed == ["title", "subtitle", *(f"heading {n}" for n in range(1, 7)), "bullet", "bullet, level 2",
-                      "numbered", "numbered, level 2", "numbered, level 3", "checklist", "heading 2, level 2",
-                      "numbered", "numbered"]
+                      "numbered", "numbered, level 2", "numbered, level 3", "checklist",
+                      "heading 2, numbered, level 2", "heading 1, numbered", "heading 3, bullet", "numbered", "numbered"]
 
 
 # --- tables, tabs, sections ---
