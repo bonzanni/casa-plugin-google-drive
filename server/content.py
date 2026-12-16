@@ -196,8 +196,9 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
 def _pattern(words: str, blank: str) -> str:
     """A pattern for `words` as they are, with `blank` for each run of white space. A backslash the text has before
     a sign counts for nothing: Google Docs puts them in Markdown it saves (`\\[p\\.7\\]`)."""
-    return "".join(blank if piece.isspace() else piece if piece.isalnum() else r"\\?" + re.escape(piece)
-                   for piece in re.findall(r"\s+|[^\W_]+|.", words))
+    # Never an optional backslash before a backslash: a row of them would match in countless ways.
+    return "".join(blank if piece.isspace() else re.escape(piece) if piece.isalnum() or piece == "\\"
+                   else r"\\?" + re.escape(piece) for piece in re.findall(r"\s+|[^\W_]+|.", words))
 
 
 def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offset: int = 0, complete: bool = True,
@@ -207,9 +208,9 @@ def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offs
 
     With `heading`, each place also names the nearest line that starts with it, at or above the place. Capitals
     make no difference, and any space or line break matches any other. A place inside a piece already shown is
-    counted and not shown again. `complete` and `again` are as in `text_result`."""
+    counted and not shown again; one with so much white space in it that its piece ends first says where it ends. `complete` and `again` are as in `text_result`."""
     wanted = re.compile(_pattern(phrase.strip(), r"\s+"), re.IGNORECASE)
-    headings = [line.start() for line in re.finditer("^" + _pattern(heading, r"[^\S\n]+"), text,
+    headings = [line.start() for line in re.finditer("^" + _pattern(heading, r"[^\S\r\n]+"), text,
                                                      re.IGNORECASE | re.MULTILINE)] if heading else []
     doubts = [again] if again else [] if complete else [NOT_THE_END]
 
@@ -225,7 +226,8 @@ def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offs
     def place(match: re.Match, start: int, end: int) -> dict:
         above = bisect_right(headings, match.start())
         line = text[headings[above - 1]:headings[above - 1] + LONGEST_HEADING].split("\n")[0].rstrip() if above else None
-        return {"offset": start, **({"heading": line} if heading else {}), "text": text[start:end]}
+        return {"offset": start, **({"heading": line} if heading else {}), "text": text[start:end],
+                **({"phrase_ends_at": match.end()} if match.end() > end else {})}
 
     found, places, shown_to, next_offset = 0, [], 0, None
     for match in wanted.finditer(text, offset):

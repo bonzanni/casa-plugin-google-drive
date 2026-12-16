@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -608,7 +609,7 @@ def test_a_text_without_lines_is_cut_around_the_phrase():
         {"offset": 4_700, "text": "x" * 300 + "word" + "y" * 300}]
     long = "a" * 30_000
     (place,) = places(long, long)["places"]
-    assert place == {"offset": 0, "text": "a" * content.LONGEST_PLACE}
+    assert place == {"offset": 0, "text": "a" * content.LONGEST_PLACE, "phrase_ends_at": 30_000}
 
 
 @pytest.mark.parametrize("line", ["word {n:05d}", "word {n:05d} " + "\u20ac" * 250, "word {n:05d} " + "\x01" * 250],
@@ -677,3 +678,25 @@ def test_the_largest_place_fits_beside_the_largest_details():
     text = wide * 5_000 + "word" + wide * 5_000
     result = content.places_result(base, text=text, phrase=wide * 200, heading=wide, again=content.UNCONFIRMED)
     assert len(result.encode("utf-8")) <= LIMIT and json.loads(result)["places"]
+
+
+def test_rows_of_backslashes_are_searched_at_once_and_counted_right():
+    started = time.perf_counter()
+    for count in (25, 100):
+        row = "\\" * count
+        assert places(row * 2 + "x\nword", row + "y")["found"] == 0
+        assert places(row * 2 + "x\nword", "word", heading=row + "y")["places"][0]["heading"] is None
+    assert time.perf_counter() - started < 2
+    assert places("\\path\\" * 2, "\\path\\")["found"] == 2
+
+
+def test_a_heading_mark_with_a_space_needs_the_space_on_its_line():
+    for end in ("\n", "\r\n"):
+        text = end.join(["# Good", "#", "more", "filler", "lines", "word"])
+        assert places(text, "word", heading="# ")["places"][0]["heading"] == "# Good"
+
+
+def test_a_place_longer_than_its_piece_says_where_it_ends():
+    text = "a" + " " * 25_000 + "b"
+    (place,) = places(text, "a b")["places"]
+    assert place == {"offset": 0, "text": text[:content.LONGEST_PLACE], "phrase_ends_at": len(text)}
