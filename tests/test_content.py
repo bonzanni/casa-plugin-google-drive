@@ -477,7 +477,7 @@ def test_the_sentences_of_a_part():
                                  " Every part must show the same modifiedTime and size; if one differs, the file"
                                  " changed, so read it again from offset 0.")
     assert content.PAST_THE_END == "The text has {length} characters, so there is nothing at this offset."
-    assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, so the file may go on"
+    assert content.NOT_THE_END == ("The bytes received do not match the size Drive reports, or it reports none, so the file may go on"
                                    " past this text. Read it again.")
     assert content.CHANGED_DURING == ("The file changed while this part was read (its modifiedTime or size changed),"
                                       " so the part may mix two versions. Read it again from offset 0.")
@@ -596,9 +596,8 @@ def test_a_phrase_is_found_whatever_its_capitals_and_line_breaks():
 
 def test_the_sentence_of_a_phrase_not_found_is_true():
     assert content.NOWHERE == (
-        "The phrase is not in the text{where}. Capitals, line breaks, how much space is between two words and a"
-        " backslash before a sign make no difference; anything else does. Try a shorter piece, as a word can be split"
-        " by a hyphen at the end of a line.")
+        "The phrase was not found in the text{where}. Capitals are ignored and a line break counts as a space, but a"
+        " word broken over two lines is missed: try fewer words.")
     for text, phrase, found in (("A  b", "a b", 1), ("a\nb", "a b", 1), ("a\\.b", "a.b", 1), ("a b", "ab", 0),
                                 ("ab", "a b", 0), ("a-\nb", "ab", 0), ("a,b", "a.b", 0)):
         assert places(text, phrase)["found"] == found, (text, phrase)

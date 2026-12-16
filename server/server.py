@@ -635,9 +635,9 @@ async def read_file_content(
             " A part carries no etag."))] = 0,
         find: Annotated[Find, Field(description=(
             "For a text file only: words to look for. Gives, instead of the text, how often they are there and the"
-            " places, each with a few lines around it and the offset to read on from. Capitals and line breaks make"
-            " no difference; a word split by a hyphen at the end of a line is missed, so try fewer words too. With"
-            " offset, looks from there on."))] = "",
+            " places, each with a few lines around it and the offset to read on from. Capitals are ignored"
+            " and a line break counts as a space, but a word broken over two lines is missed, so try fewer words too."
+            " With offset, looks from there on."))] = "",
         heading: Annotated[Find, Field(description=(
             'With find: how a heading or page mark starts in this file, such as "#" or "[p.". Each place then names'
             " the nearest line above it that starts so."))] = "") -> str:

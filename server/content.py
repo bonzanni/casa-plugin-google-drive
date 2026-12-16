@@ -36,7 +36,8 @@ ADDITION_EMPTY = "The text to add is empty."
 MORE_TEXT = ("The text goes on: read_file_content with offset {offset} gives the next part. Every part must show the"
              " same modifiedTime and size; if one differs, the file changed, so read it again from offset 0.")
 PAST_THE_END = "The text has {length} characters, so there is nothing at this offset."
-NOT_THE_END = ("The bytes received do not match the size Drive reports, so the file may go on past this text."
+NOT_THE_END = ("The bytes received do not match the size Drive reports, or it reports none, so the file may go on"
+               " past this text."
                " Read it again.")
 CHANGED_DURING = ("The file changed while this part was read (its modifiedTime or size changed), so the part may"
                   " mix two versions. Read it again from offset 0.")
@@ -52,9 +53,8 @@ LONGEST_HEADING = 200
 MORE_PLACES = ("There are more places: read_file_content with the same find and offset {offset} gives the next. Every"
                " result must show the same modifiedTime and size; if one differs, the file changed, so start again"
                " from offset 0.")
-NOWHERE = ("The phrase is not in the text{where}. Capitals, line breaks, how much space is between two words and a"
-           " backslash before a sign make no difference; anything else does. Try a shorter piece, as a word can be"
-           " split by a hyphen at the end of a line.")
+NOWHERE = ("The phrase was not found in the text{where}. Capitals are ignored and a line break counts as a space, but a"
+           " word broken over two lines is missed: try fewer words.")
 
 
 class NoToken(StrEnum):
