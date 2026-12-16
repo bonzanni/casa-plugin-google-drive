@@ -52,8 +52,9 @@ LONGEST_HEADING = 200
 MORE_PLACES = ("There are more places: read_file_content with the same find and offset {offset} gives the next. Every"
                " result must show the same modifiedTime and size; if one differs, the file changed, so start again"
                " from offset 0.")
-NOWHERE = ("The phrase is not in the text{where}. Capitals, spaces and line breaks make no difference, any other"
-           " character does: try a shorter piece, as a word can be split by a hyphen at the end of a line.")
+NOWHERE = ("The phrase is not in the text{where}. Capitals, line breaks, how much space is between two words and a"
+           " backslash before a sign make no difference; anything else does. Try a shorter piece, as a word can be"
+           " split by a hyphen at the end of a line.")
 
 
 class NoToken(StrEnum):

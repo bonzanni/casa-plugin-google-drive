@@ -594,6 +594,16 @@ def test_a_phrase_is_found_whatever_its_capitals_and_line_breaks():
         assert (got["found"], got["places"], got["end"]) == (0, [], content.NOWHERE.format(where=""))
 
 
+def test_the_sentence_of_a_phrase_not_found_is_true():
+    assert content.NOWHERE == (
+        "The phrase is not in the text{where}. Capitals, line breaks, how much space is between two words and a"
+        " backslash before a sign make no difference; anything else does. Try a shorter piece, as a word can be split"
+        " by a hyphen at the end of a line.")
+    for text, phrase, found in (("A  b", "a b", 1), ("a\nb", "a b", 1), ("a\\.b", "a.b", 1), ("a b", "ab", 0),
+                                ("ab", "a b", 0), ("a-\nb", "ab", 0), ("a,b", "a.b", 0)):
+        assert places(text, phrase)["found"] == found, (text, phrase)
+
+
 def test_places_at_the_edges_of_a_text_and_in_one_piece():
     assert places("word", "word")["places"] == [{"offset": 0, "text": "word"}]
     assert places("\nword\n", "word")["places"] == [{"offset": 0, "text": "\nword\n"}]
