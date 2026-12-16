@@ -418,11 +418,14 @@ OFFSET_NOT_UTF8 = ("This file's text is not valid UTF-8, so it cannot be read in
                    " and find for Google's rendering.")
 FIND_BLANK = "find holds only spaces, so nothing was read. Give the words to look for."
 LONGEST_TITLE = 300         # in a result of find, so that a place in the text always fits
+HEADING_ALONE = "heading goes with find, so nothing was read. Give the words to look for as find."
 Offset = Annotated[int, Field(ge=0)]
+# Short enough that a search stays quick and a place, a refusal and a permission result hold it whole.
+Find = Annotated[str, Field(max_length=200)]
 
 
-async def _read_content(fileId: str, includeComments: bool = False, offset: Offset = 0, find: str = "", *,
-                        confirm: str) -> str:
+async def _read_content(fileId: str, includeComments: bool = False, offset: Offset = 0, find: Find = "",
+                        heading: Find = "", *, confirm: str) -> str:
     """A text file's own text from its bytes, from `offset` on, with the token of the details read before them
     when the text is whole, or the places where `find` is in it; any other file, or comments asked for, Google's
     rendering, which has no parts."""
@@ -430,6 +433,8 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
         raise ValueError(OFFSET_WITH_COMMENTS)
     if find and not find.strip():
         raise ValueError(FIND_BLANK)
+    if heading and not find:
+        raise ValueError(HEADING_ALONE)
     facts = await _facts(fileId, confirm=confirm)
     if includeComments or not drive_shape.is_text(facts.mime_type):
         if offset or find:
@@ -469,8 +474,8 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
         label, again = {"modifiedTime": None, "size": None}, content.UNCONFIRMED
     if find:
         shown["title"] = shown["title"][:LONGEST_TITLE]
-        return content.places_result(_marked({**shown, **label}), text=text, phrase=find, offset=offset,
-                                     complete=complete, again=again)
+        return content.places_result(_marked({**shown, **label}), text=text, phrase=find, heading=heading,
+                                     offset=offset, complete=complete, again=again)
     return content.text_result(_marked({**shown, **label}), text=text, offset=offset, complete=complete, etag=etag,
                                why_not=why_not, again=again)
 
@@ -628,10 +633,14 @@ async def read_file_content(
         offset: Annotated[Offset, Field(description=(
             "For a text file only: where to start, in characters into its text, as a cut result names it."
             " A part carries no etag."))] = 0,
-        find: Annotated[str, Field(description=(
-            "For a text file only: words to look for. Gives, instead of the text, the places they are at, each with"
-            " a few lines around it and the offset to read on from. Capitals and line breaks make no difference."
-            " With offset, looks from there on."))] = "") -> str:
+        find: Annotated[Find, Field(description=(
+            "For a text file only: words to look for. Gives, instead of the text, how often they are there and the"
+            " places, each with a few lines around it and the offset to read on from. Capitals and line breaks make"
+            " no difference; a word split by a hyphen at the end of a line is missed, so try fewer words too. With"
+            " offset, looks from there on."))] = "",
+        heading: Annotated[Find, Field(description=(
+            'With find: how a heading or page mark starts in this file, such as "#" or "[p.". Each place then names'
+            " the nearest line above it that starts so."))] = "") -> str:
     """For a text file (text/*, JSON) this plugin gives the file's own text, exactly, and when it is whole an etag last: the replacement token upload_file_revision and edit_text_file take. A long text comes in parts: a cut result names the offset of the next. Any other file, or includeComments, gives Google's rendering, which is no basis for replacing the file. If Google asks the user first, the result says how: allow_reading. All of Google's text about this tool is in fileId's description."""
     return await _read_or_relay("read_file_content", _given(locals()))
 

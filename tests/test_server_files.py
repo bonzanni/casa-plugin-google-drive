@@ -552,7 +552,7 @@ def test_a_phrase_is_found_in_a_long_text_and_read_on_from_there(served, fake):
     ((place),) = got["places"]
     lines = [line.rsplit(";", 1)[0].split(" ")[-1] for line in place["text"].splitlines()]
     assert lines == ["1398", "1399", "1400", "1401", "1402"] and place["offset"] == ROWS.index(place["text"])
-    assert TEXT["etag"] not in text and got["replaceable"] == NoToken.PARTIAL
+    assert TEXT["etag"] not in text and got["replaceable"] == NoToken.PLACES
     # The details, the bytes, and the details again: which version this is from.
     assert fake.calls == [details_call(TEXT), bytes_call(TEXT), details_call(TEXT)]
     part = result_of("read_file_content", fileId=TEXT["id"], offset=place["offset"])
@@ -581,6 +581,13 @@ def test_a_phrase_in_a_text_that_changed_or_came_short_says_so(served, fake):
 def test_a_phrase_is_refused_where_there_is_no_text_of_its_own(served, fake):
     assert refusal("read_file_content", fileId=TEXT["id"], includeComments=True, find="a") == server.OFFSET_WITH_COMMENTS
     assert refusal("read_file_content", fileId=TEXT["id"], find=" \n ") == server.FIND_BLANK
+    assert refusal("read_file_content", fileId=TEXT["id"], heading="#") == server.HEADING_ALONE
+    for argument in ("find", "heading"):
+        given = {"fileId": TEXT["id"], "find": "a", argument: "a" * 201}
+        with pytest.raises(ToolError):
+            run(server.mcp.call_tool, name="read_file_content", arguments=given)
+        with pytest.raises(ValueError):
+            allowed("read_file_content", given)
     assert fake.calls == []
     fake.answers[MD] = PDF
     assert refusal("read_file_content", fileId=PDF["id"], find="a") == server.OFFSET_NOT_TEXT.format(
@@ -594,9 +601,11 @@ def test_a_search_google_asks_about_is_relayed_with_its_phrase(served, fake):
     fake.answers[MD] = details()
     fake.answers[DL] = [asks(DL, {"fileId": TEXT["id"]}), bytes_of(NOTES)]
     word = NOTES.decode().split()[-1]
-    relayed = result_of("read_file_content", fileId=TEXT["id"], find=word)
-    assert relayed["status"] == "needs_permission" and relayed["arguments"]["find"] == word
-    assert json.loads(allowed(relayed["tool"], relayed["arguments"]))["found"] >= 1
+    relayed = result_of("read_file_content", fileId=TEXT["id"], find=word, heading="#")
+    assert relayed["status"] == "needs_permission"
+    assert (relayed["arguments"]["find"], relayed["arguments"]["heading"]) == (word, "#")
+    got = json.loads(allowed(relayed["tool"], relayed["arguments"]))
+    assert got["found"] >= 1 and "heading" in got["places"][0]
 
 
 def test_a_title_of_any_length_leaves_room_for_a_place(served, fake):

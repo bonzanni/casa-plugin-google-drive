@@ -25,6 +25,7 @@ REASONS = {
     "SHORT": "The number of bytes received differs from the size Drive reported, so this read cannot be the basis"
              " for replacing the file.",
     "RENDERING": "This is Google's rendering of the file, not its content.",
+    "PLACES": "These are pieces of the text, so this search cannot be the basis for replacing the file.",
     "EXPORT": ("This is an export, not the file itself, so the file cannot be replaced with it. A Google Doc or Sheet"
                " is changed in place, with the Docs and Sheets tools."),
     "OLD_REVISION": "This is an older revision, not the current file.",
@@ -583,7 +584,7 @@ def test_a_phrase_is_found_whatever_its_capitals_and_line_breaks():
     text = "one\ntwo\nthree\nThe Notice\r\n  period is six months.\nfive\nsix\nseven\n"
     for phrase in ("the notice period", "Notice\nPERIOD", "  notice \t period  "):
         got = places(text, phrase)
-        assert got == {**BASE, "found": 1, "replaceable": REASONS["PARTIAL"], "places": [
+        assert got == {**BASE, "found": 1, "replaceable": REASONS["PLACES"], "places": [
             {"offset": 4, "text": "two\nthree\nThe Notice\r\n  period is six months.\nfive\nsix"}]}
     # A phrase is words, never a pattern, and the characters in it count.
     assert places("a.c abc", "a.c")["found"] == 1 and places("a(b", "a(b")["found"] == 1
@@ -598,7 +599,7 @@ def test_places_at_the_edges_of_a_text_and_in_one_piece():
     assert places("", "word")["found"] == 0
     # Two in one piece: counted, shown once.
     assert places("word word\nword\nx\ny\nz", "word") == {
-        **BASE, "found": 3, "replaceable": REASONS["PARTIAL"], "places": [{"offset": 0, "text": "word word\nword\nx"}]}
+        **BASE, "found": 3, "replaceable": REASONS["PLACES"], "places": [{"offset": 0, "text": "word word\nword\nx"}]}
 
 
 def test_a_text_without_lines_is_cut_around_the_phrase():
@@ -632,8 +633,47 @@ def test_a_search_of_a_text_in_doubt_never_claims_a_phrase_is_not_in_the_file():
     text = "word\n" * 5 + "x\n" * 400 + ("word" + "\n" * 9) * 40
     for complete, again, doubt in ((False, None, content.NOT_THE_END), (True, content.CHANGED_DURING,
                                                                         content.CHANGED_DURING)):
-        assert places(text, "absent", complete=complete, again=again)["more"] == doubt
+        absent = places(text, "absent", complete=complete, again=again)
+        assert absent["more"] == doubt and absent["found"] == 0 and "end" not in absent
         assert places(text, "word", complete=complete, again=again)["more"].endswith(doubt)
     # A version in doubt names no next offset.
     assert places(text, "word", again=content.UNCONFIRMED)["more"] == content.UNCONFIRMED
     assert places(text, "absent", offset=3)["end"] == content.NOWHERE.format(where=" from offset 3 on")
+
+
+def test_each_place_names_the_heading_it_is_under():
+    pages = "".join(f"[p.{n}{' | scan' if n == 3 else ''}]\r\n" + "filler\r\n" * 9 + f"clause {n} of\r\nthe lease\r\n"
+                    for n in range(1, 5))
+    text = "cover: the lease\r\n" + "\r\n" * 5 + pages
+    got = places(text, "the lease", heading="[p.")
+    assert [place["heading"] for place in got["places"]] == [None, "[p.1]", "[p.2]", "[p.3 | scan]", "[p.4]"]
+    assert list(got["places"][0]) == ["offset", "heading", "text"] and got["found"] == 5
+    # From an offset on, the heading may stand before it.
+    assert [p["heading"] for p in places(text, "the lease", heading="[P.", offset=text.index("clause 3"))["places"]] == [
+        "[p.3 | scan]", "[p.4]"]
+    # Its own line counts, and one that only holds the mark further on does not.
+    assert places("# One\nsee # Two\nword", "word", heading="#")["places"][0]["heading"] == "# One"
+    assert places("# One word", "word", heading="# ")["places"][0]["heading"] == "# One word"
+    assert places("# One\n## Two\nword", "word", heading="# ")["places"][0]["heading"] == "# One"
+    assert places("#\nword", "word", heading="# ")["places"][0]["heading"] is None
+    assert "heading" not in places("# One word", "word")["places"][0]
+    assert len(places("#" * 900 + "\nword", "word", heading="#")["places"][0]["heading"]) == content.LONGEST_HEADING
+
+
+def test_the_backslashes_google_docs_adds_count_for_nothing():
+    plain, saved = "[p.7 | scan]\nArt. 12. The rent_free term\n", "\\[p\\.7 \\| scan\\]\nArt. 12\\. The rent\\_free term\n"
+    for text in (plain, saved):
+        got = places(text, "12. the rent_free", heading="[p.7 |")
+        assert got["found"] == 1 and got["places"] == [
+            {"offset": 0, "heading": text.split("\n")[0], "text": text}]
+    # One in the words looked for is looked for.
+    assert places("C:\\new", "c:\\new")["found"] == 1 and places("C:new", "c:\\new")["found"] == 0
+
+
+def test_the_largest_place_fits_beside_the_largest_details():
+    # A lone surrogate makes every other character of the result an escape of up to twelve bytes.
+    wide = "\U0001f600"
+    base = {"title": "\ud800" + wide * 299, "link": "https://drive.example/" + "a" * 100}
+    text = wide * 5_000 + "word" + wide * 5_000
+    result = content.places_result(base, text=text, phrase=wide * 200, heading=wide, again=content.UNCONFIRMED)
+    assert len(result.encode("utf-8")) <= LIMIT and json.loads(result)["places"]
