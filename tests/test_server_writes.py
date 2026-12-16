@@ -668,9 +668,14 @@ def test_an_omitted_content_type_is_settled_before_the_upload(served, fake, rig_
         receipt = json.dumps({**CLI_MADE, "mimeType": kind}, indent=2)
         return type_sent("create_file", receipt, title="Kept title.txt", handoff_path=put(name, SIX_BYTES), **more)
 
-    # From the handoff file's own name, by Python's built-in table; never from the title.
+    # From the handoff file's own name, by Python's built-in table and the plugin's few more; never from the title.
     assert created("Report.pdf", "application/pdf") == "application/pdf"
     assert created("Picture.PNG", "image/png") == "image/png"
+    # Types Python's table does not have.
+    office = "application/vnd.openxmlformats-officedocument."
+    assert created("GUIDE.md", "text/markdown") == "text/markdown"
+    assert created("Notes.MARKDOWN", "text/markdown") == "text/markdown"
+    assert created("Letter.docx", office + "wordprocessingml.document") == office + "wordprocessingml.document"
     assert created("Data.zzz9", "application/octet-stream") == "application/octet-stream"
     assert created("NoSuffix", "application/octet-stream") == "application/octet-stream"
     # Compressed: not the type of what is inside.
@@ -680,6 +685,18 @@ def test_an_omitted_content_type_is_settled_before_the_upload(served, fake, rig_
     revised = dict(fileId=TEXT["id"], etag=A, handoff_path=put("Report.pdf", CURRENT))
     assert type_sent(REV, CLI_REVISED, **revised) == "text/markdown"
     assert type_sent(REV, CLI_REVISED, **revised, contentMimeType="text/plain") == "text/plain"
+
+
+def test_the_common_types_pythons_table_lacks_are_known_by_name():
+    office, open_document = "application/vnd.openxmlformats-officedocument.", "application/vnd.oasis.opendocument."
+    assert {name: server._type_by_name("A file." + name) for name in (
+        "md", "markdown", "docx", "xlsx", "pptx", "odt", "ods", "odp", "webp")} == {
+        "md": "text/markdown", "markdown": "text/markdown",
+        "docx": office + "wordprocessingml.document", "xlsx": office + "spreadsheetml.sheet",
+        "pptx": office + "presentationml.presentation", "odt": open_document + "text",
+        "ods": open_document + "spreadsheet", "odp": open_document + "presentation", "webp": "image/webp"}
+    # Compressed: not the type of what is inside.
+    assert server._type_by_name("GUIDE.md.gz") == "application/octet-stream"
 
 
 def test_the_content_type_never_comes_from_the_machines_own_table(served, fake, tmp_path, monkeypatch):
@@ -817,10 +834,10 @@ def test_a_create_whose_receipt_names_another_size_is_not_confirmed(served, fake
     if how == "a handoff file by the CLI":
         rig = routed(BY_CLI, rig_of)
         rig.plan(*takes(rig, CLI_CREATED))                  # names 6 bytes
-        assert not_confirmed("create_file", title="Draft.md", handoff_path=put("Draft.md", OLD)) == said.format(named=6)
+        assert not_confirmed("create_file", title="Draft.bin", handoff_path=put("Draft.bin", OLD)) == said.format(named=6)
         assert len(rig.transfers()) == 1 and sent(fake) == []
         # Asked to convert, the receipt still names the binary it was sent as, and 6 of its 35 bytes.
-        assert not_confirmed("create_file", title="Draft.md", handoff_path=put("Draft.md", OLD),
+        assert not_confirmed("create_file", title="Draft.bin", handoff_path=put("Draft.bin", OLD),
                              convertToGoogleType=True) == said.format(named=6)
         assert len(rig.transfers()) == 2 and sent(fake) == []
         return

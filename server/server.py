@@ -967,10 +967,27 @@ async def _finish(w: Written, *, what: str, twin_risk: bool = False, target_id: 
     return _ok(_marked(result))
 
 
+# Common types Python 3.11's built-in table does not have.
+_MORE_TYPES = {
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+    ".webp": "image/webp",
+}
+
+
 def _type_by_name(name: str) -> str:
-    """The content type Python's built-in table gives a file name (the machine's own type files are left
-    out). A compressed file is not the type of what is inside it."""
-    kind, packing = mimetypes.MimeTypes().guess_type(name)
+    """The content type a file name stands for, by Python's built-in table (the machine's own type files are
+    left out) and `_MORE_TYPES`. A compressed file is not the type of what is inside it."""
+    table = mimetypes.MimeTypes()
+    for ending, its_type in _MORE_TYPES.items():
+        table.add_type(its_type, ending)
+    kind, packing = table.guess_type(name)
     return kind if kind and not packing else "application/octet-stream"
 
 
