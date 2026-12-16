@@ -305,8 +305,6 @@ NO_TOKEN = {
     "a truncated text": ("read_file_content", {}, {MD: details(fileSize=str(len(LONG))), DL: bytes_of(LONG)},
                          NoToken.PARTIAL),
     "an export": ("download_file", {}, {MD: DOC, DL: bytes_of(b"%PDF-1.4 an export")}, NoToken.EXPORT),
-    "an export of a file that is not Google's": ("download_file", {"exportMimeType": PDF_TYPE},
-                                                 {MD: TEXT, DL: bytes_of(NOTES)}, NoToken.EXPORT),
     "a whole read without an etag": ("read_file_content", {}, {MD: details(etag=None), DL: bytes_of(NOTES)},
                                      NoToken.NO_ETAG),
     "a whole download without an etag": ("download_file", {}, {MD: details(etag=None), DL: bytes_of(NOTES)},
@@ -911,6 +909,22 @@ def test_a_google_doc_by_the_cli_is_an_export_too(served, fake, rig_of):
     fake.answers[MD] = DOC
     assert result_of("download_file", fileId=DOC["id"])["filename"] == "Meeting notes.pdf"
     assert flags(rig.transfers()[0])["exportMimeType"] == PDF_TYPE
+
+
+@pytest.mark.parametrize("route", ["cli", "tool call"])
+def test_an_export_type_for_a_file_that_is_not_googles_changes_nothing(served, fake, rig_of, route):
+    """Google ignores it there: what arrives is the file itself, checked and replaceable like any download of it."""
+    fake.answers.update({MD: TEXT, DL: bytes_of(NOTES)})
+    if route == "cli":
+        rig = cli(rig_of)
+        rig.plan(*serves(NOTES), *serves(NOTES))
+    plain, asked = (result_of("download_file", fileId=TEXT["id"], **more) for more in ({}, {"exportMimeType": PDF_TYPE}))
+    assert "replaceable" not in asked and asked["etag"] == TEXT["etag"]
+    assert {**asked, "handoff_path": ""} == {**plain, "handoff_path": ""}
+    if route == "cli":
+        assert ["exportMimeType" in flags(each) for each in rig.transfers()] == [False, False]
+    else:
+        assert fake.calls == [details_call(TEXT), bytes_call(TEXT)] * 2
 
 
 @pytest.mark.parametrize("meta, asked", [(DOC, "text/csv"), (SHEET, DOCX), (DOC, "image/png")])
