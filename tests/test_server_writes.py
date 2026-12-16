@@ -1029,6 +1029,22 @@ def test_an_upload_by_the_cli_reports_one_of_three_outcomes(served, fake, rig_of
     assert len(rig.transfers()) == 4 and sent(fake) == []
 
 
+def test_a_refused_upload_shows_google_reason_and_advice_without_cli_help(served, fake, rig_of):
+    rig = routed(BY_CLI, rig_of)
+    line = "Error: drive:upload_file_revision failed (status 403): "
+    answer = json.dumps({"error": {"message": "This file is locked.",
+                                   "details": [{"reason": "CANNOT_MODIFY_CONTENT"}]}}, indent=2)
+    help_text = "Usage:\n  gwscli drive [command]\n\nAvailable Commands:\n  upload_file_revision  Upload a revision\n"
+    rig.plan(["write", ERR, line + answer + "\n" + help_text], ["exit", 1])
+    args = dict(fileId=TEXT["id"], etag=A, handoff_path=put("Notes.md", CURRENT))
+
+    words = refused_by_the_sdk(REV, args)
+    assert line + answer in words
+    assert CHECK_LINE in words
+    assert "Usage:" not in words
+    assert len(rig.transfers()) == 1 and sent(fake) == []
+
+
 @pytest.mark.parametrize("tool", ["create_file", "upload_file_revision"])
 def test_a_receipt_from_a_run_that_never_became_the_program_is_not_done(served, fake, rig_of, monkeypatch, tmp_path,
                                                                       tool):
@@ -1121,8 +1137,9 @@ def test_a_handoff_revision_carries_the_callers_token_on_both_routes(served, fak
         (arguments,) = rig.transfers()
         assert [argument for argument in arguments if argument.startswith("--etag")] == [f"--etag={A}"]
         assert flags(arguments)["fileId"] == TEXT["id"] and rig.starts() == [arguments] and sent(fake) == []
+        error = CLI_STALE.partition("Usage:")[0]
         assert said == (f"Not confirmed: Replacing the file's content. Google's file-transfer program said:"
-                        f" {CLI_STALE} {CHECK_LINE}")
+                        f" {error} {CHECK_LINE}")
     else:
         fake.answers[REV] = GoogleToolError(STALE)
         said = not_confirmed(REV, **call)

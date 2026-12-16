@@ -141,7 +141,10 @@ def cli_words(run: CliRun) -> str:
         pass                # no JSON, or JSON with a \u escape in it: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
-    return _objects_without_tokens(run.stderr)
+    words = _objects_without_tokens(run.stderr)
+    # Cobra prints its own help after the error. Only match its banner, not "Usage:" in
+    # Google's answer or in a standalone diagnostic. Leave the error filtering above alone.
+    return re.split(r"(?m)^Usage:\r?\n  gwscli(?:[ \t]|\r?$)", words, maxsplit=1)[0]
 
 
 def _objects_without_tokens(text: str) -> str:
