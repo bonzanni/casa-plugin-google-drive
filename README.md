@@ -87,7 +87,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `setup_google_drive`, `google_drive_auth_collect` | Sign-in; setup also installs the CLI |
 | `search_files`, `list_recent_files`, `get_folder_tree` | Find files and folders |
 | `get_file_metadata`, `get_file_permissions`, `list_file_revisions`, `list_shared_drives`, `get_shared_drive_metadata` | Details, who has access, versions, shared drives |
-| `read_file_content` | A text file's own text; Google's rendering of anything else |
+| `read_file_content` | A text file's own text, or where a phrase is in it; Google's rendering of anything else |
 | `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
@@ -120,7 +120,7 @@ A profile narrows the tools, not the files: there is one sign-in, and it covers 
 Measured against Google's servers on a Workspace account, Drive on 2026-12-12, Sheets and Docs on 2026-12-15, or set by the plugin or Casa:
 
 - **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. `read_file_content` gives a Google Sheet as a description with sample data; its cells come with `get_values`.
-- **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts.
+- **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts, or searched for a phrase.
 - **Search** pages cleanly only when ordered by `modifiedTime`; in the default order pages repeat. Google leaves out files it rules ineligible for AI.
 - No new comment except on a Sheet's cell (replies and resolving are possible), no suggestions (tracked changes) in a Google Doc, no restore from the bin, no permanent delete, no unsharing.
 - **Google Sheets**: a read gives at most 24,000 characters: a longer range comes cut to whole rows, with where to read on, and a longer answer about the workbook only as its size. Sheets reads what it is given as if it were typed, depending on the workbook's language (measured in Dutch, US, German and British workbooks): a leading zero is dropped, a leading + makes a formula, "1/2" becomes a date, and `=SUM(1,2)` gives 1.2 in a Dutch or German workbook. The plugin refuses text of digits alone with a leading zero (00123) and text with a leading +; other text, such as "0.50", is read as typed (it becomes 0.5) unless an apostrophe is put in front; the agent is told to send dates as 2026-04-03, numbers as numbers and to separate a formula's arguments with semicolons. Formulas that fetch from the internet show `#REF!` until a person opens the sheet and allows them. An Excel file is neither read nor written by the Sheets tools; a Google copy of it is. No macros, scripts or data sources.

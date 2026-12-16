@@ -35,7 +35,7 @@ from cli_builds import NO_PLATFORM, NO_START
 from content import WHOLE_TEXT_LIMIT, NoToken
 from drive_shape import METADATA_ARGS
 from file_bytes import FALLBACK_NOTE, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed
-from helpers import run
+from helpers import run, without_help
 from test_file_bytes import ALLOW_ONCE, CLI_DOWNLOADED, ERR, NOT_FOUND, OUT, Rig, flags, serves
 from test_server_reads import DRIVE_READERS
 
@@ -508,12 +508,13 @@ def test_a_greek_text_of_ten_thousand_bytes_comes_whole_with_its_token(served, f
 
 
 def test_the_sentences_of_an_offset_refused():
-    assert server.OFFSET_WITH_COMMENTS == ("offset reads on in a text file's own text, and includeComments gives"
-                                           " Google's rendering instead, so nothing was read. Give one of them.")
-    assert server.OFFSET_NOT_TEXT == ("This file is {mime_type}: offset is only for a text file (text/*, JSON),"
-                                      " so nothing was read. Ask without offset.")
-    assert server.OFFSET_NOT_UTF8 == ("This file's text is not valid UTF-8, so it cannot be read in parts."
-                                      " Ask without offset for Google's rendering.")
+    assert server.OFFSET_WITH_COMMENTS == ("offset and find work on a text file's own text, and includeComments gives"
+                                           " Google's rendering instead, so nothing was read. Ask without"
+                                           " includeComments, or without them.")
+    assert server.OFFSET_NOT_TEXT == ("This file is {mime_type}: offset and find are only for a text file (text/*,"
+                                      " JSON), so nothing was read. Ask without them.")
+    assert server.OFFSET_NOT_UTF8 == ("This file's text is not valid UTF-8, so it cannot be read in parts or searched."
+                                      " Ask without offset and find for Google's rendering.")
 
 
 def test_an_offset_with_comments_is_refused_before_anything_is_sent(served, fake):
@@ -536,6 +537,82 @@ def test_an_offset_into_text_that_is_not_utf8_is_refused(served, fake):
     fake.answers[RFC] = RENDERED_TEXT
     assert refusal("read_file_content", fileId=TEXT["id"], offset=1) == server.OFFSET_NOT_UTF8
     assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]           # and no rendering
+
+
+# ── Where a phrase is in a text ────────────────────────────────────────────────────────────────
+
+
+def test_a_phrase_is_found_in_a_long_text_and_read_on_from_there(served, fake):
+    fake.answers[MD] = details(mimeType="text/csv", fileSize=str(len(CSV)))
+    fake.answers[DL] = bytes_of(CSV)
+    text = served_text("read_file_content", fileId=TEXT["id"], find="\u00fcbersicht 1400")
+    got = json.loads(text)
+    assert list(got) == ["content_origin", "title", "link", "modifiedTime", "size", "found", "places", "replaceable"]
+    assert (got["found"], got["size"], got["modifiedTime"]) == (1, len(CSV), TEXT["modifiedTime"])
+    ((place),) = got["places"]
+    lines = [line.rsplit(";", 1)[0].split(" ")[-1] for line in place["text"].splitlines()]
+    assert lines == ["1398", "1399", "1400", "1401", "1402"] and place["offset"] == ROWS.index(place["text"])
+    assert TEXT["etag"] not in text and got["replaceable"] == NoToken.PLACES
+    # The details, the bytes, and the details again: which version this is from.
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT), details_call(TEXT)]
+    part = result_of("read_file_content", fileId=TEXT["id"], offset=place["offset"])
+    assert part["text"].startswith(place["text"])
+
+
+def test_a_phrase_in_a_short_text_gives_its_places_and_no_token(served, fake):
+    fake.answers[MD] = details()
+    fake.answers[DL] = bytes_of(NOTES)
+    word = NOTES.decode().split()[-1]
+    text = served_text("read_file_content", fileId=TEXT["id"], find=word)
+    assert json.loads(text)["found"] >= 1 and "text" not in json.loads(text) and TEXT["etag"] not in text
+    none = result_of("read_file_content", fileId=TEXT["id"], find="not in these notes")
+    assert (none["found"], none["places"]) == (0, []) and none["end"] == content.NOWHERE.format(where="")
+
+
+def test_a_phrase_in_a_text_that_changed_or_came_short_says_so(served, fake):
+    fake.answers[MD] = [details(), details(modifiedTime="2026-12-16T00:00:00Z")]
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("read_file_content", fileId=TEXT["id"], find="not in these notes")
+    assert got["more"] == content.CHANGED_DURING and got["modifiedTime"] == "2026-12-16T00:00:00Z"
+    fake.answers[MD] = details(fileSize=str(len(NOTES) + 1))
+    assert result_of("read_file_content", fileId=TEXT["id"], find="not in these notes")["more"] == content.NOT_THE_END
+
+
+def test_a_phrase_is_refused_where_there_is_no_text_of_its_own(served, fake):
+    assert refusal("read_file_content", fileId=TEXT["id"], includeComments=True, find="a") == server.OFFSET_WITH_COMMENTS
+    assert refusal("read_file_content", fileId=TEXT["id"], find=" \n ") == server.FIND_BLANK
+    assert refusal("read_file_content", fileId=TEXT["id"], heading="#") == server.HEADING_ALONE
+    for argument in ("find", "heading"):
+        given = {"fileId": TEXT["id"], "find": "a", argument: "a" * 201}
+        with pytest.raises(ToolError):
+            run(server.mcp.call_tool, name="read_file_content", arguments=given)
+        with pytest.raises(ValueError):
+            allowed("read_file_content", given)
+    assert fake.calls == []
+    fake.answers[MD] = PDF
+    assert refusal("read_file_content", fileId=PDF["id"], find="a") == server.OFFSET_NOT_TEXT.format(
+        mime_type="application/pdf")
+    assert fake.calls == [details_call(PDF)]
+    fake.answers[MD], fake.answers[DL] = details(fileSize="3"), bytes_of(b"\xff\xfe\x00")
+    assert refusal("read_file_content", fileId=TEXT["id"], find="a") == server.OFFSET_NOT_UTF8
+
+
+def test_a_search_google_asks_about_is_relayed_with_its_phrase(served, fake):
+    fake.answers[MD] = details()
+    fake.answers[DL] = [asks(DL, {"fileId": TEXT["id"]}), bytes_of(NOTES)]
+    word = NOTES.decode().split()[-1]
+    relayed = result_of("read_file_content", fileId=TEXT["id"], find=word, heading="#")
+    assert relayed["status"] == "needs_permission"
+    assert (relayed["arguments"]["find"], relayed["arguments"]["heading"]) == (word, "#")
+    got = json.loads(allowed(relayed["tool"], relayed["arguments"]))
+    assert got["found"] >= 1 and "heading" in got["places"][0]
+
+
+def test_a_title_of_any_length_leaves_room_for_a_place(served, fake):
+    fake.answers[MD] = details(title="\U0001f600" * 30_000, fileSize="5")
+    fake.answers[DL] = bytes_of(b"a b c")
+    text = served_text("read_file_content", fileId=TEXT["id"], find="b")
+    assert json.loads(text)["places"] == [{"offset": 0, "text": "a b c"}] and len(text.encode()) <= WHOLE_TEXT_LIMIT
 
 
 def test_a_negative_offset_is_refused_by_the_schema(served, fake):
@@ -986,7 +1063,7 @@ def test_on_the_cli_a_prompt_is_a_failed_run(served, fake, rig_of, handoff):
     rig = cli(rig_of)
     rig.plan(["write", ERR, NOT_FOUND], ["exit", 1])
     fake.answers[MD] = details()
-    assert refusal("download_file", fileId=TEXT["id"]) == NOT_FOUND
+    assert refusal("download_file", fileId=TEXT["id"]) == without_help(NOT_FOUND)
     assert len(rig.transfers()) == 1 and rig.stdins() == [""]
     assert fake.calls == [details_call(TEXT)] and published(handoff) == []
 
@@ -1426,7 +1503,7 @@ def test_on_the_cli_a_prompt_on_a_send_is_a_failed_run(served, fake, rig_of, cas
     rig = cli(rig_of)
     rig.plan(["write", ERR, NOT_FOUND], ["exit", 1])
     fake.answers[MD] = details(PDF, fileSize=str(len(PDF_BYTES)))
-    assert refusal("send_file_to_chat", fileId=PDF["id"]) == NOT_FOUND
+    assert refusal("send_file_to_chat", fileId=PDF["id"]) == without_help(NOT_FOUND)
     assert len(rig.transfers()) == 1 and rig.stdins() == [""] and fake.calls == [details_call(PDF)]
     assert casa.bodies == []
 

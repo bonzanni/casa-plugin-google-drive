@@ -126,8 +126,13 @@ def _size_digits(result) -> str | None:
     return size if isinstance(size, str) and size.isascii() and size.isdigit() else None
 
 
+# The help text the program prints after an error, from its first lines on. In JSON a line break is written as
+# an escape, so no text of Google's inside its answer can look like this.
+_HELP = re.compile(r"^Usage:\r?\n  gwscli .*", re.MULTILINE | re.DOTALL)
+
+
 def cli_words(run: CliRun) -> str:
-    """What a failed run said, from its standard error alone.
+    """What a failed run said, from its standard error alone, without the program's help text.
 
     Standard output is never passed on: it is where the program prints receipts, which hold a
     file's new token, whole or broken off."""
@@ -141,13 +146,13 @@ def cli_words(run: CliRun) -> str:
         pass                # no JSON, or JSON with a \u escape in it: the program's own text
     if run.stderr_cut and run.stderr.lstrip().startswith(("{", "[")):
         return ""           # JSON that was cut cannot be filtered
-    return _objects_without_tokens(run.stderr)
+    return _HELP.sub("", _objects_without_tokens(run.stderr))
 
 
 def _objects_without_tokens(text: str) -> str:
     """The text with every JSON object in it written again without its tokens.
 
-    The CLI prints Google's answer after its own error line and its usage text after that. From
+    The CLI prints Google's answer after its own error line and its help text after that. From
     an object that cannot be read, nothing is passed on: where it ends is not known. Nor from one
     with a `\\u` escape in it, nor what follows it."""
     kept, at = [], 0

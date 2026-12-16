@@ -38,7 +38,7 @@ from drive_shape import FOLDER, GOOGLE_DOC, METADATA_ARGS
 from file_bytes import (EMPTY_FILE_NEEDS_CLI, EMPTY_TEXT_NEEDS_CLI, FALLBACK_NOTE, FOLDER_HOLDS_NO_CONTENT,
                         GOOGLE_TYPE_NEEDS_CONVERSION, NOT_STAGED, TOOL_CALL_TEXT_DOWNLOAD_LIMIT,
                         TOOL_CALL_UPLOAD_LIMIT, UPLOAD_LIMIT_FILE, UPLOAD_LIMIT_TEXT)
-from helpers import FakeGoogleMcp, run
+from helpers import FakeGoogleMcp, run, without_help
 from outcomes import CHECK_LINE, TWIN_LINE, WRONG_TYPE, NotConfirmed, NotDone
 from test_file_bytes import ERR, OUT, Rig, flags, no_build, no_folder, standin, takes
 
@@ -1122,7 +1122,7 @@ def test_a_handoff_revision_carries_the_callers_token_on_both_routes(served, fak
         assert [argument for argument in arguments if argument.startswith("--etag")] == [f"--etag={A}"]
         assert flags(arguments)["fileId"] == TEXT["id"] and rig.starts() == [arguments] and sent(fake) == []
         assert said == (f"Not confirmed: Replacing the file's content. Google's file-transfer program said:"
-                        f" {CLI_STALE} {CHECK_LINE}")
+                        f" {without_help(CLI_STALE)} {CHECK_LINE}")
     else:
         fake.answers[REV] = GoogleToolError(STALE)
         said = not_confirmed(REV, **call)

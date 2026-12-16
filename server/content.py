@@ -4,6 +4,8 @@ A replacement token is a file's `etag`. It leaves the plugin in a result only th
 `text_result` and `result_with_token`, which write it last and only when the caller gives no
 reason against it; `without_tokens` takes it out of everything else (section 7.6 of the design)."""
 import json
+import re
+from bisect import bisect_right
 from enum import StrEnum
 
 # Bytes of the complete serialised result. The caller's transport is the Claude Code CLI, which
@@ -34,12 +36,25 @@ ADDITION_EMPTY = "The text to add is empty."
 MORE_TEXT = ("The text goes on: read_file_content with offset {offset} gives the next part. Every part must show the"
              " same modifiedTime and size; if one differs, the file changed, so read it again from offset 0.")
 PAST_THE_END = "The text has {length} characters, so there is nothing at this offset."
-NOT_THE_END = ("The bytes received do not match the size Drive reports, so the file may go on past this text."
+NOT_THE_END = ("The bytes received do not match the size Drive reports, or it reports none, so the file may go on"
+               " past this text."
                " Read it again.")
 CHANGED_DURING = ("The file changed while this part was read (its modifiedTime or size changed), so the part may"
                   " mix two versions. Read it again from offset 0.")
 UNCONFIRMED = ("Which version of the file this part comes from could not be checked after it was read. Read it"
                " again with the same offset.")
+
+# A phrase looked for in a text: how many places one result shows, and how much of the text around each.
+MOST_PLACES = 20
+LINES_AROUND = 2
+CHARACTERS_AROUND = 300
+LONGEST_PLACE = 1_200
+LONGEST_HEADING = 200
+MORE_PLACES = ("There are more places: read_file_content with the same find and offset {offset} gives the next. Every"
+               " result must show the same modifiedTime and size; if one differs, the file changed, so start again"
+               " from offset 0.")
+NOWHERE = ("The phrase was not found in the text{where}. Capitals are ignored and a line break counts as a space, but a"
+           " word broken over two lines is missed: try fewer words.")
 
 
 class NoToken(StrEnum):
@@ -51,6 +66,7 @@ class NoToken(StrEnum):
     SHORT = ("The number of bytes received differs from the size Drive reported, so this read cannot be the basis"
              " for replacing the file.")
     RENDERING = "This is Google's rendering of the file, not its content."
+    PLACES = "These are pieces of the text, so this search cannot be the basis for replacing the file."
     EXPORT = ("This is an export, not the file itself, so the file cannot be replaced with it. A Google Doc or Sheet"
               " is changed in place, with the Docs and Sheets tools.")
     OLD_REVISION = "This is an older revision, not the current file."
@@ -176,6 +192,81 @@ def text_result(base: dict, *, text: str, etag: str | None, why_not: NoToken | N
     # As much of the text as fits. The whole of it is no cut.
     text_shown = _longest(rest, len(rest) - 1, lambda piece: fits("text", piece))
     return _ended(cut("text", text_shown), None, NoToken.PARTIAL)
+
+
+def _pattern(words: str, blank: str) -> str:
+    """A pattern for `words` as they are, with `blank` for each run of white space. A backslash the text has before
+    a sign counts for nothing: Google Docs puts them in Markdown it saves (`\\[p\\.7\\]`)."""
+    # Never an optional backslash before a backslash: a row of them would match in countless ways.
+    return "".join(blank if piece.isspace() else re.escape(piece) if piece.isalnum() or piece == "\\"
+                   else r"\\?" + re.escape(piece) for piece in re.findall(r"\s+|[^\W_]+|.", words))
+
+
+def places_result(base: dict, *, text: str, phrase: str, heading: str = "", offset: int = 0, complete: bool = True,
+                  again: str | None = None) -> str:
+    """`base` without Google's tokens and the places from `offset` on where `phrase` is in the text, each with
+    the lines around it and the offset that piece starts at. Never a token: pieces are not the file.
+
+    With `heading`, each place also names the nearest line that starts with it, at or above the place. Capitals
+    make no difference, and any space or line break matches any other. A place inside a piece already shown is
+    counted and not shown again; one with so much white space in it that its piece ends first says where it ends.
+    `complete` and `again` are as in `text_result`."""
+    wanted = re.compile(_pattern(phrase.strip(), r"\s+"), re.IGNORECASE)
+    headings = [line.start() for line in re.finditer("^" + _pattern(heading, r"[^\S\r\n]+"), text,
+                                                     re.IGNORECASE | re.MULTILINE)] if heading else []
+    doubts = [again] if again else [] if complete else [NOT_THE_END]
+
+    def result(found: int, places: list[dict], next_offset: int | None) -> str:
+        shown = {**without_tokens(base), "found": found, "places": places}
+        if not found and not doubts:            # what did not arrive, or changed, may hold it
+            shown["end"] = NOWHERE.format(where=f" from offset {offset} on" if offset else "")
+        going_on = [MORE_PLACES.format(offset=next_offset)] if next_offset is not None and not again else []
+        if going_on or doubts:
+            shown["more"] = " ".join(going_on + doubts)
+        return _ended(shown, None, NoToken.PLACES)
+
+    def place(match: re.Match, start: int, end: int) -> dict:
+        above = bisect_right(headings, match.start())
+        at = headings[above - 1] if above else None
+        line = None if at is None else text[at:at + LONGEST_HEADING].split("\n")[0].rstrip()
+        return {"offset": start, **({"heading": line} if heading else {}), "text": text[start:end],
+                **({"phrase_ends_at": match.end()} if match.end() > end else {})}
+
+    found, places, shown_to, next_offset = 0, [], 0, None
+    for match in wanted.finditer(text, offset):
+        found += 1
+        if next_offset is not None or match.end() <= shown_to:
+            continue
+        start, end = _around(text, *match.span())
+        longer = [*places, place(match, start, end)]
+        # Weighed with the longest numbers the result can hold. One place always fits.
+        if places and (len(longer) > MOST_PLACES or _size(result(len(text), longer, len(text))) > WHOLE_TEXT_LIMIT):
+            next_offset = match.start()
+        else:
+            places, shown_to = longer, end
+    return result(found, places, next_offset)
+
+
+def _around(text: str, start: int, end: int) -> tuple[int, int]:
+    """Where the piece shown for a match starts and ends: its own lines and LINES_AROUND on each side, within
+    CHARACTERS_AROUND of the match and no longer than LONGEST_PLACE."""
+    first = low = max(0, start - CHARACTERS_AROUND)
+    at = start
+    for _ in range(LINES_AROUND + 1):
+        at = text.rfind("\n", low, at)
+        if at == -1:
+            first = low
+            break
+        first = at + 1
+    last = high = min(len(text), end + CHARACTERS_AROUND, first + LONGEST_PLACE)
+    at = end - 1
+    for _ in range(LINES_AROUND + 1):
+        at = text.find("\n", at + 1, high)
+        if at == -1:
+            last = high
+            break
+        last = at
+    return first, last
 
 
 def _longest(text: str, most: int, fits) -> str:

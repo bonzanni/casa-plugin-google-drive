@@ -15,6 +15,7 @@ import outcomes
 from cli_run import CliRun, Refused
 from drive_config import CONFIG
 from helpers import run as run_async
+from helpers import without_help
 from outcomes import MADE, SIZE, WRONG, NotConfirmed, NotDone, Outcome, Written, held_to, of_tool_call
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -226,8 +227,8 @@ def test_each_row_of_the_cli_table():
     assert outcomes.of_cli_run("create_file", cli("cli_create", reached=False), sent_bytes=7) == not_confirmed()
     # Another exit status, and the program's words on stderr.
     stale = cli("cli_stale_etag")
-    assert outcomes.of_cli_run("upload_file_revision", stale) == not_confirmed(stale.stderr, go_on=True,
-                                                                                said_by=PROGRAM)
+    assert outcomes.of_cli_run("upload_file_revision", stale) == not_confirmed(
+        without_help(stale.stderr), go_on=True, said_by=PROGRAM)
     reading = outcomes.of_cli_run("create_file", cli(exit_code=1, stderr="reading input"))
     assert reading == not_confirmed("reading input", go_on=True, said_by=PROGRAM)
     with pytest.raises(NotConfirmed) as raised:
@@ -507,7 +508,7 @@ def test_a_stale_token_reads_not_confirmed_with_googles_words():
 
     by_cli = outcomes.of_cli_run("upload_file_revision", cli("cli_stale_etag"))
     assert by_cli.outcome is Outcome.NOT_CONFIRMED and by_cli.go_on is True and by_cli.said_by == PROGRAM
-    assert by_cli.words == load("cli_stale_etag")["stderr"] and f'"message": "{STALE}"' in by_cli.words
+    assert by_cli.words == without_help(load("cli_stale_etag")["stderr"]) and f'"message": "{STALE}"' in by_cli.words
     with pytest.raises(NotConfirmed) as raised:
         outcomes.raise_unless_done(by_cli, what="Replacing Notes.md")
     assert str(raised.value) == (f"Not confirmed: Replacing Notes.md. Google's file-transfer program said: "
@@ -551,7 +552,7 @@ def test_the_words_of_a_failed_run():
     # Plain text as it came, cut or not.
     assert outcomes.cli_words(cli(exit_code=1, stderr="reading input\n")) == "reading input\n"
     kept = load("cli_stale_etag")["stderr"]
-    assert outcomes.cli_words(cli(exit_code=1, stderr=kept[:700], stderr_cut=True)) == kept[:700]
+    assert outcomes.cli_words(cli(exit_code=1, stderr=kept[:700], stderr_cut=True)) == without_help(kept)
     # JSON without its tokens, at any depth.
     printed = json.dumps({"error": {"message": "No.", "etag": SENTINEL, "files": [{"fileEtag": SENTINEL, "id": "a"}]}})
     assert outcomes.cli_words(cli(exit_code=1, stderr=printed)) == json.dumps(
@@ -573,6 +574,24 @@ def test_the_words_of_a_failed_run():
     # The same token in JSON Python does read through is taken out, and the rest is passed on.
     shallow = "[" * 50 + json.dumps({"etag": SENTINEL, "message": "No."}) + "]" * 50
     assert outcomes.cli_words(cli(exit_code=1, stderr=shallow)) == "[" * 50 + '{"message": "No."}' + "]" * 50
+
+
+def test_the_programs_help_text_is_left_out_and_nothing_else():
+    for name in ("cli_stale_etag", "cli_not_found"):
+        words = outcomes.cli_words(cli(name))
+        assert words.endswith("}\n") and "gwscli" not in words and "Available Commands" not in words
+        assert json.loads(words[words.index("{"):])["error"]["message"]
+        assert len(words) < len(load(name)["stderr"]) / 5
+    line, usage = "Error: required flag(s) \"fileId\" not set\n", "Usage:\n  gwscli drive copy_file [flags]\n\nFlags:\n"
+    assert outcomes.cli_words(cli(exit_code=1, stderr=line + usage)) == line
+    assert outcomes.cli_words(cli(exit_code=1, stderr=line + usage.replace("\n", "\r\n"))) == line
+    # Google's own words may hold the same word: in its answer, or at the start of a line of plain text.
+    for said in (ERROR_LINE + json.dumps({"error": {"message": "Usage:\n  gwscli is what it says"}}, indent=2) + "\n",
+                 "Error: refused\nUsage: 100 % of the quota\nTry tomorrow.\n", "Error: refused\nUsage:\n  too high\n"):
+        assert outcomes.cli_words(cli(exit_code=1, stderr=said)) == said
+        assert outcomes.cli_words(cli(exit_code=1, stderr=said + usage)) == said
+    # Help alone says nothing about why.
+    assert outcomes.of_cli_run("upload_file_revision", cli(exit_code=1, stderr=usage)) == not_confirmed()
 
 
 def test_a_stderr_of_blanks_is_nothing_usable():
@@ -705,10 +724,10 @@ def test_a_token_in_the_programs_error_body_never_reaches_the_words():
     stderr = with_tokens_in_its_body(recorded)
     assert stderr.count(SENTINEL) == 2 and json.loads(stderr[stderr.index("{"):stderr.index("Usage:")])
     run = cli(exit_code=1, stderr=stderr)
-    # The status line, Google's answer without the two tokens, and the program's usage text: as recorded.
-    assert outcomes.cli_words(run) == recorded
+    # The status line and Google's answer without the two tokens: as recorded.
+    assert outcomes.cli_words(run) == without_help(recorded)
     written = outcomes.of_cli_run("upload_file_revision", run)
-    assert written == not_confirmed(recorded, go_on=True, said_by=PROGRAM)
+    assert written == not_confirmed(without_help(recorded), go_on=True, said_by=PROGRAM)
     with pytest.raises(NotConfirmed) as raised:
         outcomes.raise_unless_done(written, what="Replacing Notes.md", twin_risk=True)
     assert SENTINEL not in str(raised.value) and STALE in str(raised.value)
@@ -768,7 +787,8 @@ def test_a_token_in_the_error_body_of_a_real_run_never_reaches_the_words(tmp_pat
     recorded = load("cli_stale_etag")["stderr"]
     runs = {
         "one line": ([["write", ERR, ERROR_LINE + body + "\n"], ["exit", 1]], False, ERROR_LINE + filtered + "\n"),
-        "recorded": ([["write", ERR, with_tokens_in_its_body(recorded)], ["exit", 1]], False, recorded),
+        "recorded": ([["write", ERR, with_tokens_in_its_body(recorded)], ["exit", 1]], False,
+                     without_help(recorded)),
         "broken off": ([["write", ERR, ERROR_LINE + body[:-9]], ["exit", 1]], False, ERROR_LINE),
         "cut at the cap": ([["write", ERR, ERROR_LINE + body[:-2]], ["fill", ERR, 70_000], ["exit", 1]], True,
                            ERROR_LINE),
@@ -859,7 +879,7 @@ def test_a_token_echoed_with_one_escaped_character_never_reaches_the_words(tmp_p
         printed = as_printed(message.format(token))
         run = launched(tmp_path / f"as it is {messages.index(message)}", [["write", ERR, printed], ["exit", 1]],
                        "upload_file_revision")
-        assert outcomes.cli_words(run) == as_printed(message.format("<Google access token>"))
+        assert outcomes.cli_words(run) == without_help(as_printed(message.format("<Google access token>")))
 
 
 def test_googles_words_with_quotes_and_line_breaks_are_kept_without_the_tokens(tmp_path):
@@ -876,7 +896,7 @@ def test_googles_words_with_quotes_and_line_breaks_are_kept_without_the_tokens(t
     run = launched(tmp_path / "run", [["write", ERR, DOWNLOAD_LINE + body + USAGE], ["exit", 1]], "upload_file_revision")
     assert (run.reached, run.exit_code, run.stderr, run.stderr_cut) == (True, 1, DOWNLOAD_LINE + body + USAGE, False)
     written = outcomes.of_cli_run("upload_file_revision", run)
-    assert written == not_confirmed(DOWNLOAD_LINE + kept + USAGE, go_on=True, said_by=PROGRAM)
+    assert written == not_confirmed(DOWNLOAD_LINE + kept, go_on=True, said_by=PROGRAM)
     with pytest.raises(NotConfirmed) as raised:
         outcomes.raise_unless_done(written, what="Replacing Notes.md")
     assert 'File \\"Notes.md\\" was not found.\\nLook in the folder it was in.' in str(raised.value)
@@ -899,7 +919,7 @@ def test_an_error_body_with_the_other_escapes_is_written_again_without_its_token
         }
         for where, (body, kept) in bodies.items():
             run = cli(exit_code=1, stderr=ERROR_LINE + body + "\n" + USAGE, stderr_cut=stderr_cut)
-            words = ERROR_LINE + json.dumps(kept, indent=2) + "\n" + USAGE
+            words = ERROR_LINE + json.dumps(kept, indent=2) + "\n"
             assert outcomes.cli_words(run) == words, (where, spelled)
             assert outcomes.of_cli_run("upload_file_revision", run) == not_confirmed(words, go_on=True, said_by=PROGRAM)
             assert SENTINEL not in words
@@ -963,8 +983,8 @@ def test_the_recorded_error_bodies_have_no_backslash_and_are_passed_on_as_record
         recorded = load(name)["stderr"]
         assert "\\" not in recorded[recorded.index("{"):recorded.index("Usage:")] and "Usage:" in recorded
         run = cli(name)
-        assert outcomes.cli_words(run) == recorded and outcomes.cli_status(run) == status
-        assert outcomes.of_cli_run(write, run) == not_confirmed(recorded, go_on=True, said_by=PROGRAM)
+        assert outcomes.cli_words(run) == without_help(recorded) and outcomes.cli_status(run) == status
+        assert outcomes.of_cli_run(write, run) == not_confirmed(without_help(recorded), go_on=True, said_by=PROGRAM)
     # JSON that is the whole of what was printed, without a backslash: written again without its tokens.
     printed = json.dumps({"error": {"message": "No.", "etag": SENTINEL}})
     assert outcomes.cli_words(cli(exit_code=1, stderr=printed)) == json.dumps({"error": {"message": "No."}})
