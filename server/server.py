@@ -9,9 +9,10 @@ import secrets
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic
 from typing import Annotated, Callable, Literal, NamedTuple
 
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, WrapValidator
+from pydantic import ConfigDict, Field, SkipValidation, TypeAdapter, ValidationError, WrapValidator
 from pydantic_core import ArgsKwargs
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -33,7 +34,7 @@ from content import NoToken
 from drive_config import CONFIG, SERVICES
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
 from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
-                        TextTooLarge, check_start)
+                        TextTooLarge, TransferUnavailable, check_start)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 from outcomes import NotDone, Outcome, Written
 
@@ -537,10 +538,16 @@ class _Fetched(NamedTuple):
     extension: str          # an export's, for the file's name; "" otherwise
 
 
-async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", *, confirm: str) -> _Fetched:
+async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", *,
+                   confirm: str, own_only: bool = False) -> _Fetched:
     """A file's details and then its bytes, as download_file takes them, checked so that nothing is handed
     over that may be short or too large (guard 5). Raises `_TooBig` for the size."""
     facts = await _facts(fileId, confirm=confirm)
+    if own_only and drive_shape.is_google_file(facts.mime_type.lower()):
+        if drive_shape.is_folder(facts.mime_type.lower()):
+            raise ValueError("A folder has no file bytes to checksum.")
+        raise ValueError("A Google file has no file bytes to checksum, but download_file with exportMimeType"
+                         " gives the sha256 of the export.")
     # Google ignores an export type for a file that is not its own, so such a file arrives as it is.
     export, extension = exportMimeType if drive_shape.is_google_file(facts.mime_type) else "", ""
     if facts.mime_type in EXPORTS:                  # a Google Doc or Sheet is always an export
@@ -561,12 +568,12 @@ async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", 
     except DownloadFailed as failed:
         if str(failed):
             raise
-        raise ValueError(DOWNLOAD_QUIET) from None
+        raise TransferUnavailable(DOWNLOAD_QUIET) from None
     # What arrived, before anything is handed over: no larger than the folder takes, and for the current
     # version in its own format as many bytes as Drive reports (guard 5).
     if len(got.data) > casa_handoff.MAX_FILE_BYTES:
         raise _TooBig(len(got.data), facts.link)
-    if own and facts.size is not None and len(got.data) != facts.size:
+    if own and not content.is_whole(got.data, facts.size):
         raise ValueError(SHORT_TEXT.format(expected=facts.size, received=len(got.data)))
     return _Fetched(facts, got, own, extension)
 
@@ -679,6 +686,62 @@ async def download_file(
                                                      " version.")] = "") -> str:
     """Put a Drive file in Casa's handoff folder: returns handoff_path, filename, size, sha256 and the file's link. A Google Doc or Sheet is always an export. The current version of any other file, in its own format, also gets an etag, the replacement token upload_file_revision takes. At most 25,000,000 bytes. If Google asks the user first, the result says how: allow_reading."""
     return await _read_or_relay("download_file", _given(locals()))
+
+
+CHECKSUM_ASKS = ("Google asks the user before the assistant reads this file, so it was not read. download_file gets"
+                 " it, with its sha256, once the user allows the read (allow_reading).")
+CHECKSUM_TOO_BIG = "This file is more than 25,000,000 bytes, the most this plugin downloads, so it was not checked."
+
+
+async def _checksum(file_id: str) -> dict:
+    """One file's checksum: of its own bytes as download_file takes them, received whole, and kept nowhere."""
+    facts, got, _, _ = await _fetched(file_id, confirm="none", own_only=True)
+    return {"status": "checked", "sha256": hashlib.sha256(got.data).hexdigest(), "size": len(got.data),
+            "title": facts.title, "mimeType": facts.mime_type, "modifiedTime": facts.modified}
+
+
+# Keep strings in the served schema, but let the batch refusal name the position of a non-string.
+@_tool
+async def get_file_checksums(
+        fileIds: Annotated[list[SkipValidation[str]], Field(description=(
+            "One to 20 distinct Drive file IDs, in the order to check them."))]) -> str:
+    """Get the SHA-256 of up to 20 Drive files in order. Each current file is downloaded in its own format to compute the checksum, taking a few seconds per file. Nothing is kept or handed over. A Google Doc or Sheet has no checksum of its own. Each checked file gives its sha256 and size in bytes. An unavailable file has a message saying why it could not be checked. Files marked not attempted come after a failure that would affect the next file too, or after 40 seconds have passed. Call again with those IDs when time runs out."""
+    started = monotonic()
+    with _nothing_sent():
+        if not 1 <= len(fileIds) <= 20:
+            _refuse(f"get_file_checksums takes 1 to 20 file IDs, and this call has {len(fileIds)}.")
+        seen = set()
+        for at, file_id in enumerate(fileIds, 1):
+            if not isinstance(file_id, str) or not file_id.strip():
+                _refuse(f"Item {at} must be a non-empty text file ID.")
+            if file_id in seen:
+                _refuse(f"Item {at} repeats a file ID.")
+            seen.add(file_id)
+    _signin.require()
+    files, stopped, more = [], False, {}
+    for file_id in fileIds:
+        if not stopped and files and monotonic() - started > 40:
+            stopped = True
+            more = {"more": "Time ran out for this call, so call again with the files marked not attempted."}
+        if stopped:
+            files.append({"fileId": file_id, "status": "not attempted"})
+            continue
+        try:
+            item = await _checksum(file_id)
+        except ConfirmationRequired:
+            item = {"status": "unavailable", "message": CHECKSUM_ASKS}
+        except _TooBig:
+            item = {"status": "unavailable", "message": CHECKSUM_TOO_BIG}
+        except Exception as error:
+            if isinstance(error, DownloadFailed) or type(error) is ValueError:
+                message, stopped = str(error), isinstance(error, TransferUnavailable)
+            else:
+                failure = outcomes.of_tool_call("download_file", error=error)
+                message, stopped = failure.words, not failure.go_on
+            item = {"status": "unavailable", "message": message or DOWNLOAD_QUIET}
+        files.append({"fileId": file_id, **item})
+    checked = sum(item["status"] == "checked" for item in files)
+    return _ok(_marked({"files": files, "checked": checked, "stopped": stopped, **more}))
 
 
 @_tool

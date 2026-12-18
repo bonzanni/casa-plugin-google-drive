@@ -24,7 +24,8 @@ import anyio
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
-from casa_google_signin import ConfirmationRequired, GoogleUnavailable, NotConnected
+from casa_google_signin import (ConfirmationRequired, GoogleQuotaExceeded, GoogleSignInNeeded, GoogleToolError,
+                                GoogleUnavailable, NotConnected)
 
 import casa_handoff
 import cli_run
@@ -713,6 +714,119 @@ def test_a_text_file_at_the_tool_calls_limit_is_read(served, fake):
     fake.answers[DL] = bytes_of(b"a" * TOOL_CALL_TEXT_DOWNLOAD_LIMIT)
     assert result_of("read_file_content", fileId=TEXT["id"])["replaceable"] == NoToken.PARTIAL.value
     assert [call[0] for call in fake.calls] == [MD, DL, MD]     # cut: its version is read again after the bytes
+
+
+# ── Checksums ─────────────────────────────────────────────────────────────────────────────────
+
+def checked(meta, data):
+    return {"fileId": meta["id"], "status": "checked", "sha256": hashlib.sha256(data).hexdigest(),
+            "size": len(data), "title": meta["title"], "mimeType": meta["mimeType"],
+            "modifiedTime": meta["modifiedTime"]}
+
+
+def test_checksums_are_of_each_files_own_bytes_in_order_and_nothing_is_handed_over(served, fake, rig_of, handoff,
+                                                                                  leak_guard):
+    rig = cli(rig_of)
+    data = [NOTES, b"\x00\xff", b""]
+    metas = [details(id=name, title=name, fileSize=str(len(body)), etag="ETAG-OF-VERSION-A")
+             for name, body in zip(["c", "a", "b"], data)]
+    rig.plan(["on", "--fileId=c", serves(data[0]), [["on", "--fileId=a", serves(data[1]), serves(data[2])]]])
+    fake.answers[MD] = metas.copy()
+    text = served_text("get_file_checksums", fileIds=["c", "a", "b"])
+    assert json.loads(text) == {"content_origin": server.THIRD_PARTY, "checked": 3, "stopped": False,
+                                "files": [checked(meta, body) for meta, body in zip(metas, data)]}
+    assert fake.calls == [details_call(meta) for meta in metas]
+    assert [flags(call)["fileId"] for call in rig.transfers()] == ["c", "a", "b"]
+    assert all(not {"revisionId", "exportMimeType"} & flags(call).keys() for call in rig.transfers())
+    assert rig.stdins() == ["", "", ""] and published(handoff) == []
+    assert "etag" not in text and "ETAG-OF-VERSION-A" not in text
+    assert all(flags(call)["oauth_token"] not in text for call in rig.transfers())
+    leak_guard.check(text)
+
+
+NO_GOOGLE_BYTES = ("A Google file has no file bytes to checksum, but download_file with exportMimeType gives the"
+                   " sha256 of the export.")
+ASK_FIRST = ("Google asks the user before the assistant reads this file, so it was not read. download_file gets it,"
+             " with its sha256, once the user allows the read (allow_reading).")
+
+
+@pytest.mark.parametrize("meta, answer, message", [
+    (DOC, None, NO_GOOGLE_BYTES),
+    (SHEET, None, NO_GOOGLE_BYTES),
+    (details(mimeType=SLIDES), None, NO_GOOGLE_BYTES),
+    (details(mimeType=server.FOLDER), None, "A folder has no file bytes to checksum."),
+    (details(fileSize=str(MAX + 1)), None,
+     "This file is more than 25,000,000 bytes, the most this plugin downloads, so it was not checked."),
+    (details(fileSize=None), None, server.NO_SIZE.format(link=TEXT["viewUrl"])),
+    (asks(MD, {"fileId": "first"}), None, ASK_FIRST),
+    (TEXT, asks(DL, {"fileId": "first"}), ASK_FIRST),
+    (TEXT, bytes_of(OLD), server.SHORT_TEXT.format(expected=43, received=35)),
+    (GoogleToolError("File not found."), None, "File not found."),
+    (TEXT, GoogleToolError("File too large."), "File too large. " + FALLBACK),
+    (TEXT, {}, file_bytes.NO_CONTENT + " " + FALLBACK),
+])
+def test_an_unavailable_checksum_does_not_prevent_checking_the_next_file(served, fake, handoff, meta, answer, message):
+    first = details(id="first")
+    fake.answers[MD] = [details(meta, id="first") if isinstance(meta, dict) else meta, TEXT]
+    fake.answers[DL] = ([answer] if answer is not None else []) + [bytes_of(NOTES)]
+    got = result_of("get_file_checksums", fileIds=["first", TEXT["id"]])
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": 1, "stopped": False,
+                   "files": [{"fileId": "first", "status": "unavailable", "message": message}, checked(TEXT, NOTES)]}
+    assert fake.calls == [details_call(first), *([bytes_call(first)] if answer is not None else []),
+                          details_call(TEXT), bytes_call(TEXT)]
+    assert published(handoff) == []
+
+
+@pytest.mark.parametrize("error", [GoogleSignInNeeded("Sign in again."), GoogleUnavailable("Google did not answer."),
+                                   GoogleQuotaExceeded("Too many requests.")])
+def test_a_failure_the_next_file_would_meet_stops_the_checks(served, fake, error):
+    fake.answers[MD] = TEXT
+    fake.answers[DL] = error
+    got = result_of("get_file_checksums", fileIds=[TEXT["id"], "b", "c"])
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": 0, "stopped": True,
+                   "files": [{"fileId": TEXT["id"], "status": "unavailable", "message": str(error)},
+                             {"fileId": "b", "status": "not attempted"}, {"fileId": "c", "status": "not attempted"}]}
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]
+
+
+@pytest.mark.parametrize("status", [404, 429, 503, None])
+def test_the_programs_error_is_passed_on_and_only_a_file_error_lets_checks_continue(served, fake, rig_of, status):
+    rig = cli(rig_of)
+    words = NOT_FOUND.replace("status 404", f"status {status}") if status else ""
+    rig.plan(["on", "--fileId=a", [["write", ERR, words], ["exit", 1]], serves(NOTES)])
+    fake.answers[MD] = [details(id="a"), TEXT]
+    got = result_of("get_file_checksums", fileIds=["a", TEXT["id"]])
+    again = status == 404
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": int(again), "stopped": not again,
+                   "files": [{"fileId": "a", "status": "unavailable",
+                              "message": without_help(words) if words else server.DOWNLOAD_QUIET},
+                             checked(TEXT, NOTES) if again else {"fileId": TEXT["id"], "status": "not attempted"}]}
+    assert fake.calls == [details_call(details(id="a"))] + ([details_call(TEXT)] if again else [])
+    assert rig.stdins() == (["", ""] if again else [""])
+
+
+def test_after_forty_seconds_the_remaining_files_are_not_attempted(served, fake, monkeypatch):
+    monkeypatch.setattr(server, "monotonic", iter([100, 140.01]).__next__)
+    fake.answers[MD] = TEXT
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("get_file_checksums", fileIds=[TEXT["id"], "b", "c"])
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": 1, "stopped": True,
+                   "more": "Time ran out for this call, so call again with the files marked not attempted.",
+                   "files": [checked(TEXT, NOTES), {"fileId": "b", "status": "not attempted"},
+                             {"fileId": "c", "status": "not attempted"}]}
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]
+
+
+@pytest.mark.parametrize("ids, reason", [
+    ([], "get_file_checksums takes 1 to 20 file IDs, and this call has 0."),
+    (["a"] * 21, "get_file_checksums takes 1 to 20 file IDs, and this call has 21."),
+    (["a", ""], "Item 2 must be a non-empty text file ID."),
+    (["a", 123], "Item 2 must be a non-empty text file ID."),
+    (["a", "b", "a"], "Item 3 repeats a file ID."),
+])
+def test_bad_file_ids_refuse_the_whole_call_before_any_read(served, fake, ids, reason):
+    assert refusal("get_file_checksums", fileIds=ids) == "Not done: " + reason
+    assert fake.calls == []
 
 
 # ── Downloads ──────────────────────────────────────────────────────────────────────────────────

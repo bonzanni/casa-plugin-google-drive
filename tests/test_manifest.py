@@ -22,7 +22,7 @@ PROTECTED = DRIVE_PROTECTED | SHEETS_PROTECTED | DOCS_PROTECTED
 # The tools that only read, allow_reading (design 7.1, 7.5) and describe_edits.
 DRIVE_READ = {"search_files", "list_recent_files", "get_file_metadata", "get_file_permissions", "list_file_revisions",
               "list_shared_drives", "get_shared_drive_metadata", "get_folder_tree", "read_file_content",
-              "download_file", "send_file_to_chat", "allow_reading", "describe_edits"}
+              "download_file", "get_file_checksums", "send_file_to_chat", "allow_reading", "describe_edits"}
 SHEETS_READ = {"get_values", "get_spreadsheet"}
 DOCS_READ = {"read_doc"}
 READ = DRIVE_READ | SHEETS_READ | DOCS_READ
@@ -48,7 +48,7 @@ def _protected() -> list[str]:
 
 def test_the_manifest_is_google_drives():
     manifest = _manifest()
-    assert (manifest["name"], manifest["version"]) == ("google-drive", "0.6.0")
+    assert (manifest["name"], manifest["version"]) == ("google-drive", "0.7.0")
     casa = manifest["casa"]
     assert casa["callbacks"] == [{"name": "oauth"}]
     # The names the sign-in library tells the user and Casa about (pinned in test_signin_config_drive.py).
