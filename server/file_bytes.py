@@ -73,6 +73,9 @@ _CHANGED = CliRun(started=False, exit_code=None, stdout="", stderr="", stdout_cu
                   timed_out=False, reached=False, not_started="changed")
 
 
+OTHER_FILE = "Google's answer to the download named another file, so its bytes were not used."
+
+
 class DownloadFailed(ValueError):
     """The download did not come, by the route that was taken; nothing is tried another way."""
 
@@ -272,6 +275,8 @@ class FileBytes:
     async def _call_download(self, facts: FileFacts, export_mime: str, confirm: str) -> bytes:
         arguments = {"fileId": facts.id, **({"exportMimeType": export_mime} if export_mime else {})}
         answer = content.as_data(await self._google.call("download_file_content", arguments, confirm=confirm))
+        if isinstance(answer, dict) and answer.get("id", facts.id) != facts.id:     # as the details are held to it
+            raise DownloadFailed(OTHER_FILE)
         try:
             return base64.b64decode(answer["content"], validate=True)
         except (KeyError, TypeError, binascii.Error):

@@ -7,8 +7,8 @@ DRIVE_TOOLS = {
     "setup_google_drive", "google_drive_auth_collect", "erase_google_drive", "erase_google_drive_data",
     "search_files", "list_recent_files", "get_file_metadata", "get_file_permissions", "list_file_revisions",
     "list_shared_drives", "get_shared_drive_metadata", "get_folder_tree", "read_file_content", "download_file",
-    "send_file_to_chat", "create_file", "upload_file_revision", "edit_text_file", "update_file", "update_files",
-    "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits",
+    "get_file_checksums", "send_file_to_chat", "create_file", "upload_file_revision", "edit_text_file", "update_file",
+    "update_files", "copy_file", "trash_file", "share_file", "share_file_by_link", "allow_reading", "describe_edits",
     "add_comment_reply", "resolve_comment_thread"}
 SHEETS_TOOLS = {"get_values", "get_spreadsheet", "update_values", "append_values", "update_formulas",
                 "insert_dimension", "batch_clear_values", "copy_sheet_to_another_spreadsheet", "update_spreadsheet",

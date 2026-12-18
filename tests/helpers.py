@@ -10,6 +10,9 @@ def run(fn, /, **kwargs):
     return anyio.run(functools.partial(fn, **kwargs))
 
 
+ASKED = "<the file asked for>"      # an answer's `id` that the fake fills in from the call
+
+
 class FakeGoogleMcp:
     """Google's MCP server of one service (Drive, Sheets or Docs), as `GoogleMcp.call` answers.
 
@@ -35,6 +38,8 @@ class FakeGoogleMcp:
             answer = answer.pop(0)
         if isinstance(answer, BaseException):
             raise answer
+        if isinstance(answer, dict) and answer.get("id") == ASKED:
+            answer = {**answer, "id": arguments["fileId"]}      # as Google names the file it was asked for
         return answer
 
 

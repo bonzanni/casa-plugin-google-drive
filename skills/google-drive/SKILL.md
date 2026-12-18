@@ -45,6 +45,9 @@ said about the connection. An update does not by itself end a sign-in.
   With `heading` (how headings or page marks start in that file) each place names the one it is under.
   `search_files` only says which file may hold them. `download_file` puts the whole file in the handoff folder with its
   `etag`. A move changes the `etag` too, so read again after one.
+  Use `get_file_checksums` to tell whether a Drive file matches another byte for byte or matches a
+  known `sha256`. `download_file` and `create_file` already give a `sha256` for the file they move.
+  Neither `search_files` nor `get_file_metadata` gives a checksum.
 - **A locked file** shows `readOnly` true in `get_file_metadata`, often with a reason; its `canEdit`
   can still be true. Google refuses to rename it or change its content, and may call that a missing
   permission. So when Google refuses a change, look at `readOnly` before you tell the user they have no

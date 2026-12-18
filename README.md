@@ -88,6 +88,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `search_files`, `list_recent_files`, `get_folder_tree` | Find files and folders |
 | `get_file_metadata`, `get_file_permissions`, `list_file_revisions`, `list_shared_drives`, `get_shared_drive_metadata` | Details, who has access, versions, shared drives |
 | `read_file_content` | A text file's own text, or where a phrase is in it; Google's rendering of anything else |
+| `get_file_checksums` | The SHA-256 of up to 20 files as they are in Drive, without handing them over |
 | `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
 | `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, lock, unlock, copy, bin (up to 50 changes in one `update_files`) |
@@ -120,6 +121,7 @@ A profile narrows the tools, not the files: there is one sign-in, and it covers 
 Measured against Google's servers on a Workspace account, Drive on 2026-12-12, Sheets and Docs on 2026-12-15, or set by the plugin or Casa:
 
 - **Reading** returns the first 80 pages of a PDF and does not say when it stopped; search does not find words beyond them. Scans and photos are read by OCR, with errors. HEIC cannot be read. `read_file_content` gives a Google Sheet as a description with sample data; its cells come with `get_values`.
+- **Checksums**: Google gives none, so `get_file_checksums` downloads each file to compute it: up to 20 files a call, each at most 25,000,000 bytes, and no new file is started after 40 seconds or after three files in a row that could not be read. A Google Doc or Sheet has no file bytes to checksum.
 - **Sizes**: 25,000,000 bytes per file through Casa's handoff folder; 25 MiB went up and down through the CLI in 3 to 5 seconds. Through the tool call, 7 MiB went up and 7.4 MiB was refused; 10 MiB came down and 25 MiB was refused. The chat takes at most 20 MB, less for some kinds. A long text file is read in parts, or searched for a phrase.
 - **Search** pages cleanly only when ordered by `modifiedTime`; in the default order pages repeat. Google leaves out files it rules ineligible for AI. Search results, the recent files and a file's details come without a snippet of the file's text unless the call asks for one (`snippetVerbosity`, or `excludeContentSnippets` false).
 - No new comment except on a Sheet's cell (replies and resolving are possible), no suggestions (tracked changes) in a Google Doc, no restore from the bin, no permanent delete, no unsharing.
