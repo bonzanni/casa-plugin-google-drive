@@ -73,6 +73,9 @@ said about the connection. An update does not by itself end a sign-in.
 - **Search** leaves out files Google rules ineligible for AI. Only `search_files` ordered by
   `modifiedTime` pages; `list_recent_files` gives one page, so to go through more use `search_files`
   with `orderBy` "modifiedTime desc". `get_folder_tree` gives folders only.
+  `search_files`, `list_recent_files` and `get_file_metadata` give no snippet of a file's text unless
+  you ask: pass `snippetVerbosity` (for example "BRIEF"), or `excludeContentSnippets` false. Ask when
+  you need the text to tell which result is the right one.
 - **Comments** in Google Docs, Sheets and Slides come with `read_file_content` and `includeComments`,
   each thread with its `commentId`; a comment on another kind of file is for the user to answer in Drive.
   `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; both ask the
