@@ -1512,6 +1512,8 @@ def test_a_batch_locks_and_unlocks_files_alongside_other_changes(served, fake):
     got = json.loads(text_of("update_files", items=items))
     assert fake.calls == [("update_file", item, "once") for item in
                           (*items[:-1], dict(fileId="1file6", readOnly=True))]
+    # As JSON booleans: in Python 1 == True, so the equality above would not tell.
+    assert [type(arguments["readOnly"]) for _, arguments, _ in fake.calls[1:]] == [bool] * 5
     assert got == {"content_origin": server.THIRD_PARTY,
                    "items": [{"fileId": item["fileId"], "status": "done"} for item in items],
                    "done": 6, "stopped": False}
