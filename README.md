@@ -90,7 +90,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `read_file_content` | A text file's own text, or where a phrase is in it; Google's rendering of anything else |
 | `download_file`, `send_file_to_chat` | A file to the handoff folder, or to your chat |
 | `create_file`, `upload_file_revision`, `edit_text_file` | New files and folders; new content |
-| `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, copy, bin (up to 50 changes in one `update_files`) |
+| `update_file`, `update_files`, `copy_file`, `trash_file` | Rename, move, lock, unlock, copy, bin (up to 50 changes in one `update_files`) |
 | `get_values`, `get_spreadsheet` | A Google Sheet's cells as they show; its tabs, or what each cell holds |
 | `update_values`, `append_values`, `update_formulas` | Write values, add rows, write formulas in a Sheet |
 | `insert_dimension`, `batch_clear_values`, `copy_sheet_to_another_spreadsheet`, `update_spreadsheet` | Insert rows or columns, clear cells, copy a tab; a Sheet's structure and looks |

@@ -1503,6 +1503,36 @@ def test_a_batch_item_sends_its_changes_and_no_token(served, fake):
     assert sent(fake) == [("update_file", item, "once") for item in as_sent]
 
 
+def test_a_batch_locks_and_unlocks_files_alongside_other_changes(served, fake):
+    fake.answers["update_file"] = {key: UPDATED[key] for key in UPDATED if key != "parentId"}
+    items = [*batch(1), dict(fileId="1file2", readOnly=True),
+             dict(fileId="1file3", readOnly=True, readOnlyReason=" Signed "),
+             dict(fileId="1file4", readOnly=False), dict(fileId="1file5", title="Other.md", readOnly=True),
+             dict(fileId="1file6", readOnly=True, readOnlyReason="")]
+    got = json.loads(text_of("update_files", items=items))
+    assert fake.calls == [("update_file", item, "once") for item in
+                          (*items[:-1], dict(fileId="1file6", readOnly=True))]
+    # As JSON booleans: in Python 1 == True, so the equality above would not tell.
+    assert [type(arguments["readOnly"]) for _, arguments, _ in fake.calls[1:]] == [bool] * 5
+    assert got == {"content_origin": server.THIRD_PARTY,
+                   "items": [{"fileId": item["fileId"], "status": "done"} for item in items],
+                   "done": 6, "stopped": False}
+
+
+@pytest.mark.parametrize("changes", [
+    dict(readOnly="true"), dict(readOnly=1), dict(readOnlyReason="Signed"),
+    dict(readOnly=False, readOnlyReason="Signed"), dict(readOnly=True, readOnlyReason=7),
+    dict(readOnly=False, readOnlyReason=""),
+])
+def test_a_bad_lock_or_unlock_stops_the_batch_before_the_first_call(served, fake, changes):
+    items = [*batch(1), dict(fileId="1file2", **changes)]
+    assert not_done("update_files", items=items) == (
+        "Not done: Item 2 is not a change update_files makes: an item is a fileId with at least one of title,"
+        " description, parentId (each a text) and readOnly (true or false), and nothing else but a"
+        " readOnlyReason (a text) next to readOnly true.")
+    assert fake.calls == []
+
+
 @pytest.mark.parametrize("items, why", [
     ([], "BATCH_SIZE:0"),
     (batch(51), "BATCH_SIZE:51"),
