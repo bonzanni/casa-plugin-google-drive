@@ -858,8 +858,17 @@ def test_details_that_cannot_be_used_are_about_that_file_and_say_so(served, fake
     assert (got["checked"], got["stopped"]) == (1, False)
 
 
+def test_just_under_forty_seconds_the_next_file_is_still_checked(served, fake, monkeypatch):
+    monkeypatch.setattr(server, "monotonic", iter([100, 139.99, 140]).__next__)
+    fake.answers[MD] = [TEXT, details(id="b"), details(id="c")]
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("get_file_checksums", fileIds=[TEXT["id"], "b", "c"])
+    assert [item["status"] for item in got["files"]] == ["checked", "checked", "not attempted"]
+    assert (got["checked"], got["stopped"]) == (2, True)
+
+
 def test_after_forty_seconds_the_remaining_files_are_not_attempted(served, fake, monkeypatch):
-    monkeypatch.setattr(server, "monotonic", iter([100, 140.01]).__next__)
+    monkeypatch.setattr(server, "monotonic", iter([100, 140]).__next__)
     fake.answers[MD] = TEXT
     fake.answers[DL] = bytes_of(NOTES)
     got = result_of("get_file_checksums", fileIds=[TEXT["id"], "b", "c"])

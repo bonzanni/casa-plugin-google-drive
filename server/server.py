@@ -742,7 +742,7 @@ async def get_file_checksums(
     for file_id in fileIds:
         if not more and failed == CHECKSUM_FAILURES:
             more = CHECKSUM_FAILING
-        if not more and files and monotonic() - started > CHECKSUM_SECONDS:     # the first file is always tried
+        if not more and files and monotonic() - started >= CHECKSUM_SECONDS:     # the first file is always tried
             more = CHECKSUM_TIME
         if more:
             files.append({"fileId": file_id, "status": "not attempted"})
