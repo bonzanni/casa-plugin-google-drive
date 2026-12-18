@@ -932,11 +932,12 @@ NO_CHANGE = "Give at least one change: title, description, parentId, starred, fo
 BATCH_LIMIT = 50
 BATCH_SIZE = "update_files takes 1 to 50 items, and this call has {count}."
 BAD_ITEM = ("Item {at} is not a change update_files makes: an item is a fileId with at least one of title,"
-            " description and parentId, each a text, and nothing else.")
+            " description, parentId (each a text) and readOnly (true or false), and nothing else but a"
+            " readOnlyReason (a text) next to readOnly true.")
 
 # externalityState, as Google names the two states in which people outside the organisation can open a file.
 _OUTSIDE = {"SHARED_EXTERNALLY": OUTSIDE_SHARED, "OWNED_EXTERNALLY": OUTSIDE_OWNED}
-_BATCH_CHANGES = ("title", "description", "parentId")
+_BATCH_CHANGES = ("title", "description", "parentId", "readOnly", "readOnlyReason")
 
 
 def _refuse(sentence: str):
@@ -1178,9 +1179,11 @@ def _batch_item(item: dict, at: int) -> dict:
     """What update_file is sent for one item of a batch: its fileId and its changes. Refuses any other shape."""
     # As in update_file: an empty parentId is no move, an empty description clears it.
     changes = {name: item[name] for name in _BATCH_CHANGES
-               if name in item and (name != "parentId" or item[name] != "")}
+               if name in item and (name not in ("parentId", "readOnlyReason") or item[name] != "")}
     fits = (set(item) <= {"fileId", *_BATCH_CHANGES} and isinstance(item.get("fileId"), str) and item["fileId"]
-            and changes and all(isinstance(value, str) for value in changes.values()))
+            and changes and all(isinstance(value, bool if name == "readOnly" else str)
+                                for name, value in changes.items())
+            and ("readOnlyReason" not in item or item.get("readOnly") is True))
     if not fits:
         _refuse(BAD_ITEM.format(at=at))
     return {"fileId": item["fileId"], **changes}
@@ -1190,8 +1193,10 @@ def _batch_item(item: dict, at: int) -> dict:
 async def update_files(
         items: Annotated[list[dict], Field(description=(
             'One to 50 changes, each {"fileId": the file\'s ID, and at least one of "title": its new title,'
-            ' "description": its new description, "parentId": the ID of the folder to move it to}.'))]) -> str:
-    """Rename, move or re-describe up to 50 Drive files in one call, one after another. The result lists every item as done, not done, not confirmed or not attempted, with Google's words where it gave any, and how many are done. The run stops at the first item that got no usable answer or failed for a reason the next one would meet too (the sign-in, Google not answering, its request limit): the items after it are not attempted and stopped is true. Nothing is rolled back. When an item is not confirmed, check says what to do before sending it again. shared_places says, once for each folder something was moved into or changed in, who can open that folder when people outside the organisation can. A file shared outside on its own, in a folder that is not, is not noticed here: update_file reads the file itself. An error that begins "Not done:" changed nothing."""
+            ' "description": its new description, "parentId": the ID of the folder to move it to,'
+            ' "readOnly": true to lock it or false to unlock it}. Next to "readOnly" true an item may'
+            ' carry "readOnlyReason": why it is locked.'))]) -> str:
+    """Rename, move, re-describe, lock or unlock up to 50 Drive files in one call, one after another. Google refuses to rename a locked file or change its content until it is unlocked. The result lists every item as done, not done, not confirmed or not attempted, with Google's words where it gave any, and how many are done. The run stops at the first item that got no usable answer or failed for a reason the next one would meet too (the sign-in, Google not answering, its request limit): the items after it are not attempted and stopped is true. Nothing is rolled back. When an item is not confirmed, check says what to do before sending it again. shared_places says, once for each folder something was moved into or changed in, who can open that folder when people outside the organisation can. A file shared outside on its own, in a folder that is not, is not noticed here: update_file reads the file itself. An error that begins "Not done:" changed nothing."""
     with _nothing_sent():
         if not 1 <= len(items) <= BATCH_LIMIT:
             _refuse(BATCH_SIZE.format(count=len(items)))
