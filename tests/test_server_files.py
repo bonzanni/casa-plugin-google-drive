@@ -36,7 +36,7 @@ from cli_builds import NO_PLATFORM, NO_START
 from content import WHOLE_TEXT_LIMIT, NoToken
 from drive_shape import METADATA_ARGS
 from file_bytes import FALLBACK_NOTE, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed
-from helpers import run, without_help
+from helpers import ASKED, run, without_help
 from test_file_bytes import ALLOW_ONCE, CLI_DOWNLOADED, ERR, NOT_FOUND, OUT, Rig, flags, serves
 from test_server_reads import DRIVE_READERS
 
@@ -76,7 +76,7 @@ def details(base: dict = TEXT, **changed) -> dict:
 
 def bytes_of(data: bytes) -> dict:
     """Google's answer to download_file_content."""
-    return {"content": base64.b64encode(data).decode("ascii"), "id": TEXT["id"], "mimeType": TEXT["mimeType"],
+    return {"content": base64.b64encode(data).decode("ascii"), "id": ASKED, "mimeType": TEXT["mimeType"],
             "title": TEXT["title"]}
 
 
@@ -255,7 +255,7 @@ class Versions:
         if tool == MD:
             return details(fileSize=str(len(data)), etag=etag)
         assert tool == DL
-        answer = bytes_of(data)
+        answer = {**bytes_of(data), "id": TEXT["id"]}
         self.now = 1
         return answer
 
@@ -803,6 +803,47 @@ def test_the_programs_error_is_passed_on_and_only_a_file_error_lets_checks_conti
                              checked(TEXT, NOTES) if again else {"fileId": TEXT["id"], "status": "not attempted"}]}
     assert fake.calls == [details_call(details(id="a"))] + ([details_call(TEXT)] if again else [])
     assert rig.stdins() == (["", ""] if again else [""])
+
+
+def test_bytes_google_names_another_file_for_are_never_a_checksum(served, fake):
+    """Two files of the same length: the size cannot tell one's bytes from the other's."""
+    fake.answers[MD] = [details(id="a", fileSize=str(len(NOTES))), TEXT]
+    fake.answers[DL] = [{**bytes_of(NOTES), "id": "b"}, bytes_of(NOTES)]
+    got = result_of("get_file_checksums", fileIds=["a", TEXT["id"]])
+    assert got["files"] == [{"fileId": "a", "status": "unavailable",
+                             "message": file_bytes.OTHER_FILE + " " + FALLBACK}, checked(TEXT, NOTES)]
+    assert (got["checked"], got["stopped"]) == (1, False)
+
+
+def test_a_file_id_the_program_does_not_take_does_not_stop_the_next_check(served, fake, rig_of):
+    rig = cli(rig_of)
+    rig.plan(*serves(NOTES))
+    fake.answers[MD] = [details(id="-a"), TEXT]
+    got = result_of("get_file_checksums", fileIds=["-a", TEXT["id"]])
+    assert got["files"] == [{"fileId": "-a", "status": "unavailable",
+                             "message": "The value given for fileId is empty or begins with '-'."},
+                            checked(TEXT, NOTES)]
+    assert (got["checked"], got["stopped"]) == (1, False) and len(rig.transfers()) == 1
+
+
+def test_details_that_cannot_be_used_are_about_that_file_and_say_so(served, fake):
+    fake.answers[MD] = [{key: value for key, value in details(id="a").items() if key != "title"}, TEXT]
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("get_file_checksums", fileIds=["a", TEXT["id"]])
+    assert got["files"] == [{"fileId": "a", "status": "unavailable",
+                             "message": "Google's answer about this file could not be used (KeyError), so it was"
+                                        " not checked."}, checked(TEXT, NOTES)]
+    assert (got["checked"], got["stopped"]) == (1, False)
+
+
+def test_a_token_in_googles_words_is_not_passed_on(served, fake):
+    said = 'Refused. {"error": {"message": "No.", "etag": "ETAG-OF-VERSION-A"}}'
+    fake.answers[MD] = TEXT
+    fake.answers[DL] = GoogleToolError(said)
+    text = served_text("get_file_checksums", fileIds=[TEXT["id"]])
+    assert "ETAG-OF-VERSION-A" not in text and "etag" not in text
+    message = json.loads(text)["files"][0]["message"]
+    assert message.startswith("Refused. {") and '"message": "No."' in message and message.endswith(FALLBACK)
 
 
 def test_after_forty_seconds_the_remaining_files_are_not_attempted(served, fake, monkeypatch):

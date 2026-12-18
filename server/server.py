@@ -18,7 +18,8 @@ from pydantic_core import ArgsKwargs
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from casa_google_signin import ConfirmationRequired, GoogleMcp, PluginConfig, SignIn, casa_broker
+from casa_google_signin import (ConfirmationRequired, GoogleMcp, GoogleQuotaExceeded, GoogleSignInNeeded,
+                                GoogleToolError, GoogleUnavailable, PluginConfig, SignIn, casa_broker)
 
 import casa_handoff
 import chat_kinds
@@ -691,6 +692,8 @@ async def download_file(
 CHECKSUM_ASKS = ("Google asks the user before the assistant reads this file, so it was not read. download_file gets"
                  " it, with its sha256, once the user allows the read (allow_reading).")
 CHECKSUM_TOO_BIG = "This file is more than 25,000,000 bytes, the most this plugin downloads, so it was not checked."
+CHECKSUM_FAILED = "Google's answer about this file could not be used ({kind}), so it was not checked."
+_GOOGLE_FAILURES = (GoogleSignInNeeded, GoogleUnavailable, GoogleToolError, GoogleQuotaExceeded)
 
 
 async def _checksum(file_id: str) -> dict:
@@ -735,10 +738,13 @@ async def get_file_checksums(
         except Exception as error:
             if isinstance(error, DownloadFailed) or type(error) is ValueError:
                 message, stopped = str(error), isinstance(error, TransferUnavailable)
-            else:
+            elif type(error) in _GOOGLE_FAILURES:
                 failure = outcomes.of_tool_call("download_file", error=error)
                 message, stopped = failure.words, not failure.go_on
-            item = {"status": "unavailable", "message": message or DOWNLOAD_QUIET}
+            else:                                   # not Google's and not a download's: about this file's answer
+                message = CHECKSUM_FAILED.format(kind=type(error).__name__)
+            # Words that came from Google or its program, so without any token an object in them holds.
+            item = {"status": "unavailable", "message": outcomes.without_token_objects(message) or DOWNLOAD_QUIET}
         files.append({"fileId": file_id, **item})
     checked = sum(item["status"] == "checked" for item in files)
     return _ok(_marked({"files": files, "checked": checked, "stopped": stopped, **more}))

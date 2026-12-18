@@ -149,6 +149,11 @@ def cli_words(run: CliRun) -> str:
     return _HELP.sub("", _objects_without_tokens(run.stderr))
 
 
+def without_token_objects(text: str) -> str:
+    """`text` that Google or its program said, for a result: see `_objects_without_tokens`."""
+    return _objects_without_tokens(text)
+
+
 def _objects_without_tokens(text: str) -> str:
     """The text with every JSON object in it written again without its tokens.
 

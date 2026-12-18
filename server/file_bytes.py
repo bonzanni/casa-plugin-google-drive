@@ -73,6 +73,9 @@ _CHANGED = CliRun(started=False, exit_code=None, stdout="", stderr="", stdout_cu
                   timed_out=False, reached=False, not_started="changed")
 
 
+OTHER_FILE = "Google's answer to the download named another file, so its bytes were not used."
+
+
 class DownloadFailed(ValueError):
     """The download did not come, by the route that was taken; nothing is tried another way."""
 
@@ -238,8 +241,8 @@ class FileBytes:
                 # Google's prompt is answered, once, only where the caller was allowed to.
                 data = await self._transfer(build, "download_file_content", flags,
                                             stdin=_ALLOW_ONCE if confirm == "once" else b"")
-            except Refused as refused:
-                raise TransferUnavailable(str(refused)) from None
+            except Refused as refused:              # can be about this file's ID alone
+                raise DownloadFailed(str(refused)) from None
             except _NotPrepared as error:
                 raise TransferUnavailable(NO_RUN_FOLDER.format(error=error)) from None
             if data is not None:
@@ -276,6 +279,8 @@ class FileBytes:
     async def _call_download(self, facts: FileFacts, export_mime: str, confirm: str) -> bytes:
         arguments = {"fileId": facts.id, **({"exportMimeType": export_mime} if export_mime else {})}
         answer = content.as_data(await self._google.call("download_file_content", arguments, confirm=confirm))
+        if isinstance(answer, dict) and answer.get("id", facts.id) != facts.id:     # as the details are held to it
+            raise DownloadFailed(OTHER_FILE)
         try:
             return base64.b64decode(answer["content"], validate=True)
         except (KeyError, TypeError, binascii.Error):
@@ -332,8 +337,8 @@ class FileBytes:
                 except (GoogleSignInNeeded, GoogleUnavailable) as error:
                     raise TransferUnavailable(str(error)) from None
                 again = await self._run(build, command, flags, token, folder, stdin)
-                if not again.started:
-                    raise TransferUnavailable(outcomes.cli_words(run))       # what the run that did start said
+                if not again.started:               # the build is then set aside: the next download goes another way
+                    raise DownloadFailed(outcomes.cli_words(run))       # what the run that did start said
                 run = again
             data = _arrived(carried) if run.ok else None
             if data is None:
