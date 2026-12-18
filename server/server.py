@@ -35,7 +35,7 @@ from content import NoToken
 from drive_config import CONFIG, SERVICES
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
 from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
-                        TextTooLarge, TransferUnavailable, check_start)
+                        TextTooLarge, check_start)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 from outcomes import NotDone, Outcome, Written
 
@@ -532,6 +532,10 @@ class _TooBig(ValueError):
         super().__init__(TOO_BIG.format(size=size, link=link))
 
 
+class _NoBytes(ValueError):
+    """A folder or a Google file: nothing a checksum could be taken of."""
+
+
 class _Fetched(NamedTuple):
     facts: FileFacts
     got: Downloaded
@@ -545,10 +549,8 @@ async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", 
     over that may be short or too large (guard 5). Raises `_TooBig` for the size."""
     facts = await _facts(fileId, confirm=confirm)
     if own_only and drive_shape.is_google_file(facts.mime_type.lower()):
-        if drive_shape.is_folder(facts.mime_type.lower()):
-            raise ValueError("A folder has no file bytes to checksum.")
-        raise ValueError("A Google file has no file bytes to checksum, but download_file with exportMimeType"
-                         " gives the sha256 of the export.")
+        raise _NoBytes(NO_BYTES_FOLDER if drive_shape.is_folder(facts.mime_type.lower())
+                       else NO_BYTES_EXPORT if facts.mime_type in EXPORTS else NO_BYTES)
     # Google ignores an export type for a file that is not its own, so such a file arrives as it is.
     export, extension = exportMimeType if drive_shape.is_google_file(facts.mime_type) else "", ""
     if facts.mime_type in EXPORTS:                  # a Google Doc or Sheet is always an export
@@ -569,7 +571,7 @@ async def _fetched(fileId: str, exportMimeType: str = "", revisionId: str = "", 
     except DownloadFailed as failed:
         if str(failed):
             raise
-        raise TransferUnavailable(DOWNLOAD_QUIET) from None
+        raise ValueError(DOWNLOAD_QUIET) from None
     # What arrived, before anything is handed over: no larger than the folder takes, and for the current
     # version in its own format as many bytes as Drive reports (guard 5).
     if len(got.data) > casa_handoff.MAX_FILE_BYTES:
@@ -689,10 +691,24 @@ async def download_file(
     return await _read_or_relay("download_file", _given(locals()))
 
 
+CHECKSUM_LIMIT = 20
+CHECKSUM_SECONDS = 40           # after which no further file is started: how long Casa lets a call run is not known
+CHECKSUM_FAILURES = 3           # in a row, after which the rest are not attempted: whatever failed is likely to again
+CHECKSUM_COUNT = "get_file_checksums takes 1 to 20 file IDs, and this call has {count}."
+CHECKSUM_BAD_ID = "Item {at} must be a non-empty text file ID."
+CHECKSUM_TWICE = "Item {at} repeats a file ID."
+NO_BYTES_FOLDER = "A folder has no file bytes to checksum."
+NO_BYTES_EXPORT = ("A Google Doc or Sheet has no file bytes to checksum. download_file gives an export of it, with"
+                   " the export's sha256.")
+NO_BYTES = "This kind of Google file has no file bytes to checksum."
 CHECKSUM_ASKS = ("Google asks the user before the assistant reads this file, so it was not read. download_file gets"
                  " it, with its sha256, once the user allows the read (allow_reading).")
 CHECKSUM_TOO_BIG = "This file is more than 25,000,000 bytes, the most this plugin downloads, so it was not checked."
 CHECKSUM_FAILED = "Google's answer about this file could not be used ({kind}), so it was not checked."
+CHECKSUM_NO_WORDS = "This file could not be read, and nothing said why."
+CHECKSUM_TIME = "Time ran out for this call, so call again with the files marked not attempted."
+CHECKSUM_FAILING = ("Three files in a row could not be read, so the rest were not attempted. Look at their messages"
+                    " before trying again.")
 _GOOGLE_FAILURES = (GoogleSignInNeeded, GoogleUnavailable, GoogleToolError, GoogleQuotaExceeded)
 
 
@@ -708,46 +724,45 @@ async def _checksum(file_id: str) -> dict:
 async def get_file_checksums(
         fileIds: Annotated[list[SkipValidation[str]], Field(description=(
             "One to 20 distinct Drive file IDs, in the order to check them."))]) -> str:
-    """Get the SHA-256 of up to 20 Drive files in order. Each current file is downloaded in its own format to compute the checksum, taking a few seconds per file. Nothing is kept or handed over. A Google Doc or Sheet has no checksum of its own. Each checked file gives its sha256 and size in bytes. An unavailable file has a message saying why it could not be checked. Files marked not attempted come after a failure that would affect the next file too, or after 40 seconds have passed. Call again with those IDs when time runs out."""
+    """Get the SHA-256 of up to 20 Drive files in order. Each current file is downloaded in its own format to compute the checksum, taking a few seconds per file. Nothing is kept or handed over. A Google Doc or Sheet has no checksum of its own. Each checked file gives its sha256 and size in bytes. An unavailable file has a message saying why it could not be checked, and the next file is still checked. The run stops when three files in a row could not be read, or once 40 seconds have passed: the files after that are marked not attempted, stopped is true and more says which of the two it was. Call again with those IDs when time ran out."""
     started = monotonic()
     with _nothing_sent():
-        if not 1 <= len(fileIds) <= 20:
-            _refuse(f"get_file_checksums takes 1 to 20 file IDs, and this call has {len(fileIds)}.")
+        if not 1 <= len(fileIds) <= CHECKSUM_LIMIT:
+            _refuse(CHECKSUM_COUNT.format(count=len(fileIds)))
         seen = set()
         for at, file_id in enumerate(fileIds, 1):
             if not isinstance(file_id, str) or not file_id.strip():
-                _refuse(f"Item {at} must be a non-empty text file ID.")
+                _refuse(CHECKSUM_BAD_ID.format(at=at))
             if file_id in seen:
-                _refuse(f"Item {at} repeats a file ID.")
+                _refuse(CHECKSUM_TWICE.format(at=at))
             seen.add(file_id)
     _signin.require()
-    files, stopped, more = [], False, {}
+    # No cause is guessed at: a file that fails is listed with what was said, and the run stops on a count.
+    files, failed, more = [], 0, ""
     for file_id in fileIds:
-        if not stopped and files and monotonic() - started > 40:
-            stopped = True
-            more = {"more": "Time ran out for this call, so call again with the files marked not attempted."}
-        if stopped:
+        if not more and failed == CHECKSUM_FAILURES:
+            more = CHECKSUM_FAILING
+        if not more and files and monotonic() - started > CHECKSUM_SECONDS:     # the first file is always tried
+            more = CHECKSUM_TIME
+        if more:
             files.append({"fileId": file_id, "status": "not attempted"})
             continue
         try:
-            item = await _checksum(file_id)
-        except ConfirmationRequired:
-            item = {"status": "unavailable", "message": CHECKSUM_ASKS}
-        except _TooBig:
-            item = {"status": "unavailable", "message": CHECKSUM_TOO_BIG}
+            item, failed = await _checksum(file_id), 0
+        except (ConfirmationRequired, _TooBig, _NoBytes) as told:      # Google answered about this file
+            failed = 0
+            message = (CHECKSUM_ASKS if isinstance(told, ConfirmationRequired)
+                       else CHECKSUM_TOO_BIG if isinstance(told, _TooBig) else str(told))
+            item = {"status": "unavailable", "message": message}
         except Exception as error:
-            if isinstance(error, DownloadFailed) or type(error) is ValueError:
-                message, stopped = str(error), isinstance(error, TransferUnavailable)
-            elif type(error) in _GOOGLE_FAILURES:
-                failure = outcomes.of_tool_call("download_file", error=error)
-                message, stopped = failure.words, not failure.go_on
-            else:                                   # not Google's and not a download's: about this file's answer
-                message = CHECKSUM_FAILED.format(kind=type(error).__name__)
-            # Words that came from Google or its program, so without any token an object in them holds.
-            item = {"status": "unavailable", "message": outcomes.without_token_objects(message) or DOWNLOAD_QUIET}
+            failed += 1
+            # Google's or its program's words, as download_file passes them on.
+            said = (str(error) if isinstance(error, DownloadFailed) or type(error) in (ValueError, *_GOOGLE_FAILURES)
+                    else CHECKSUM_FAILED.format(kind=type(error).__name__))
+            item = {"status": "unavailable", "message": said if said.strip() else CHECKSUM_NO_WORDS}
         files.append({"fileId": file_id, **item})
     checked = sum(item["status"] == "checked" for item in files)
-    return _ok(_marked({"files": files, "checked": checked, "stopped": stopped, **more}))
+    return _ok(_marked({"files": files, "checked": checked, "stopped": bool(more), **({"more": more} if more else {})}))
 
 
 @_tool

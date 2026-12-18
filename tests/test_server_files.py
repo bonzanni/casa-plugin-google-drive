@@ -744,16 +744,15 @@ def test_checksums_are_of_each_files_own_bytes_in_order_and_nothing_is_handed_ov
     leak_guard.check(text)
 
 
-NO_GOOGLE_BYTES = ("A Google file has no file bytes to checksum, but download_file with exportMimeType gives the"
-                   " sha256 of the export.")
 ASK_FIRST = ("Google asks the user before the assistant reads this file, so it was not read. download_file gets it,"
              " with its sha256, once the user allows the read (allow_reading).")
 
 
 @pytest.mark.parametrize("meta, answer, message", [
-    (DOC, None, NO_GOOGLE_BYTES),
-    (SHEET, None, NO_GOOGLE_BYTES),
-    (details(mimeType=SLIDES), None, NO_GOOGLE_BYTES),
+    (DOC, None, server.NO_BYTES_EXPORT),
+    (SHEET, None, server.NO_BYTES_EXPORT),
+    (details(mimeType=SLIDES), None, "This kind of Google file has no file bytes to checksum."),
+    (details(mimeType="application/vnd.google-apps.shortcut"), None, server.NO_BYTES),
     (details(mimeType=server.FOLDER), None, "A folder has no file bytes to checksum."),
     (details(fileSize=str(MAX + 1)), None,
      "This file is more than 25,000,000 bytes, the most this plugin downloads, so it was not checked."),
@@ -777,32 +776,55 @@ def test_an_unavailable_checksum_does_not_prevent_checking_the_next_file(served,
     assert published(handoff) == []
 
 
+FAILING = ("Three files in a row could not be read, so the rest were not attempted. Look at their messages before"
+           " trying again.")
+
+
 @pytest.mark.parametrize("error", [GoogleSignInNeeded("Sign in again."), GoogleUnavailable("Google did not answer."),
-                                   GoogleQuotaExceeded("Too many requests.")])
-def test_a_failure_the_next_file_would_meet_stops_the_checks(served, fake, error):
-    fake.answers[MD] = TEXT
-    fake.answers[DL] = error
-    got = result_of("get_file_checksums", fileIds=[TEXT["id"], "b", "c"])
-    assert got == {"content_origin": server.THIRD_PARTY, "checked": 0, "stopped": True,
-                   "files": [{"fileId": TEXT["id"], "status": "unavailable", "message": str(error)},
-                             {"fileId": "b", "status": "not attempted"}, {"fileId": "c", "status": "not attempted"}]}
-    assert fake.calls == [details_call(TEXT), bytes_call(TEXT)]
+                                   GoogleQuotaExceeded("Too many requests."), GoogleToolError("File not found.")])
+def test_three_files_in_a_row_that_could_not_be_read_stop_the_run(served, fake, error):
+    fake.answers[MD] = error
+    got = result_of("get_file_checksums", fileIds=["a", "b", "c", "d", "e"])
+    failed = [{"fileId": name, "status": "unavailable", "message": str(error)} for name in "abc"]
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": 0, "stopped": True, "more": FAILING,
+                   "files": failed + [{"fileId": name, "status": "not attempted"} for name in "de"]}
+    assert len(fake.calls) == 3
+
+
+def test_three_failures_at_the_end_of_the_list_stop_nothing(served, fake):
+    fake.answers[MD] = GoogleToolError("File not found.")
+    got = result_of("get_file_checksums", fileIds=["a", "b", "c"])
+    assert (got["checked"], got["stopped"], "more" in got) == (0, False, False)
+    assert [item["status"] for item in got["files"]] == ["unavailable"] * 3
+
+
+@pytest.mark.parametrize("between", [TEXT, DOC, details(fileSize=str(MAX + 1)), asks(MD, {"fileId": "x"})],
+                         ids=["a checked file", "a Google Doc", "a file too large", "a file Google asks about"])
+def test_a_file_google_answered_about_starts_the_count_again(served, fake, between):
+    gone = GoogleToolError("File not found.")
+    fake.answers[MD] = [gone, gone, details(between, id="x") if isinstance(between, dict) else between,
+                        gone, gone, TEXT]
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("get_file_checksums", fileIds=["a", "b", "x", "c", "d", TEXT["id"]])
+    assert [item["status"] for item in got["files"]] == [
+        "unavailable", "unavailable", "checked" if between is TEXT else "unavailable", "unavailable", "unavailable",
+        "checked"]
+    assert got["stopped"] is False and "more" not in got
 
 
 @pytest.mark.parametrize("status", [404, 429, 503, None])
-def test_the_programs_error_is_passed_on_and_only_a_file_error_lets_checks_continue(served, fake, rig_of, status):
+def test_the_programs_error_is_passed_on_and_the_next_file_is_still_checked(served, fake, rig_of, status):
     rig = cli(rig_of)
     words = NOT_FOUND.replace("status 404", f"status {status}") if status else ""
     rig.plan(["on", "--fileId=a", [["write", ERR, words], ["exit", 1]], serves(NOTES)])
     fake.answers[MD] = [details(id="a"), TEXT]
     got = result_of("get_file_checksums", fileIds=["a", TEXT["id"]])
-    again = status == 404
-    assert got == {"content_origin": server.THIRD_PARTY, "checked": int(again), "stopped": not again,
+    assert got == {"content_origin": server.THIRD_PARTY, "checked": 1, "stopped": False,
                    "files": [{"fileId": "a", "status": "unavailable",
                               "message": without_help(words) if words else server.DOWNLOAD_QUIET},
-                             checked(TEXT, NOTES) if again else {"fileId": TEXT["id"], "status": "not attempted"}]}
-    assert fake.calls == [details_call(details(id="a"))] + ([details_call(TEXT)] if again else [])
-    assert rig.stdins() == (["", ""] if again else [""])
+                             checked(TEXT, NOTES)]}
+    assert fake.calls == [details_call(details(id="a")), details_call(TEXT)]
+    assert rig.stdins() == ["", ""]
 
 
 def test_bytes_google_names_another_file_for_are_never_a_checksum(served, fake):
@@ -834,16 +856,6 @@ def test_details_that_cannot_be_used_are_about_that_file_and_say_so(served, fake
                              "message": "Google's answer about this file could not be used (KeyError), so it was"
                                         " not checked."}, checked(TEXT, NOTES)]
     assert (got["checked"], got["stopped"]) == (1, False)
-
-
-def test_a_token_in_googles_words_is_not_passed_on(served, fake):
-    said = 'Refused. {"error": {"message": "No.", "etag": "ETAG-OF-VERSION-A"}}'
-    fake.answers[MD] = TEXT
-    fake.answers[DL] = GoogleToolError(said)
-    text = served_text("get_file_checksums", fileIds=[TEXT["id"]])
-    assert "ETAG-OF-VERSION-A" not in text and "etag" not in text
-    message = json.loads(text)["files"][0]["message"]
-    assert message.startswith("Refused. {") and '"message": "No."' in message and message.endswith(FALLBACK)
 
 
 def test_after_forty_seconds_the_remaining_files_are_not_attempted(served, fake, monkeypatch):

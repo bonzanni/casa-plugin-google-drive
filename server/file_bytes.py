@@ -80,10 +80,6 @@ class DownloadFailed(ValueError):
     """The download did not come, by the route that was taken; nothing is tried another way."""
 
 
-class TransferUnavailable(DownloadFailed):
-    """The transfer failed for a reason the next download would meet too."""
-
-
 class DownloadTooBig(DownloadFailed):
     """What arrived is larger than the handoff folder takes. It was not read."""
 
@@ -241,10 +237,10 @@ class FileBytes:
                 # Google's prompt is answered, once, only where the caller was allowed to.
                 data = await self._transfer(build, "download_file_content", flags,
                                             stdin=_ALLOW_ONCE if confirm == "once" else b"")
-            except Refused as refused:              # can be about this file's ID alone
+            except Refused as refused:
                 raise DownloadFailed(str(refused)) from None
             except _NotPrepared as error:
-                raise TransferUnavailable(NO_RUN_FOLDER.format(error=error)) from None
+                raise DownloadFailed(NO_RUN_FOLDER.format(error=error)) from None
             if data is not None:
                 return Downloaded(data, "cli", "")
             reason = NO_START       # no run of it started: the tool call may carry this one
@@ -335,19 +331,14 @@ class FileBytes:
                 try:
                     token = self._signin.access_token(refresh=True)         # on the loop too
                 except (GoogleSignInNeeded, GoogleUnavailable) as error:
-                    raise TransferUnavailable(str(error)) from None
+                    raise DownloadFailed(str(error)) from None
                 again = await self._run(build, command, flags, token, folder, stdin)
-                if not again.started:               # the build is then set aside: the next download goes another way
+                if not again.started:
                     raise DownloadFailed(outcomes.cli_words(run))       # what the run that did start said
                 run = again
             data = _arrived(carried) if run.ok else None
             if data is None:
-                words = outcomes.cli_words(run)
-                status = outcomes.cli_status(run)
-                if (not words.strip() or run.timed_out or run.exit_code is None or run.exit_code < 0
-                        or status in (401, 429) or (status is not None and 500 <= status < 600)):
-                    raise TransferUnavailable(words)
-                raise DownloadFailed(words)
+                raise DownloadFailed(outcomes.cli_words(run))
             named = _size_named(run)
             if named is not None and named != len(data):
                 # The run's own receipt against what it left: all an export or an older version can be held to.
