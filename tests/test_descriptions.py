@@ -1,5 +1,6 @@
 """The descriptions the tools are served with: whole, the plugin's own words first."""
 import inspect
+import re
 
 import pytest
 
@@ -25,6 +26,25 @@ def test_the_plugins_words_come_first():
     for name in ("search_files", "read_file_content", "list_recent_files", "update_file", "copy_file", "trash_file"):
         own = inspect.cleandoc(OWN_DOCS[name])
         assert own and served()[name].description.startswith(own), name
+
+
+@pytest.mark.parametrize("name", ["search_files", "list_recent_files", "get_file_metadata"])
+def test_lookups_say_how_to_ask_for_content_snippets(name):
+    tool = served()[name]
+    assert tool.description.startswith(
+        "Gives no contentSnippet (a piece of the file's text) unless asked: pass snippetVerbosity, or"
+        " excludeContentSnippets false; Google's default in the text below does not apply here.")
+    arguments = tool.input_schema["properties"]
+    assert arguments["excludeContentSnippets"]["description"] == (
+        "Here a content snippet, a piece of the file's text, is left out unless asked for: pass false to get it"
+        " at Google's usual length.")
+    own = arguments["snippetVerbosity"]["description"]
+    assert own == (
+        "Asks for a content snippet, a piece of the file's text, which is left out by default here, and says how"
+        ' long: "BRIEF" | "MEDIUM" | "DETAILED" | "MAX_ALLOWED". Not together with excludeContentSnippets true.')
+    # The lengths are Google's own, all but the one that means "not said".
+    googles = google_args.ARGUMENTS[name]["snippetVerbosity"].partition("Takes: ")[2]
+    assert re.findall(r'"(\w+)"', googles) == ["UNSPECIFIED", *re.findall(r'"(\w+)"', own)]
 
 
 def test_what_google_says_beyond_the_limit_is_with_the_argument_it_is_about():

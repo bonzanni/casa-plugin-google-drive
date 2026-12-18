@@ -1087,7 +1087,8 @@ def test_allow_reading_runs_that_one_read_once(served, fake, rig_of, handoff, ho
     got = json.loads(allowed(tool, {"fileId": meta["id"]}))
     assert fake.calls and all(confirm == "once" for _, _, confirm in fake.calls)
     if tool == "get_file_metadata":
-        assert fake.calls == [(MD, {"fileId": meta["id"]}, "once")] and got["contentSnippet"] == meta["contentSnippet"]
+        assert fake.calls == [(MD, {"fileId": meta["id"], "excludeContentSnippets": True}, "once")]
+        assert got["contentSnippet"] == meta["contentSnippet"]
     elif tool == "read_file_content":
         assert fake.calls == [details_call(meta, "once"), (DL if meta is TEXT else RFC, {"fileId": meta["id"]}, "once")]
     elif rig is not None:

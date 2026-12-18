@@ -110,10 +110,10 @@ def _refuse_undeclared(tool) -> None:
 DESCRIPTION_LIMIT = 2_000   # Casa's Claude Code shows the model a tool's description up to 2,048 characters
 
 
-def _google_described(fn=None, *, rest_in: str = ""):
+def _google_described(fn=None, *, rest_in: str = "", **overrides: str):
     """Describe `fn` as the Google tool of the same name: `fn`'s own docstring first, then Google's description
-    of the tool, and `fn`'s parameters with Google's descriptions of them (google_args.py); a plugin-only
-    parameter keeps none. Applied under @_tool, so the served schema carries them; the docstring as written is
+    of the tool, and `fn`'s parameters with Google's descriptions of them (google_args.py), or the plugin's own
+    where `overrides` names the parameter; a plugin-only parameter keeps none. Applied under @_tool, so the served schema carries them; the docstring as written is
     kept in `fn.own_doc`.
 
     A description stays within DESCRIPTION_LIMIT, so it arrives whole. When it would not, Google's part ends
@@ -121,8 +121,8 @@ def _google_described(fn=None, *, rest_in: str = ""):
     parameter `rest_in`; with no `rest_in` that is an error at import. Used bare or as
     `@_google_described(rest_in="<parameter>")`."""
     if fn is None:
-        return functools.partial(_google_described, rest_in=rest_in)
-    described = dict(GOOGLE_ARGUMENTS[fn.__name__])
+        return functools.partial(_google_described, rest_in=rest_in, **overrides)
+    described = dict(GOOGLE_ARGUMENTS[fn.__name__], **overrides)
     own, google = inspect.cleandoc(fn.__doc__ or ""), GOOGLE_DESCRIPTIONS[fn.__name__]
     if len(own) + 1 + len(google) > DESCRIPTION_LIMIT:
         if not rest_in:
@@ -360,6 +360,25 @@ def _pages_cleanly(order_by: str) -> bool:
     return order_by.split() in (["modifiedTime"], ["modifiedTime", "asc"], ["modifiedTime", "desc"])
 
 
+# A lookup's answer carries no piece of a file's text unless the call asks for one. These take the place of
+# Google's descriptions of the two arguments, which name Google's default.
+SNIPPET_DESCRIPTIONS = {
+    "excludeContentSnippets": ("Here a content snippet, a piece of the file's text, is left out unless asked for:"
+                               " pass false to get it at Google's usual length."),
+    "snippetVerbosity": ("Asks for a content snippet, a piece of the file's text, which is left out by default"
+                         " here, and says how long: \"BRIEF\" | \"MEDIUM\" | \"DETAILED\" | \"MAX_ALLOWED\"."
+                         " Not together with excludeContentSnippets true."),
+}
+
+
+def _snippet_defaults(arguments: dict) -> dict:
+    """`arguments` for a lookup, without content snippets unless the call says something about them: left to
+    Google, every lookup would carry a piece of each file's text."""
+    if "excludeContentSnippets" not in arguments and "snippetVerbosity" not in arguments:
+        arguments["excludeContentSnippets"] = True
+    return arguments
+
+
 async def _search(tool: str, arguments: dict) -> str:
     """search_files or list_recent_files, saying what Google leaves out. Only search_files pages, and only
     by modifiedTime: list_recent_files takes no such order (Google serves any order it does not list as
@@ -369,7 +388,7 @@ async def _search(tool: str, arguments: dict) -> str:
     if arguments.get("pageToken") and not pages:
         raise ValueError(more)
     _signin.require()
-    result = await _read(tool, arguments)
+    result = await _read(tool, _snippet_defaults(arguments))
     if not pages and result.pop("nextPageToken", None):
         result["more"] = more
     result["left_out"] = SEARCH_OMITS
@@ -377,20 +396,20 @@ async def _search(tool: str, arguments: dict) -> str:
 
 
 @_tool
-@_google_described(rest_in="query")
+@_google_described(rest_in="query", **SNIPPET_DESCRIPTIONS)
 async def search_files(query: str = "", orderBy: str = "", pageSize: int | None = None, pageToken: str = "",
                        excludeContentSnippets: bool | None = None, includeExternalityState: bool | None = None,
                        includeRichMetadata: bool | None = None, snippetVerbosity: str = "") -> str:
-    """Only an orderBy on modifiedTime ("modifiedTime desc" or "modifiedTime") pages: in any other order the result is Google's first page, without nextPageToken, and a pageToken is refused. Query syntax in short: title contains 'x', fullText contains 'x', mimeType = '...', parentId = 'id', 'id' in ancestors, modifiedTime > '2026-01-31T00:00:00Z', joined with and, or, not; all of it is in query's description."""
+    """Gives no contentSnippet (a piece of the file's text) unless asked: pass snippetVerbosity, or excludeContentSnippets false; Google's default in the text below does not apply here. Only an orderBy on modifiedTime ("modifiedTime desc" or "modifiedTime") pages: in any other order the result is Google's first page, without nextPageToken, and a pageToken is refused. Query syntax in short: title contains 'x', fullText contains 'x', mimeType = '...', parentId = 'id', 'id' in ancestors, modifiedTime > '2026-01-31T00:00:00Z', joined with and, or, not; all of it is in query's description."""
     return await _search("search_files", _given(locals()))
 
 
 @_tool
-@_google_described
+@_google_described(**SNIPPET_DESCRIPTIONS)
 async def list_recent_files(orderBy: str = "", pageSize: int | None = None, pageToken: str = "",
                             excludeContentSnippets: bool | None = None, includeExternalityState: bool | None = None,
                             snippetVerbosity: str = "") -> str:
-    """This plugin gives only the first page here, without nextPageToken, and refuses a pageToken: to go through all files, use search_files with orderBy "modifiedTime desc"."""
+    """Gives no contentSnippet (a piece of the file's text) unless asked: pass snippetVerbosity, or excludeContentSnippets false; Google's default in the text below does not apply here. This plugin gives only the first page here, without nextPageToken, and refuses a pageToken: to go through all files, use search_files with orderBy "modifiedTime desc"."""
     return await _search("list_recent_files", _given(locals()))
 
 
@@ -399,7 +418,7 @@ async def _read_metadata(fileId: str, excludeContentSnippets: bool | None = None
                          snippetVerbosity: str = "", *, confirm: str) -> str:
     """get_file_metadata's one call to Google: Google's whole answer, marked."""
     arguments = _given({name: value for name, value in locals().items() if name != "confirm"})
-    return _ok(await _read("get_file_metadata", arguments, confirm=confirm))
+    return _ok(await _read("get_file_metadata", _snippet_defaults(arguments), confirm=confirm))
 
 
 # ── A file's content: its own text, or Google's rendering ──────────────────────────────────
@@ -619,10 +638,11 @@ async def allow_reading(tool: str, arguments: dict) -> str:
 
 
 @_tool
-@_google_described
+@_google_described(**SNIPPET_DESCRIPTIONS)
 async def get_file_metadata(fileId: str, excludeContentSnippets: bool | None = None,
                             includeExternalityState: bool | None = None, includeRichMetadata: bool | None = None,
                             snippetVerbosity: str = "") -> str:
+    """Gives no contentSnippet (a piece of the file's text) unless asked: pass snippetVerbosity, or excludeContentSnippets false; Google's default in the text below does not apply here."""
     return await _read_or_relay("get_file_metadata", _given(locals()))
 
 

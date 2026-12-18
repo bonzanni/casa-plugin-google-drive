@@ -49,7 +49,7 @@ READS = {
     "search_files": (dict(query="title contains 'Report'", orderBy="modifiedTime desc", pageSize=2,
                           excludeContentSnippets=True, includeRichMetadata=False), SEARCH),
     "list_recent_files": (dict(orderBy="modifiedTime", pageSize=2, snippetVerbosity="BRIEF"), SEARCH),
-    "get_file_metadata": (dict(fileId=FILE_ID, includeRichMetadata=True), METADATA),
+    "get_file_metadata": (dict(fileId=FILE_ID, includeRichMetadata=True, excludeContentSnippets=False), METADATA),
     "get_file_permissions": (dict(fileId=FILE_ID), PERMISSIONS),
     "list_file_revisions": (dict(fileId=FILE_ID), REVISIONS),
     "list_shared_drives": (dict(query="name contains 'Team'", pageSize=10, pageToken="next"), SHARED_DRIVES),
@@ -103,6 +103,26 @@ def test_the_fixed_sentences():
 
 
 # ── The reads passed through ───────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("tool", [*SEARCHES, "get_file_metadata", "allow_reading"])
+@pytest.mark.parametrize("given, sent", [
+    ({}, {"excludeContentSnippets": True}),
+    ({"snippetVerbosity": "BRIEF"}, {"snippetVerbosity": "BRIEF"}),
+    ({"excludeContentSnippets": True}, {"excludeContentSnippets": True}),
+    ({"excludeContentSnippets": False}, {"excludeContentSnippets": False}),
+    ({"excludeContentSnippets": True, "snippetVerbosity": "BRIEF"},
+     {"excludeContentSnippets": True, "snippetVerbosity": "BRIEF"}),
+])
+def test_lookups_exclude_content_snippets_unless_asked(served, fake, tool, given, sent):
+    lookup = "get_file_metadata" if tool == "allow_reading" else tool
+    arguments = {} if lookup in SEARCHES else {"fileId": FILE_ID}
+    fake.answers[lookup] = copy.deepcopy(READS[lookup][1])
+    if tool == "allow_reading":
+        run(server.allow_reading, tool=lookup, arguments={**arguments, **given})
+    else:
+        read(tool, **arguments, **given)
+    assert fake.calls == [(lookup, {**arguments, **sent}, "once" if tool == "allow_reading" else "none")]
+
 
 @pytest.mark.parametrize("tool", list(READS))
 def test_each_passed_read_sends_googles_arguments_and_marks_the_result(served, fake, tool):
@@ -207,8 +227,9 @@ def test_paging_by_modified_time_passes_the_token_both_ways(served, fake, order)
     assert first["nextPageToken"] == SEARCH["nextPageToken"] and "more" not in first
     last = read(tool, orderBy=order, pageToken=first["nextPageToken"])
     assert "nextPageToken" not in last and "more" not in last
-    assert fake.calls == [(tool, {"orderBy": order}, "none"),
-                          (tool, {"orderBy": order, "pageToken": SEARCH["nextPageToken"]}, "none")]
+    arguments = {"orderBy": order, "excludeContentSnippets": True}
+    assert fake.calls == [(tool, arguments, "none"),
+                          (tool, {**arguments, "pageToken": SEARCH["nextPageToken"]}, "none")]
 
 
 NOT_CLEAN = ["", "viewedByMeTime desc", "createdTime", "modifiedByMeTime desc", "modifiedTime desc,title",
@@ -252,13 +273,14 @@ def test_a_read_never_answers_google(served, fake):
     result = read("get_file_metadata", fileId=FILE_ID, includeRichMetadata=True)
     assert result == {"status": "needs_permission", "message": server.NEEDS_PERMISSION,
                       "tool": "get_file_metadata", "arguments": {"fileId": FILE_ID, "includeRichMetadata": True}}
-    assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID, "includeRichMetadata": True}, "none")]
+    assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID, "includeRichMetadata": True,
+                                                 "excludeContentSnippets": True}, "none")]
 
     # Answered (as allow_reading will run it): Google's whole answer, marked, after one call.
     fake.calls.clear()
     fake.answers["get_file_metadata"] = copy.deepcopy(METADATA)
     answered = run(server._READERS["get_file_metadata"], fileId=FILE_ID, confirm="once")
-    assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID}, "once")]
+    assert fake.calls == [("get_file_metadata", {"fileId": FILE_ID, "excludeContentSnippets": True}, "once")]
     shown = json.loads(answered)
     assert list(shown)[0] == "content_origin"
     assert shown["contentSnippet"] == METADATA["contentSnippet"]    # a field FileFacts does not have

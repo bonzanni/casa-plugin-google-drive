@@ -211,6 +211,9 @@ def test_googles_tools_carry_googles_descriptions():
                  "list_file_revisions", "list_shared_drives", "get_shared_drive_metadata", "read_file_content"):
         assert google_args.DESCRIPTIONS[name][:100] in tools[name].description
         for argument, described in google_args.ARGUMENTS[name].items():
+            if name in ("search_files", "list_recent_files", "get_file_metadata") and argument in (
+                    "excludeContentSnippets", "snippetVerbosity"):
+                continue  # The plugin describes its own default (test_descriptions.py).
             assert tools[name].input_schema["properties"][argument]["description"].startswith(described)
 
 
