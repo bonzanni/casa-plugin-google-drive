@@ -37,11 +37,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-# Platform, then SHA-256 to version. linux x86-64 is the build measured (11,673,751 bytes).
+# Platform, then SHA-256 to version: the builds measured on linux x86-64, the newest first. When a data
+# folder holds several, those without a start-failure note come first, and among them the first listed
+# (`_on_disk`); one that does not start gives way to the next (`another`). An older build stays listed,
+# so an install that holds it goes on with it and is not sent to fetch.
 KNOWN_BUILDS: dict[str, dict[str, str]] = {
-    "linux-x86_64": {"443a4905c521df18484805fe6e789c02abf79435b4ac8fea3219eb3a3115b1d5": "1.0.6.1026726559"},
+    "linux-x86_64": {
+        "0df5230489498a73983fde3f1671068e801bee21ef93fc64dc6e186c902f0150": "1.0.24.1047115588",   # 12,050,583 bytes
+        "443a4905c521df18484805fe6e789c02abf79435b4ac8fea3219eb3a3115b1d5": "1.0.6.1026726559",    # 11,673,751 bytes
+    },
 }
 # The address always serves Google's latest build: there is none per version and no published checksum.
+# So each build Google publishes needs a release that lists it; until then a new install has no program.
 SOURCES = {"linux-x86_64": "https://dl.google.com/workspace-cli/linux/gwscli"}
 
 FETCH_SECONDS = 120
@@ -344,6 +351,15 @@ class Builds:
             raise BuildChanged("the build is no longer there") from None
         return path
 
+    def another(self, tried: Iterable[str], *, whatever_noted: bool = False) -> Build | None:
+        """The next of this table's builds on disk whose hash is not in `tried`, for a caller whose build did
+        not start: one without a start-failure note, or, with `whatever_noted` (set-up, the operator's "try
+        again"), any, those without a note first. None when there is none. No network, no lock."""
+        for build, noted in self._on_disk():
+            if build.sha256 not in tried and (whatever_noted or not noted):
+                return build
+        return None
+
     # --- whether a build starts on this machine ---
 
     def note_start_failure(self, build: Build, detail: str) -> None:
@@ -414,7 +430,7 @@ class Builds:
 
     def _on_disk(self) -> list[tuple[Build, bool]]:
         """This table's builds whose file is there and hashes to its name, each with whether a
-        start-failure note exists for it; those without one first."""
+        start-failure note exists for it; those without one first, and among those the table's order."""
         found = []
         for sha256, version in self._listed.items():
             path = self._path_of(sha256)

@@ -142,13 +142,17 @@ def in_a_thread(fn):
 
 # --- the table ---------------------------------------------------------------------------------
 
-def test_the_table_lists_the_build_that_was_measured():
-    assert KNOWN_BUILDS == {
-        "linux-x86_64": {"443a4905c521df18484805fe6e789c02abf79435b4ac8fea3219eb3a3115b1d5": "1.0.6.1026726559"}}
+def test_the_table_lists_the_builds_that_were_measured_the_newest_first():
+    assert list(KNOWN_BUILDS["linux-x86_64"].items()) == [
+        ("0df5230489498a73983fde3f1671068e801bee21ef93fc64dc6e186c902f0150", "1.0.24.1047115588"),
+        ("443a4905c521df18484805fe6e789c02abf79435b4ac8fea3219eb3a3115b1d5", "1.0.6.1026726559")]
+    assert set(KNOWN_BUILDS) == {"linux-x86_64"}
     assert SOURCES == {"linux-x86_64": "https://dl.google.com/workspace-cli/linux/gwscli"}
     assert cli_builds.platform_key() == f"{sys.platform}-{platform.machine()}"
-    recorded = json.loads((Path(__file__).parent / "fixtures" / "cli_version.json").read_text())
-    assert recorded["stdout"] == "gwscli version 1.0.6.1026726559\n"
+    fixtures = Path(__file__).parent / "fixtures"
+    said = [json.loads((fixtures / name).read_text())["stdout"] for name in ("cli_version_1_0_24.json",
+                                                                             "cli_version.json")]
+    assert said == [f"gwscli version {version}\n" for version in KNOWN_BUILDS["linux-x86_64"].values()]
 
 
 def test_every_listed_platform_has_an_address_over_tls():
@@ -355,6 +359,70 @@ def test_a_build_on_disk_comes_before_this_objects_failed_download(tmp_path):
     put(build_path(tmp_path, LISTED), LISTED)           # another session brought it meanwhile
     assert builds.have() == the_build(tmp_path) and builds.ensure() == the_build(tmp_path)
     assert source.fetches == 1
+
+
+# --- a table of two builds: the newest first, an older one kept ---
+
+NEWER = b"a newer build of the program"
+TWO = {P: {sha(NEWER): "2.0", sha(LISTED): VERSION}}
+
+
+def test_of_two_listed_builds_on_disk_the_first_listed_is_used(tmp_path):
+    put(build_path(tmp_path, LISTED), LISTED)
+    put(build_path(tmp_path, NEWER), NEWER)
+    source = Source(NEWER)
+    builds = make(tmp_path, source, table=TWO)
+    assert builds.have() == builds.ensure() == the_build(tmp_path, NEWER, "2.0")
+    assert builds.ready(builds.have()) == build_path(tmp_path, NEWER) and source.fetches == 0
+    older_first = make(tmp_path, source, table={P: dict(reversed(TWO[P].items()))})
+    assert older_first.have() == the_build(tmp_path)
+
+
+def test_an_install_that_holds_the_older_listed_build_goes_on_with_it_and_fetches_nothing(tmp_path):
+    put(build_path(tmp_path, LISTED), LISTED)
+    source = Source(NEWER)
+    builds = make(tmp_path, source, table=TWO)
+    assert builds.have() == builds.ensure() == builds.ensure(anew=True) == the_build(tmp_path)
+    assert source.fetches == 0 and held(tmp_path) == [build_path(tmp_path, LISTED).name]
+
+
+def test_a_new_install_fetches_the_build_google_serves_when_the_table_lists_it(tmp_path):
+    source = Source(NEWER)
+    builds = make(tmp_path, source, table=TWO)
+    assert builds.ensure() == the_build(tmp_path, NEWER, "2.0") and source.fetches == 1
+    assert held(tmp_path) == [build_path(tmp_path, NEWER).name]
+
+
+def test_the_newer_build_that_did_not_start_gives_way_to_the_older_one_on_disk(tmp_path):
+    put(build_path(tmp_path, LISTED), LISTED)
+    put(build_path(tmp_path, NEWER), NEWER)
+    builds = make(tmp_path, Source(NEWER), table=TWO)
+    builds.note_start_failure(the_build(tmp_path, NEWER, "2.0"), "did not start")
+    assert builds.have() == the_build(tmp_path)
+
+
+def test_another_gives_each_build_on_disk_once_and_a_noted_one_only_when_asked(tmp_path):
+    put(build_path(tmp_path, LISTED), LISTED)
+    put(build_path(tmp_path, NEWER), NEWER)
+    builds = make(tmp_path, Source(NEWER), table=TWO)
+    newer, older = the_build(tmp_path, NEWER, "2.0"), the_build(tmp_path)
+    assert builds.another(set()) == newer and builds.another({newer.sha256}) == older
+    assert builds.another({newer.sha256, older.sha256}) is None
+    builds.note_start_failure(older, "did not start")
+    assert builds.another({newer.sha256}) is None
+    assert builds.another({newer.sha256}, whatever_noted=True) == older
+    os.remove(build_path(tmp_path, NEWER))
+    assert builds.another(set()) is None and builds.another(set(), whatever_noted=True) == older
+
+
+def test_a_note_of_the_one_build_table_does_not_hold_back_the_table_of_two(tmp_path):
+    """What an install on the release before wrote when Google began to serve the newer build."""
+    source = Source(NEWER)
+    assert make(tmp_path, source).ensure() == NoBuild(UNLISTED) and unlisted_note(tmp_path).exists()
+    assert build_path(tmp_path, NEWER).exists()         # kept under its hash, not executable, not handed out
+    builds = make(tmp_path, source, table=TWO)
+    assert builds.have() == builds.ensure() == the_build(tmp_path, NEWER, "2.0")
+    assert source.fetches == 1                          # the one that wrote the note: no second download
 
 
 def test_a_download_slower_than_the_time_limit_is_a_failed_download(tmp_path, monkeypatch):
