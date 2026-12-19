@@ -38,8 +38,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 # Platform, then SHA-256 to version: the builds measured on linux x86-64, the newest first. When a data
-# folder holds several, the first listed is the one used (`_on_disk`). An older build stays listed, so an
-# install that holds it goes on with it and is not sent to fetch.
+# folder holds several, those without a start-failure note come first, and among them the first listed
+# (`_on_disk`); one that does not start gives way to the next (`another`). An older build stays listed,
+# so an install that holds it goes on with it and is not sent to fetch.
 KNOWN_BUILDS: dict[str, dict[str, str]] = {
     "linux-x86_64": {
         "0df5230489498a73983fde3f1671068e801bee21ef93fc64dc6e186c902f0150": "1.0.24.1047115588",   # 12,050,583 bytes
@@ -349,6 +350,15 @@ class Builds:
             # Removed since it was hashed a line ago (another session erasing the folder).
             raise BuildChanged("the build is no longer there") from None
         return path
+
+    def another(self, tried: Iterable[str], *, whatever_noted: bool = False) -> Build | None:
+        """The next of this table's builds on disk whose hash is not in `tried`, for a caller whose build did
+        not start: one without a start-failure note, or, with `whatever_noted` (set-up, the operator's "try
+        again"), any, those without a note first. None when there is none. No network, no lock."""
+        for build, noted in self._on_disk():
+            if build.sha256 not in tried and (whatever_noted or not noted):
+                return build
+        return None
 
     # --- whether a build starts on this machine ---
 

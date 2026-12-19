@@ -127,7 +127,7 @@ class Rig:
     """One data folder, with its builds, its run folders, a sign-in and Google, and the `FileBytes` over them."""
 
     def __init__(self, root: Path, google, guard, *, build: bytes = BUILD, on_disk: bool = True,
-                 source=None, platform: str = PLATFORM):
+                 source=None, platform: str = PLATFORM, older: bool = False):
         root.mkdir()
         self.root = root
         self.data = root / "data"
@@ -139,7 +139,17 @@ class Rig:
         self.program = self.cli / f"gwscli-{self.sha}"
         self.build = Build(self.program, self.sha, "9.9.9")
         self.source = Source(build) if source is None else source
-        self.builds = Builds(self.data, table={PLATFORM: {self.sha: "9.9.9"}}, platform=platform, fetch=self.source)
+        table = {self.sha: "9.9.9"}
+        if older:           # a second build, listed after the first, on disk too: its `version` ends well
+            data = build + b"\n# an older build\n"
+            self.older = Build(self.cli / f"gwscli-{hashlib.sha256(data).hexdigest()}",
+                               hashlib.sha256(data).hexdigest(), "1.1.1")
+            self.older.path.write_bytes(data)
+            self.older.path.chmod(0o600)
+            Path(f"{self.older.path}.plan").write_text(json.dumps(
+                [["args_add", str(self.seen / "older-starts")], ["write", OUT, VERSION]]))
+            table[self.older.sha256] = "1.1.1"
+        self.builds = Builds(self.data, table={PLATFORM: table}, platform=platform, fetch=self.source)
         self.run_dirs = RunDirs(self.data)
         self.signin = SignIn(guard)
         self.google = google
@@ -171,6 +181,9 @@ class Rig:
     def starts(self) -> list[list[str]]:
         """The arguments of every start of the build, in order, as the stand-in itself noted them."""
         return self._lines("starts")
+
+    def older_starts(self) -> list[list[str]]:
+        return self._lines("older-starts")
 
     def transfers(self) -> list[list[str]]:
         return [args for args in self.starts() if args != ["version"]]
@@ -323,6 +336,35 @@ def no_build(rig_of, why: str) -> Rig:
     rig = rig_of()
     rig.builds.note_start_failure(rig.build, "noted by the test")
     return rig
+
+
+def test_a_build_that_does_not_start_gives_way_to_the_next_one_on_disk_in_the_same_call(rig_of):
+    rig = rig_of(older=True)
+    assert run(rig.files.route) == (rig.build, "") and rig.older_starts() == []     # the first listed, when it starts
+    rig.builds.forget_started(rig.build)
+    rig.plan(version=[["exit", 3]])
+    assert run(rig.files.route) == (rig.older, "")
+    assert rig.starts() == [["version"], ["version"]] and rig.older_starts() == [["version"]]
+    assert rig.notes() == [f"nostart-{rig.sha}.json"]
+    # From then on the older one, with no further check of either.
+    assert run(rig.files.route) == (rig.older, "") and len(rig.starts()) == 2 and len(rig.older_starts()) == 1
+
+
+def test_a_build_ended_by_a_signal_gives_way_for_that_call_only(rig_of):
+    """No note is written about it: the next call tries it again."""
+    rig = rig_of(older=True)
+    rig.plan(version=[["kill_self", signal.SIGKILL]])
+    assert run(rig.files.route) == (rig.older, "") and rig.notes() == []
+    rig.plan()
+    assert run(rig.files.route) == (rig.build, "")
+
+
+def test_a_transfer_does_not_try_a_build_noted_as_not_starting(rig_of):
+    rig = rig_of(older=True)
+    rig.builds.note_start_failure(rig.older, "noted by the test")
+    rig.plan(version=[["exit", 3]])
+    assert run(rig.files.route) == (None, NO_START) and rig.older_starts() == []
+    assert run(rig.files.route) == (None, NO_START) and len(rig.starts()) == 1     # both noted: nothing is started
 
 
 reasons = pytest.mark.parametrize("why", [NO_PLATFORM, FETCH_FAILED, UNLISTED, NO_START],

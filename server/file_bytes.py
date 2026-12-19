@@ -147,6 +147,20 @@ async def check_start(builds: Builds, run_dirs: RunDirs, build: Build) -> bool:
     return False
 
 
+async def starting(builds: Builds, run_dirs: RunDirs, build: Build | None, *, anew: bool = False) -> Build | None:
+    """`build` when it starts on this machine, else the next build on disk that does; None when none does.
+
+    Each build is tried once. A build this process has seen start is not checked again, except with
+    `anew` (set-up), which checks every time and also tries a build with a start-failure note."""
+    tried: set[str] = set()
+    while build is not None:
+        if (not anew and builds.has_started(build)) or await check_start(builds, run_dirs, build):
+            return build
+        tried.add(build.sha256)
+        build = await asyncio.to_thread(builds.another, tried, whatever_noted=anew)
+    return None
+
+
 class FileBytes:
     def __init__(self, signin, google, builds: Builds, run_dirs: RunDirs):
         self._signin = signin
@@ -159,9 +173,8 @@ class FileBytes:
         got = await asyncio.to_thread(self._builds.ensure)      # it may wait for a lock and download
         if not isinstance(got, Build):
             return None, got.reason
-        if not self._builds.has_started(got) and not await check_start(self._builds, self._run_dirs, got):
-            return None, NO_START
-        return got, ""
+        build = await starting(self._builds, self._run_dirs, got)
+        return (build, "") if build is not None else (None, NO_START)
 
     # --- uploads of a handoff file ---
 

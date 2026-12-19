@@ -401,6 +401,20 @@ def test_the_newer_build_that_did_not_start_gives_way_to_the_older_one_on_disk(t
     assert builds.have() == the_build(tmp_path)
 
 
+def test_another_gives_each_build_on_disk_once_and_a_noted_one_only_when_asked(tmp_path):
+    put(build_path(tmp_path, LISTED), LISTED)
+    put(build_path(tmp_path, NEWER), NEWER)
+    builds = make(tmp_path, Source(NEWER), table=TWO)
+    newer, older = the_build(tmp_path, NEWER, "2.0"), the_build(tmp_path)
+    assert builds.another(set()) == newer and builds.another({newer.sha256}) == older
+    assert builds.another({newer.sha256, older.sha256}) is None
+    builds.note_start_failure(older, "did not start")
+    assert builds.another({newer.sha256}) is None
+    assert builds.another({newer.sha256}, whatever_noted=True) == older
+    os.remove(build_path(tmp_path, NEWER))
+    assert builds.another(set()) is None and builds.another(set(), whatever_noted=True) == older
+
+
 def test_a_note_of_the_one_build_table_does_not_hold_back_the_table_of_two(tmp_path):
     """What an install on the release before wrote when Google began to serve the newer build."""
     source = Source(NEWER)

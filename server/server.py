@@ -35,7 +35,7 @@ from content import NoToken
 from drive_config import CONFIG, SERVICES
 from drive_shape import DEFAULT_EXPORT, EXPORTS, FOLDER, GOOGLE_SHEET, METADATA_ARGS, FileFacts
 from file_bytes import (FALLBACK_NOTE, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed, Downloaded, DownloadTooBig, FileBytes,
-                        TextTooLarge, check_start)
+                        TextTooLarge, starting)
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS, DESCRIPTIONS as GOOGLE_DESCRIPTIONS
 from outcomes import NotDone, Outcome, Written
 
@@ -268,8 +268,9 @@ async def _file_transfer() -> dict:
     A build is checked to start every time, whatever this process saw before. Runs signed in or not."""
     got = await asyncio.to_thread(_builds.ensure, anew=True)        # it may wait for a lock and download
     if isinstance(got, Build):
-        if await check_start(_builds, _run_dirs, got):
-            return {"program": got.version}
+        build = await starting(_builds, _run_dirs, got, anew=True)
+        if build is not None:
+            return {"program": build.version}
         why = NO_START
     else:
         why = got.reason
