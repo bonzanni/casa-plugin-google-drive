@@ -52,7 +52,8 @@ said about the connection. An update does not by itself end a sign-in.
   can still be true. Google refuses to rename it or change its content, and may call that a missing
   permission. So when Google refuses a change, look at `readOnly` before you tell the user they have no
   access. Someone locked it on purpose: unlock it (`update_file`, `readOnly` false) only if the user
-  wants that. `update_files` locks or unlocks several files in one call. Each result of `search_files`
+  wants that. A lock does not keep a file out of the bin: `trash_file` bins a locked file, and a folder
+  with locked files in it, without asking. `update_files` locks or unlocks several files in one call. Each result of `search_files`
   and `list_recent_files` carries `readOnly` too, so a search shows which of the files it returns are locked.
 - **A Google Sheet or Doc** is read and changed in place: see Google Sheets and Google Docs below.
   `read_file_content` gives a Sheet only as a description with sample data; an export (`download_file`

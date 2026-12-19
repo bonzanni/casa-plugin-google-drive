@@ -74,7 +74,7 @@ At uninstall Casa asks what to do:
 Tool calls to Google's Drive server carry file bytes only inside tight limits (about 7 MB up, 10 MB down). For larger files and older versions the plugin uses Google's Workspace CLI, `gwscli`, one of the two routes Google's rule for AI agents allows.
 
 - **Where it comes from**: `https://dl.google.com/workspace-cli/linux/gwscli`, fetched over TLS at `setup_google_drive` or on first need. It is not in this repository or the plugin's package: no grant to redistribute it was found.
-- **What is run**: only a build whose SHA-256 this release lists (version `1.0.6.1026726559`, linux x86-64), hashed again before every start. Google publishes no checksum and serves only its latest build at that address.
+- **What is run**: only a build whose SHA-256 this release lists (versions `1.0.24.1047115588` and `1.0.6.1026726559`, linux x86-64), hashed again before every start. Google publishes no checksum and serves only its latest build at that address, so when Google publishes a newer one, a new install has no file-transfer program until a release lists it: files then move inside the tool call, with its limits (7,000,000 bytes up, about 10 MB down, no older versions), and `setup_google_drive` says so. An install that already holds a listed build goes on with it.
 - **Without a usable build** (not fetched, a newer build Google now serves, or one that cannot start) files move inside the tool call: 7,000,000 bytes up, about 10 MB down, no older versions. Results say so, and `setup_google_drive` reports why.
 - **Not yet tried inside Casa's container.** If the program cannot run there, the limits above are what you get.
 
