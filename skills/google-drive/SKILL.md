@@ -171,6 +171,7 @@ somebody accepts it.
 - **`comment_on_doc`** comments on passages quoted from the listing, replies in a comment's or a
   suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text
   (`edits`: a post in a comment's thread, named by its `commentId` and `postId`), up to 50 in one call.
+  A reply on a resolved thread reopens it; to answer and keep it resolved, send the reply with action `resolve`.
   **`settle_doc_suggestions`** accepts or rejects suggestions by their IDs.
 - **One change can be several suggestions**: its text, and the style or the list of a paragraph. To settle the
   whole change, take every ID for it from `read_doc` with `threads: true`.

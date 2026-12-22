@@ -200,7 +200,8 @@ async def replace_in_doc(
         tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is searched.")] = None,
         suggest: Annotated[bool, Field(description=D_SUGGEST)] = False) -> str:
     """Replace passages of a Google Doc named by their text. Read it with read_doc first and give old_text exactly as listed there (curly and straight quotes, and fixed and ordinary spaces, count as the same), within one paragraph; it must occur once in the whole document (or the tab named), else all: true changes every place. Give the smallest piece that changes: only the words that differ are touched, so the rest keeps its look, links and comments, and new words take the look of those they replace. Marks in ⟦ ⟧ in old_text must stand in new_text the same and in the same order; the things they stand for stay. An empty new_text deletes; when old_text is a whole paragraph, the paragraph goes too, except where Google keeps it (the last, one before a table or a break, one with an image beside it): it is left empty, and the result says so. A line break in new_text starts a new paragraph. Up to 50 replacements in one call: all are made, or none. The result gives the places changed and the changed paragraphs as they now read, as many as fit, and how many more: read the document for those. It also names the links whose words changed: check that each still leads where its words say. With suggest: true the change is a suggestion and nothing changes until it is accepted. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
-    return await _planned(documentId, lambda doc: doc_edits.plan_replacements(doc, replacements, tab=tabId or ""),
+    return await _planned(documentId, lambda doc: doc_edits.plan_replacements(doc, replacements, tab=tabId or "",
+                                                                                 suggest=suggest),
                           what="Changing the text", suggest=suggest)
 
 
@@ -271,8 +272,8 @@ async def update_doc(
             "The revision of the read_doc the requests' positions come from."))],
         suggest: Annotated[bool, Field(description=(
             D_SUGGEST + " Google's guide says some kinds cannot be made as suggestions (tabs, named ranges, deleting"
-            " a header or footer, table column properties, some document style); what Google does with one is not"
-            " known, so read the document after such a call."))] = False) -> str:
+            " a header or footer, table column properties, some document style); Google refuses a batch with one,"
+            " and nothing is done."))] = False) -> str:
     pairs = []      # each request as its kind and its object, once checked
     with _app._nothing_sent():
         pairs += doc_edits.check_edits(requests)
@@ -363,7 +364,8 @@ async def comment_on_doc(
 comment_on_doc.__doc__ = (
     "Comment on quoted passages in a Google Doc, reply in a comment's or a suggestion's thread, resolve or reopen"
     " a comment thread, or give a post already made a new text. Give 1 to 50 entries together, all or none."
-    " Quote passages as read_doc lists them and take IDs from read_doc with threads."
+    " Quote passages as read_doc lists them and take IDs from read_doc with threads. A reply on a resolved thread"
+    " reopens it; to answer and keep it resolved, send the reply with action resolve."
     " Google may mail people who follow the thread or the document."
     " Google lets no agent delete a comment or a reply, so change its text or resolve the thread."
     + _ERRORS.format(nothing="changed nothing", done="made the change: read the threads before trying again"))

@@ -342,6 +342,46 @@ def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
         "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
 
 
+@pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
+@pytest.mark.parametrize("suggest", [False, True])
+def test_splitting_a_paragraph_with_a_suggested_style_or_list_is_refused_and_not_written(served, fakes, key,
+                                                                                         suggest):
+    line = paragraph("First")
+    line["paragraph"][key] = {"s.9": {}}
+    set_answers(fakes, "replace_in_doc", read=made(tab(TAB, "Tab 1", line, paragraph("Next."))))
+    replacements = [{"old_text": "First", "new_text": "First\nMine"}]
+    said = sdk_error("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=suggest))
+    assert "it is in a suggestion somebody still has to accept or reject" in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+LINKED_DOC = made(tab(TAB, "Tab 1", paragraph("See ", text("linked word", underline=True,
+                                                           link={"url": "https://example.com/"}), " here.")))
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_a_replacement_inside_linked_words_sets_their_link_only_when_direct(served, fakes, suggest):
+    """A suggestion's link set on text inside linked words is a suggestion of its own (measured 2026-12-22)."""
+    replacements = [{"old_text": "linked word", "new_text": "linked term"}]
+    plan = doc_edits.plan_replacements(doc_of(LINKED_DOC), replacements, suggest=suggest)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=LINKED_DOC)
+    sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=suggest))
+    (_, sent, _), = fakes["docs"].calls[1:]
+    assert sent["requests"] == plan.requests
+    assert ('"link"' in json.dumps(sent["requests"])) is not suggest
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_paragraphs_added_after_linked_words_are_planned_alike_in_both_modes(served, fakes, suggest):
+    """add_to_doc puts no text inside linked words: a new paragraph's look leaves the link out."""
+    paragraphs = [{"text": "Mine", "style": "body"}]
+    plan = doc_edits.plan_paragraphs(doc_of(LINKED_DOC), paragraphs, after_text="here.")
+    set_answers(fakes, "add_to_doc", receipt=done(len(plan.requests)), read=LINKED_DOC)
+    sdk("add_to_doc", dict(documentId=DOC_ID, paragraphs=paragraphs, after_text="here.", suggest=suggest))
+    (_, sent, _), = fakes["docs"].calls[1:]
+    assert sent["requests"] == plan.requests
+
+
 ONE_INSERTION = made(tab(TAB, "Tab 1", paragraph(text("First\n", inserted="s.1")),
                          paragraph(text("Second", inserted="s.1"))))
 
@@ -888,10 +928,13 @@ def test_each_write_says_what_its_two_errors_mean(tool):
     assert 'An error that begins "Not done:"' in own and 'One that begins "Not confirmed:" may have' in own
 
 
-def test_update_doc_says_what_is_known_of_kinds_google_may_not_take_as_suggestions():
+def test_update_doc_says_google_refuses_kinds_it_does_not_take_as_suggestions():
+    """Measured 2026-12-22: a named range sent as a suggestion was refused and nothing was done."""
     said = descriptions()["update_doc"].input_schema["properties"]["suggest"]["description"]
     assert "Google's guide says some kinds cannot be made as suggestions" in said
-    assert "is not known, so read the document after such a call" in said and "refuses" not in said
+    assert "Google refuses a batch with one, and nothing is done." in said and "not known" not in said
+    own = descriptions()["update_doc"].description
+    assert "Google refuses the batch if the document changed since." in own    # measured for a suggested one too
 
 
 def test_update_doc_names_every_kind_and_its_rules():

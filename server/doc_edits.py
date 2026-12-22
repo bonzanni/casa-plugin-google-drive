@@ -350,10 +350,11 @@ def _segment_kinds(doc: Doc) -> dict:
 
 # --- replacing ---
 
-def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> Plan:
+def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "", suggest: bool = False) -> Plan:
     """The requests that replace passages named by their text (`old_text`, `new_text`, and `all` for every place):
     all of them, or a refusal that names the first that cannot be done. One whose places all read as asked already
-    changes none, and is refused only when nothing else changes either."""
+    changes none, and is refused only when nothing else changes either. `suggest`: the requests are sent as a
+    suggestion."""
     if not 1 <= len(replacements) <= MOST:
         raise DocRefused(HOW_MANY + NOTHING)
     taken, edits, notes, places_changed = {}, [], [], 0
@@ -371,7 +372,7 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> P
                 marks=", ".join(_and_more(marks[:PLACES], len(marks)))))
     if not edits:
         raise DocRefused(f"Replacement 1: {SAME}{NOTHING}")
-    return Plan(_in_order(doc, edits), {"places_changed": places_changed, **_result(doc, edits, notes)})
+    return Plan(_in_order(doc, edits, suggest), {"places_changed": places_changed, **_result(doc, edits, notes)})
 
 
 def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
@@ -416,8 +417,8 @@ def _edits(match: Match, old_text: str, new_text: str, above: Paragraph | None) 
     for first, last, piece in zip(starts, ends, pieces):
         for edit in _stretch_edits(match, first, last, written[first - match.first:last - match.first], piece, curled):
             check_text(edit.text, "new_text")
-            if _touches_a_suggestion(edit, above):
-                raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))
+            if _touches_a_suggestion(edit, above) or "\n" in edit.text and edit.paragraph.style_suggested:
+                raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))   # a cut hands a suggested style or list on
             edits.append(edit)
     return edits
 
@@ -664,7 +665,7 @@ def _inside_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int)
 
 # --- the requests ---
 
-def _in_order(doc: Doc, edits: list[_Edit]) -> list[dict]:
+def _in_order(doc: Doc, edits: list[_Edit], suggest: bool) -> list[dict]:
     """The requests of all edits, per tab and segment from the last position to the first, so that none moves
     another's. Where two act at one position, the later passage comes first: what the other one adds there then lands
     before it."""
@@ -674,7 +675,7 @@ def _in_order(doc: Doc, edits: list[_Edit]) -> list[dict]:
     last_first = sorted(edits, key=lambda edit: (_position(edit.paragraph, edit.first), edit.passage, edit.first),
                         reverse=True)
     last_first.sort(key=lambda edit: segments[edit.paragraph.tab, edit.paragraph.segment])
-    return [request for edit in last_first for request in _requests(edit)]
+    return [request for edit in last_first for request in _requests(edit, suggest)]
 
 
 def _position(paragraph: Paragraph, at: int) -> int:
@@ -699,11 +700,12 @@ def _length(text: str) -> int:
     return sum(2 if ord(character) > 0xFFFF else 1 for character in text)
 
 
-def _requests(edit: _Edit) -> list[dict]:
+def _requests(edit: _Edit, suggest: bool) -> list[dict]:
     """The new text before the old, then the old text away, then the look of the new set outright. Text that is to have
     a link goes inside the linked words and has it from there. Only a web address is set too, which holds when another
     edit takes the words beside it away; Google sets no link to a bookmark. One linked character has no inside, so
-    there any link is set."""
+    there any link is set. In a suggestion nothing is taken away before it is accepted, and a link set inside linked
+    words is a suggestion of its own, so there none is set."""
     paragraph = edit.paragraph
     where = _segment(paragraph)
     start = _position(paragraph, edit.first)
@@ -717,7 +719,7 @@ def _requests(edit: _Edit) -> list[dict]:
         if first < last:
             requests.append({"deleteContentRange": {"range": {"startIndex": first, "endIndex": last, **where}}})
     if edit.text:
-        is_set = edit.inside is None or "url" in edit.look["link"]
+        is_set = edit.inside is None or "url" in edit.look["link"] and not suggest
         fields = [field for field in TS if field != "link" or is_set]
         requests.append({"updateTextStyle": {
             "range": {"startIndex": start, "endIndex": start + size, **where},
@@ -847,7 +849,8 @@ def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "
         if paragraph.units:
             (group,), where = _beside(doc, paragraph, new, after=True)
         else:
-            _check_end(paragraph)
+            if paragraph.end_suggested:     # the image goes into it: its style or list stays as it is
+                _check_end(paragraph)
             group, where = _Group(paragraph, "into", []), f"in the empty paragraph at {at_index}"
             where += f" of {_segment_kinds(doc)[segment]} {segment}" if segment else ""
     size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))

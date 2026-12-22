@@ -136,6 +136,10 @@ def test_the_skills_comments_name_the_comment_tools_and_no_tap():
     threads = doc_threads_part(skill)
     for tool in ("read_doc", "comment_on_doc", "settle_doc_suggestions", "replace_in_doc", "add_to_doc", "update_doc"):
         assert f"`{tool}`" in threads, tool
+    # Measured 2026-12-22: a reply with text alone reopens a resolved thread.
+    assert skill.count("A reply on a resolved thread reopens it; to answer and keep it resolved, send the reply with"
+                       " action `resolve`.") == 1
+    assert "reopens it" in threads.split("- **`comment_on_doc`**")[1].split(" - **")[0]
     # Which tools Sheets and Slides use is said once, under Comments, not again for a Google Doc.
     for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
         assert tool not in threads, tool
@@ -187,6 +191,13 @@ def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
                 "which kinds of request Google takes as suggestions through `update_doc`",
                 "on a Workspace account, several comments in one call and a comment tied to the revision"):
         assert gap in unmeasured, gap
+    # Measured on 2026-12-22 since: a suggestion tied to an old revision, a kind that cannot be a suggestion, a line
+    # end or a paragraph before one with a suggested style or list, a suggested replacement inside a link.
+    assert "a suggestion tied to a revision" not in unmeasured and "what it does with one it does not" not in unmeasured
+    assert "a suggestion tied to the revision before refused as a direct write is" in measured
+    assert "(a named range) sent through `update_doc` as one refused with nothing done" in measured
+    assert "got that style or list for real while the suggestion stayed on the old part" in measured
+    assert "a change of the link to itself" in measured
     # Which account measured what, and that Google asks before every write on a document readable by link.
     assert "On the personal account only: reopening a thread" in measured
     assert "On the personal account, while suggestions were open, a copy had no comments" in measured
@@ -221,6 +232,7 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
     assert f"{doc_threads.THREADS_LIMIT:,} characters" in limits
     assert "which the list of every open ID can pass" in limits
     assert "Each write is tied to" not in limits and "and `comment_on_doc` when it makes new comments" in limits
+    assert "not edited in the wrong place, whether the write is direct or a suggestion" in limits
     assert "settling suggestions name their thread or suggestion by ID and send no revision" in limits
     # What a result does not promise: every changed paragraph; the card does not say which image.
     assert "each changed paragraph" not in docs and "counts the rest" in docs

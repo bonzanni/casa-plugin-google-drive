@@ -291,13 +291,14 @@ def judge(requests: list[dict]) -> Judge:
 
 
 def result(plan: ThreadPlan, replies: list, edits: list, receipt: dict) -> dict:
-    """New threads come first in the receipt. A reply with an action counts towards both."""
+    """New threads come first in the receipt. A reply with an action counts towards both. What was resolved or
+    reopened is what Google's receipts say: a reply with text alone on a resolved thread reopens it."""
     answers = receipt["replies"][0]["api_replies"]
     comments = [{"commentId": answer["insertComment"]["commentThread"]["commentId"], "on": passage}
                 for answer, passage in zip(answers, plan.on)]
+    actions = [answer.get("addCommentReply", {}).get("post", {}).get("commentAction") for answer in answers]
     return {"comments": comments, "replies": sum("reply" in reply for reply in replies),
-            "resolved": sum(reply.get("action") == "resolve" for reply in replies),
-            "reopened": sum(reply.get("action") == "reopen" for reply in replies), "edited": len(edits)}
+            "resolved": actions.count("RESOLVE"), "reopened": actions.count("REOPEN"), "edited": len(edits)}
 
 
 GIVE_IDS = f"Give 1 to {MOST} suggestion IDs in accept and reject together."

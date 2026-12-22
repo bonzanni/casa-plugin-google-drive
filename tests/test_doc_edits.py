@@ -995,6 +995,41 @@ def test_a_link_is_said_after_the_words_of_more_than_one_look():
         f'{de.MIXED} In: "three". "three" now links to https://a.example/')
 
 
+# A suggestion that sets the link on text put inside linked words is a second suggestion of its own, a change of the
+# link to itself (measured 2026-12-22); the text has the link from its place.
+LINK = {"url": "https://example.com/"}
+IN_LINK = [{"insertText": {"location": {"index": 12, "tabId": "t.0"}, "text": "term"}},
+           {"deleteContentRange": {"range": {"startIndex": 16, "endIndex": 20, "tabId": "t.0"}}},
+           {"updateTextStyle": {"range": {"startIndex": 12, "endIndex": 16, "tabId": "t.0"},
+                                "textStyle": {"underline": True, "link": LINK}, "fields": TS}}]
+
+
+def test_a_direct_replacement_inside_linked_words_sets_their_link():
+    before = one(paragraph("See ", text("linked word", underline=True, link=LINK), " here."))
+    assert checked_plan(before, change("linked word", "linked term")).requests == IN_LINK
+
+
+@pytest.mark.parametrize("old, words", [("linked word", "linked word"), ("word", "word")])
+def test_a_suggested_replacement_inside_linked_words_sets_no_link(old, words):
+    before = one(paragraph("See ", text(words, underline=True, link=LINK), " here."))
+    direct = checked_plan(before, change(old, old.replace("word", "term"))).requests
+    suggested = de.plan_replacements(dm.read(before), [change(old, old.replace("word", "term"))],
+                                     suggest=True).requests
+    assert suggested[:-1] == direct[:-1]
+    assert suggested[-1]["updateTextStyle"] == {**direct[-1]["updateTextStyle"], "textStyle": {"underline": True},
+                                                "fields": TS.removesuffix(",link")}
+    assert [unit.style.get("link") for unit in dm.read(applied(before, suggested)).paragraphs[0].units[4:8]] == [
+        LINK] * 4
+
+
+def test_a_suggested_replacement_of_one_linked_character_still_sets_the_link():
+    """Text with no linked words on both sides of it is not inside them: its link is set as in a direct write."""
+    before = one(paragraph("See ", text("w", underline=True, link=LINK), " here."))
+    plan = de.plan_replacements(dm.read(before), [change("w", "term")], suggest=True)
+    assert plan.requests == checked_plan(before, change("w", "term")).requests
+    assert plan.requests[-1]["updateTextStyle"]["textStyle"]["link"] == LINK
+
+
 def test_a_place_that_needs_no_change_is_not_counted():
     before = one("say “x”", 'say "x"')
     plan = checked_plan(before, change('"x"', "“x”", all=True))
@@ -2318,6 +2353,15 @@ def test_an_empty_paragraph_with_a_suggested_end_takes_nothing(where):
         de.plan_image(before, PICTURE, **where)
 
 
+@pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
+def test_an_image_at_the_position_of_an_empty_paragraph_with_a_suggested_style_or_list_is_planned(key):
+    """The image goes into the paragraph: no line end is taken away and no paragraph is cut from it."""
+    empty = paragraph("")
+    empty["paragraph"][key] = {"s.9": {}}
+    plan = de.plan_image(dm.read(one("x", empty)), PICTURE, at_index=3)
+    assert plan.requests == [{"insertInlineImage": {"uri": PICTURE, "location": {"index": 3, "tabId": "t.0"}}}]
+
+
 def test_a_change_in_a_pending_suggestion_names_the_tool_that_settles_it():
     before = one(paragraph(text("word", inserted="s.1"), text("\n", style_change=BOLD)))
     with pytest.raises(de.DocRefused) as refused:
@@ -2357,10 +2401,43 @@ def test_adding_after_such_a_paragraph_is_carried_by_the_next_one(suggested_para
         assert (edit["range"]["startIndex"] if "range" in edit else edit["location"]["index"]) >= 13
 
 
+@pytest.mark.parametrize("planning", ["paragraphs", "image"])
+@pytest.mark.parametrize("place", ["body", "cell", "header"])
+def test_adding_before_such_a_paragraph_at_the_start_of_a_segment_or_cell_is_refused(suggested_paragraph, place,
+                                                                                     planning):
+    """Nothing stands before it to carry the addition, and cut from it the new paragraphs would take its suggested
+    style or list over."""
+    before = {"body": lambda: one(suggested_paragraph, "Next."),
+              "cell": lambda: one("x", table([cell(suggested_paragraph, "Next.")])),
+              "header": lambda: one("x", headers={"kix.h": [suggested_paragraph, "Next."]})}[place]()
+    doc = dm.read(before)
+    with pytest.raises(de.DocRefused) as refused:
+        if planning == "paragraphs":
+            de.plan_paragraphs(doc, new(("a", "body")), before_text="Whole line.")
+        else:
+            de.plan_image(doc, PICTURE, before_text="Whole line.")
+    assert str(refused.value) == de.END_SUGGESTED.format(text='"Whole line."')
+
+
 def test_a_replacement_inside_such_a_paragraph_that_keeps_its_end_is_planned(suggested_paragraph):
     before = one(suggested_paragraph, "Next.")
     plan = checked_plan(before, change("Whole", "Entire"))
     assert dm.read(applied(before, plan.requests)).paragraphs[0].text == "Entire line."
+
+
+@pytest.mark.parametrize("old, new_text", [("Whole line.", "Whole line.\nMine"), ("line", "li\nne"),
+                                           ("Whole", "Mine\nEntire")])
+def test_a_replacement_that_splits_such_a_paragraph_is_refused(suggested_paragraph, old, new_text):
+    """A line end put into it cuts a new paragraph, which takes the suggested style or list over."""
+    assert refusal(one(suggested_paragraph, "Next."), change(old, new_text)) == (
+        f'Replacement 1: "{old}": {SUGGESTED}. Nothing was changed.')
+
+
+def test_the_same_split_of_a_paragraph_without_a_suggested_style_or_list_is_planned():
+    before = one("Whole line.", "Next.")
+    plan = checked_plan(before, change("Whole line.", "Whole line.\nMine"))
+    assert [each.text for each in dm.read(applied(before, plan.requests)).paragraphs] == ["Whole line.", "Mine",
+                                                                                          "Next."]
 
 
 # Only taking its line end away, or cutting new paragraphs from it, would settle a paragraph's suggested style or list.

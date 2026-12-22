@@ -64,6 +64,14 @@ def test_a_mixed_call_is_one_write_and_counts_each(served, fakes):
     assert got["comments"] == [{"commentId": "doco.new1", "on": "Body after."}]
 
 
+def test_a_plain_reply_that_reopened_a_resolved_thread_is_counted_as_reopened(served, fakes):
+    """Measured 2026-12-22: Google's receipt of a reply with text alone on a resolved thread holds REOPEN."""
+    answer(fakes, receipt(REOPENED))
+    got = json.loads(sdk(TOOL, dict(documentId=DOC_ID, replies=[REPLY])))
+    assert fakes["docs"].calls == [("update_doc", {"documentId": DOC_ID, "requests": [ADD]}, "once")]
+    assert [got[k] for k in ("replies", "resolved", "reopened", "edited")] == [1, 0, 1, 0]
+
+
 def test_a_document_changed_since_the_read_is_googles_refusal_sent_once(served, fakes):
     answer(fakes, GoogleToolError(STALE))
     error = sdk_error(TOOL, dict(documentId=DOC_ID, comments=[COMMENT]))
@@ -125,6 +133,8 @@ def test_the_tool_is_served_unprotected_in_edit_only():
 def test_the_description_fits_and_says_what_cannot_be_deleted():
     description = descriptions()[TOOL].description
     assert len(description) <= 2000 and "delete a comment or a reply" in description
+    assert description.count("A reply on a resolved thread reopens it; to answer and keep it resolved, send the"
+                             " reply with action resolve.") == 1
     assert "Google may mail" in description and "read_doc with threads" in description
 
 
