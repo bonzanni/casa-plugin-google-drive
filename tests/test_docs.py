@@ -202,9 +202,12 @@ def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
     assert "On the personal account only: reopening a thread" in measured
     assert "On the personal account, while suggestions were open, a copy had no comments" in measured
     assert "(personal account)" not in measured
-    # The personal test account is a consumer @gmail.com one: only what it measured is taken out of the gaps.
-    assert unmeasured.rstrip().endswith("on a consumer @gmail.com account, everything but the comments and"
-                                        " suggestions in a Doc measured on 2026-12-22.")
+    # The personal test account is a consumer @gmail.com one: the README names what was run on it, and only
+    # that is taken out of the gaps.
+    assert "A consumer @gmail.com account is **untested**" not in readme
+    assert "- **A consumer @gmail.com account** is served by Google's Drive, Sheets and Docs servers" in readme
+    assert "The limits in this list were not measured again on it." in readme
+    assert "on a consumer @gmail.com account, everything the line about it above does not name" in unmeasured
     gaps = " ".join(README.read_text().split("- **Docs gaps, accepted**")[1].split("\n- ")[0].split())
     assert "Google asks before no change in a Doc" not in readme
     assert "it asks before a comment, a suggestion and an edit alike, and the plugin answers yes once" in gaps
