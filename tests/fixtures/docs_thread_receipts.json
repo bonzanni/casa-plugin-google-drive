@@ -53,7 +53,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs5_q3pWB1aHTrqHA_cjAJzLIOTV7-lnluosiufW_1kM-pwztDmSY3iNRjBhAlHJIrPldWdMxKO4zQSvuWWiuIXpHRRBx3jC4sEA3Wgdv"
+      "requiredRevisionId": "rev-1"
     }
   },
   "reply": {
@@ -82,7 +82,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs5991uIDKfsOmx8siezgqyXnAcWiHpCYK6brAAa9MvHUfta26op-s2ZPDAY8bx2JvfCMfNSdFDhE_3lvQVJY9dCEij9bTmVTC5kXHc3J"
+      "requiredRevisionId": "rev-2"
     }
   },
   "resolve": {
@@ -110,7 +110,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs5-02SSeulEZlsiK6187WQli3pDUpPHJcRkGOUuy_SxnDfD_BvSfxJrmD2owSiMMPlvfjo4wbwqWpzsIiKMFe9mVClk-w4-hkjk4NaWu"
+      "requiredRevisionId": "rev-3"
     }
   },
   "edit": {
@@ -124,7 +124,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs5_aFWj5w2IvrfmhU_MJqVq3d01Kg2BFiVMtuCWlrO6pSS5K0qflI_E1oPxKM4FPS7-EV-XhGrzhTp3j1P3HtFY-55Bx-o5_ZPm8t7q1"
+      "requiredRevisionId": "rev-4"
     }
   },
   "settle": {
@@ -140,7 +140,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs58ilvfwiEyAL8tITd1F2hkeRbd8bmTGIBxpl6kEDzgkLwTGZSEknTRiLbIXm1F7CaFSus3EMyqU_JRsDxFmWBqrqaZz8EcWMyRBIeaC"
+      "requiredRevisionId": "rev-5"
     }
   },
   "suggest": {
@@ -164,7 +164,7 @@
       }
     ],
     "writeControl": {
-      "requiredRevisionId": "AIABs58EFSCUCt_TlvS8o-JmGw4E1KoqN_xX76iyntA09xJkSUU-CbdDiaiX_wkev9mIWuV6MfEeCoZPSiIVyYlaEotqefngjySDLDqticzP"
+      "requiredRevisionId": "rev-6"
     }
   }
 }

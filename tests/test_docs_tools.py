@@ -289,6 +289,28 @@ def test_a_suggested_replace_all_counts_places_suggested_not_changed(served, fak
     assert got["notes"] == ["Request 1 (replaceAllText): 3 places suggested."]
 
 
+@pytest.mark.parametrize("nothing", [{"replaceAllText": {}}, {"replaceAllText": {"occurrencesChanged": 0}}, {}])
+def test_a_suggested_replace_all_that_matched_nothing_says_no_suggestion_was_made(served, fakes, nothing):
+    receipt = done(2)
+    receipt["replies"][0]["api_replies"] = [nothing, nothing]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    requests = [carrying("replaceAllText", "y")] * 2
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=requests, revision=REVISION, suggest=True)))
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", "replies": [nothing, nothing],
+                   "notes": ["Request 1 (replaceAllText): nothing matched.",
+                             "Request 2 (replaceAllText): nothing matched."],
+                   "note": "Nothing matched, so no suggestion was made."}
+
+
+def test_a_suggested_batch_with_one_replace_all_that_matched_is_a_suggestion(served, fakes):
+    receipt = done(2)
+    receipt["replies"][0]["api_replies"] = [{"replaceAllText": {}}, {"replaceAllText": {"occurrencesChanged": 1}}]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[carrying("replaceAllText", "y")] * 2,
+                                            revision=REVISION, suggest=True)))
+    assert got["suggested"] is True and got["note"] == docs_tools.SUGGESTED_NOTE
+
+
 def test_without_suggest_the_result_has_no_suggested_key(served, fakes):
     set_answers(fakes, "replace_in_doc")
     assert "suggested" not in json.loads(sdk("replace_in_doc", CASES["replace_in_doc"][1]))
@@ -318,6 +340,21 @@ def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
     assert fakes["docs"].calls == [READ_CALL, ("update_doc", {
         "documentId": DOC_ID, "requests": plan.requests,
         "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
+
+
+ONE_INSERTION = made(tab(TAB, "Tab 1", paragraph(text("First\n", inserted="s.1")),
+                         paragraph(text("Second", inserted="s.1"))))
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_an_addition_inside_a_suggested_insertion_of_several_paragraphs_is_refused_and_not_written(served, fakes,
+                                                                                                   suggest):
+    set_answers(fakes, "add_to_doc", read=ONE_INSERTION)
+    said = sdk_error("add_to_doc", dict(documentId=DOC_ID, paragraphs=[{"text": "Mine", "style": "body"}],
+                                        before_text="Second", suggest=suggest))
+    shown = f'"{doc_model.INSERTED}First{doc_model.END_OF_SUGGESTION}"'
+    assert said == "Not done: " + doc_edits.END_SUGGESTED.format(text=shown)
+    assert fakes["docs"].calls == [READ_CALL]
 
 
 def test_words_of_several_looks_replaced_are_named_in_the_note(served, fakes):
@@ -849,6 +886,12 @@ def test_each_tool_is_described_in_its_own_words_first(tool):
 def test_each_write_says_what_its_two_errors_mean(tool):
     own = descriptions()[tool].description
     assert 'An error that begins "Not done:"' in own and 'One that begins "Not confirmed:" may have' in own
+
+
+def test_update_doc_says_what_is_known_of_kinds_google_may_not_take_as_suggestions():
+    said = descriptions()["update_doc"].input_schema["properties"]["suggest"]["description"]
+    assert "Google's guide says some kinds cannot be made as suggestions" in said
+    assert "is not known, so read the document after such a call" in said and "refuses" not in said
 
 
 def test_update_doc_names_every_kind_and_its_rules():

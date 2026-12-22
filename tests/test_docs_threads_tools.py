@@ -16,6 +16,8 @@ RECEIPTS = recorded("docs_thread_receipts.json")
 NEW, ANSWER, RESOLVE, EDIT = [copy.deepcopy(RECEIPTS[k]["replies"][0]["api_replies"][0])
                               for k in ("comments", "reply", "resolve", "edit")]
 NEW["insertComment"]["commentThread"]["commentId"] = "doco.new1"
+REOPENED = copy.deepcopy(ANSWER)        # Google's receipt repeats the action asked
+REOPENED["addCommentReply"]["post"]["commentAction"] = "REOPEN"
 COMMENT = dict(on_text="Body after.", comment="Why?")
 REPLY = dict(commentId="a", reply="Yes")
 CHANGE = dict(commentId="b", postId="p", text="New")
@@ -54,7 +56,7 @@ def test_replies_and_edits_alone_read_nothing_and_send_no_revision(served, fakes
 
 
 def test_a_mixed_call_is_one_write_and_counts_each(served, fakes):
-    answer(fakes, receipt(NEW, RESOLVE, ANSWER, EDIT))
+    answer(fakes, receipt(NEW, RESOLVE, REOPENED, EDIT))
     replies = [dict(commentId="a", action="resolve"), dict(REPLY, action="reopen")]
     got = json.loads(sdk(TOOL, dict(documentId=DOC_ID, comments=[COMMENT], replies=replies, edits=[CHANGE])))
     assert [name for name, _, _ in fakes["docs"].calls] == ["read_doc", "update_doc"]

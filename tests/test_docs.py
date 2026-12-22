@@ -133,9 +133,11 @@ def test_the_skills_comments_name_the_comment_tools_and_no_tap():
     for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment", "comment_on_doc"):
         assert tool in comments, tool
     threads = doc_threads_part(skill)
-    for tool in ("read_doc", "comment_on_doc", "settle_doc_suggestions", "add_comment_reply", "resolve_comment_thread",
-                 "add_sheet_comment", "replace_in_doc", "add_to_doc", "update_doc"):
+    for tool in ("read_doc", "comment_on_doc", "settle_doc_suggestions", "replace_in_doc", "add_to_doc", "update_doc"):
         assert f"`{tool}`" in threads, tool
+    # Which tools Sheets and Slides use is said once, under Comments, not again for a Google Doc.
+    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
+        assert tool not in threads, tool
     for part in (comments, threads):
         assert "card" not in part and "tap" not in part and "ask the user" not in part
     # The operator's rule (design 3): the agent edits, comments and settles without asking first.
@@ -163,7 +165,12 @@ def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
     assert "has no comments, no suggestions and the text as it was before them" in threads
     assert "shows the old and the new words side by side" in threads and "before you export" in threads
     assert "ends in the app's name" in threads and "cannot be told apart by name" in threads
-    assert "Google may mail" in threads
+    assert "`me` alone does not tell your posts from the user's" in threads
+    # Said once, under Comments, for every kind of file.
+    assert skill.count("Google may mail") == 1 and "Google may mail" in skill.split("- **Comments**")[1].split("## ")[0]
+    # A suggestion is not accepted to get past a refusal (the refusal's own words are pinned in test_doc_edits).
+    assert "is not accepted to get past this" in threads and "in one suggested call" in threads
+    assert "`edits`: a post in a comment's thread" in threads
     # The README: no tap on the comment tools, the new arguments in the Docs rows, the measurements of 2026-12-22.
     rows = {line.split("|")[1].strip(): line for line in README.read_text().splitlines() if line.startswith("| `")}
     for cell, row in rows.items():
@@ -175,8 +182,18 @@ def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
     assert "2026-12-22" in measured and "under every sharing state" in measured
     unmeasured = readme.split("**Not measured**")[1].split("## ")[0]
     for gap in ("a document the account may only comment on", "a suggestion typed by hand",
-                "whether Google mails anybody", "a post typed by hand"):
+                "whether Google mails anybody", "a post typed by hand",
+                "which kinds of request Google takes as suggestions through `update_doc`",
+                "on a Workspace account, several comments in one call and a comment tied to the revision"):
         assert gap in unmeasured, gap
+    # Which account measured what, and that Google asks before every write on a document readable by link.
+    assert "On the personal account only: reopening a thread" in measured
+    # The personal test account is a consumer @gmail.com one: only what it measured is taken out of the gaps.
+    assert unmeasured.rstrip().endswith("on a consumer @gmail.com account, everything but the comments and"
+                                        " suggestions in a Doc measured on 2026-12-22.")
+    gaps = " ".join(README.read_text().split("- **Docs gaps, accepted**")[1].split("\n- ")[0].split())
+    assert "Google asks before no change in a Doc" not in readme
+    assert "it asks before a comment, a suggestion and an edit alike, and the plugin answers yes once" in gaps
     security = readme.split("## Security")[1].split("## ")[0]
     assert "cannot be deleted by the agent" in security and "may be mailed by Google" in security
 
@@ -199,7 +216,13 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
     assert f"{doc_model.LIMIT:,} characters" in limits and "comes whole" in limits
     # What a result does not promise: every changed paragraph; the card does not say which image.
     assert "each changed paragraph" not in docs and "counts the rest" in docs
+    assert "with `suggest`, as they would read once accepted" in docs
+    assert "read the threads too (`threads: true`" in docs.split("- **The text tools first**")[0]
     assert "which one it replaces" in docs.split("- **An image**")[1]
+    # Google asks before a change on a document readable by link (measured 2026-12-22), and nowhere else.
+    deleting = docs.split("- **Deleting**")[1].split(" - **")[0]
+    assert "Google asks nobody" not in docs
+    assert "anybody with the link can read, Google asks before any change and the plugin answers once" in deleting
 
 
 def test_the_chain_to_a_signed_pdf_stands_once():

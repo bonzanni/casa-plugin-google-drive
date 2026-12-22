@@ -7,7 +7,8 @@ import pytest
 import doc_edits
 import doc_model
 import doc_threads
-from doc_threads import CUT, RESOLVED_LEFT_OUT, TEXTS_SHORTENED, THREADS_LIMIT, listed
+from doc_threads import (CUT, DETAILS_LEFT_OUT, ONLY_IDS, POSTS_LEFT_OUT, RESOLVED_LEFT_OUT, TEXTS_SHORTENED,
+                         THREADS_LIMIT, listed)
 from docs_made import contents, made, paragraph, tab, table, text
 from test_server_writes import recorded
 
@@ -44,6 +45,13 @@ def test_a_post_that_only_resolved_reads_resolved():
     comment = dict(PENDING["comments"][0], replies=replies)
     posts = shown({"comments": [comment]})["comments"][0]["posts"]
     assert [post["text"] for post in posts[1:]] == ["(resolved)", "(reopened)", "Done. (resolved)"]
+
+
+def test_a_thread_without_its_first_post_or_a_post_without_its_id_is_listed_with_what_there_is():
+    reply = {"author": {"displayName": "Jo Example"}, "content": "Why?"}
+    thread = {"commentId": "c", "status": "OPEN", "replies": [reply]}
+    assert shown({"comments": [thread]})["comments"] == [
+        {"commentId": "c", "posts": [{"by": "Jo Example", "text": "Why?"}]}]
 
 
 def test_me_is_given_only_where_google_gives_it():
@@ -121,7 +129,7 @@ def test_past_the_budget_resolved_threads_go_first_and_are_counted():
 def test_sixty_open_threads_with_long_posts_keep_every_id_within_the_budget():
     suggestions = [dict(SUGGESTION, suggestionId=f"s.{i}") for i in range(20)]
     got = shown({"comments": comments(60), "suggestions": suggestions})
-    assert size(got) <= THREADS_LIMIT and got["threads_note"] == TEXTS_SHORTENED
+    assert size(got) <= THREADS_LIMIT and got["threads_note"] == f"{DETAILS_LEFT_OUT} {TEXTS_SHORTENED}"
     assert [c["commentId"] for c in got["comments"]] == [str(i) for i in range(60)]
     assert [s["suggestionId"] for s in got["suggestions"]] == [f"s.{i}" for i in range(20)]
 
@@ -136,8 +144,46 @@ def test_long_quotes_and_many_lines_are_cut_too():
 
 def test_ids_alone_past_the_budget_are_all_given():
     got = shown({"comments": comments(600)})
-    assert size(got) > THREADS_LIMIT and got["threads_note"] == TEXTS_SHORTENED
+    assert size(got) > THREADS_LIMIT and got["threads_note"] == ONLY_IDS
     assert got["comments"] == [{"commentId": str(i)} for i in range(600)]
+
+
+def recorded_shape(count, status="OPEN"):
+    """Threads as Google lists them: a comment of 85 characters on a quote of 29, and one reply of 30."""
+    threads = []
+    for i in range(count):
+        thread = copy.deepcopy(PENDING["comments"][0])
+        thread.update(commentId=f"doco.{status[0]}{i:021d}", plainTextQuote="q" * 29, status=status)
+        thread["headPost"].update(postId=thread["commentId"], content="c" * 85)
+        thread["replies"][0].update(postId=f"doco.r{status[0]}{i:020d}", content="r" * 30)
+        threads.append(thread)
+    return threads
+
+
+def test_thirty_open_threads_of_the_recorded_shape_keep_their_posts_texts():
+    got = shown({"comments": recorded_shape(30) + recorded_shape(5, "RESOLVED")})
+    assert size(got) <= THREADS_LIMIT and len(got["comments"]) == 30
+    assert got["threads_note"] == f"{RESOLVED_LEFT_OUT.format(count=5)} {DETAILS_LEFT_OUT}"
+    for thread, comment in zip(recorded_shape(30), got["comments"]):
+        reply = thread["replies"][0]
+        assert comment == {"commentId": thread["commentId"], "on": "q" * 29, "posts": [
+            {"by": "Jo Example", "me": True, "text": "c" * 85},
+            {"postId": reply["postId"], "by": "Jo Example", "me": True, "text": "r" * 30}]}
+
+
+def test_suggestions_lose_their_times_with_the_posts():
+    thread = PENDING["comments"][0]
+    suggestion = dict(SUGGESTION, headPost=thread["headPost"], replies=thread["replies"])
+    got = shown({"comments": recorded_shape(30), "suggestions": [suggestion]})
+    assert got["threads_note"] == DETAILS_LEFT_OUT
+    assert "at" not in got["suggestions"][0] and all("at" not in post for post in got["suggestions"][0]["replies"])
+
+
+def test_when_the_posts_do_not_fit_they_are_left_out_and_said_to_be():
+    got = shown({"comments": recorded_shape(100), "suggestions": [SUGGESTION]})
+    assert size(got) <= THREADS_LIMIT and got["threads_note"] == POSTS_LEFT_OUT
+    assert got["comments"] == [{"commentId": f"doco.O{i:021d}", "on": "q" * 29} for i in range(100)]
+    assert got["suggestions"] == [{"suggestionId": "s.style", "what": "Format: style"}]
 
 
 def planned(*body, quotes, **segments):
@@ -170,8 +216,16 @@ def test_a_passage_that_occurs_twice_is_refused_with_its_places():
     with pytest.raises(doc_edits.DocRefused) as refused:
         planned("One here", "Two here", quotes=["here"])
     words = doc_edits.SEVERAL.format(text='"here"', count=2, places='- "One here"\n- "Two here"',
-                                     advice=doc_edits.MORE_WORDS)
+                                     advice="Give more of the words around it, or name the tab with tabId.")
     assert str(refused.value) == f"Comment 1: {words} Nothing was sent."
+
+
+def test_a_quote_of_marks_alone_is_refused_for_it_holds_no_text():
+    with pytest.raises(doc_edits.DocRefused) as refused:
+        planned("Before.", paragraph("Some ", text("words", inserted="s.1"), text(" more", inserted="s.1", bold=True)),
+                quotes=["Before.", "⟦end of suggestion⟧⟦suggested insertion⟧"])
+    assert str(refused.value) == ("Comment 2: the words quoted hold no text of the document, only marks: quote the"
+                                  " words the comment is on. Nothing was sent.")
 
 
 def test_a_passage_inside_a_pending_suggestion_is_commented_on():
@@ -208,11 +262,14 @@ def test_the_requests_stand_in_the_order_comments_replies_edits():
 
 
 LIMIT_MESSAGE = "Give 1 to 50 comments, replies and edits together."
+NO_PASSAGE = "on_text is empty: quote the words the comment is on."
 THREAD_MESSAGE = "Reply 1: name its thread by commentId or by suggestionId, one of the two."
 REFUSALS = [
     ([], [], [], LIMIT_MESSAGE),
     ([dict(on_text="A", comment="B")] * 50, [dict(commentId="a", reply="C")], [], LIMIT_MESSAGE),
     ([dict(on_text="A", comment="")], [], [], "Comment 1: its text is empty."),
+    ([dict(on_text="A", comment="B"), dict(on_text="", comment="B")], [], [], "Comment 2: " + NO_PASSAGE),
+    ([dict(on_text=" \n", comment="B")], [], [], "Comment 1: " + NO_PASSAGE),
     ([], [dict(commentId="a", suggestionId="s", reply="Yes")], [], THREAD_MESSAGE),
     ([], [dict(reply="Yes")], [], THREAD_MESSAGE),
     ([], [dict(commentId="a")], [], "Reply 1: give reply, action, or both."),
@@ -243,6 +300,52 @@ def test_a_receipt_without_a_new_threads_id_is_no_receipt(thread):
     replies = [{"insertComment": {"commentThread": t}} for t in ({"commentId": "a"}, thread)]
     assert judge({"replies": [{"errors": [], "api_replies": replies}],
                   "writeControl": {"requiredRevisionId": "after"}}) == ""
+
+
+RECEIPTS = recorded("docs_thread_receipts.json")
+REPLIED, RESOLVED = (RECEIPTS[kind]["replies"][0]["api_replies"][0] for kind in ("reply", "resolve"))
+
+
+def post(receipt, **changed):
+    """A recorded reply's receipt with these fields of its post changed; None leaves one out."""
+    made_ = copy.deepcopy(receipt)
+    for key, value in changed.items():
+        made_["addCommentReply"]["post"].pop(key, None)
+        if value is not None:
+            made_["addCommentReply"]["post"][key] = value
+    return made_
+
+
+def asked(**post_):
+    return {"addCommentReply": {"commentId": "a", "post": post_}}
+
+
+def judged(requests, *api_replies):
+    return doc_threads.judge(requests)({"replies": [{"errors": [], "api_replies": list(api_replies)}],
+                                        "writeControl": {"requiredRevisionId": "after"}})
+
+
+@pytest.mark.parametrize("request_, reply", [
+    (asked(content="OK"), REPLIED),
+    (asked(commentAction="RESOLVE"), RESOLVED),
+    (asked(content="Wait", commentAction="REOPEN"), post(REPLIED, commentAction="REOPEN")),
+    ({"addCommentReply": {"suggestionId": "s", "post": {"content": "Yes"}}}, post(REPLIED, commentAction=None)),
+])
+def test_a_reply_is_done_on_a_receipt_with_its_post_and_the_action_asked(request_, reply):
+    assert judged([request_], reply) is None
+
+
+@pytest.mark.parametrize("request_, reply", [
+    (asked(commentAction="RESOLVE"), REPLIED),
+    (asked(commentAction="REOPEN"), RESOLVED),
+    (asked(content="Wait", commentAction="REOPEN"), post(REPLIED, commentAction=None)),
+    (asked(content="OK"), post(REPLIED, postId=None)),
+    (asked(content="OK"), post(REPLIED, postId="")),
+    (asked(content="OK"), post(REPLIED, postId=1)),
+    (asked(content="OK"), {}),
+])
+def test_a_reply_receipt_without_its_post_or_with_another_action_is_no_receipt(request_, reply):
+    assert judged([request_], reply) == ""
 
 
 def test_accepts_come_before_rejects_each_in_the_order_given():

@@ -11,8 +11,12 @@ THREADS_LIMIT = 12_000
 TEXT_CUT = 300
 CUT = " …(cut)"
 RESOLVED_LEFT_OUT = "{count} resolved comment threads are not shown."
-TEXTS_SHORTENED = ("The texts are cut short to fit; read_file_content with includeComments gives the comments"
-                   " whole.")
+_WHOLE = " read_file_content with includeComments gives the comments whole."
+DETAILS_LEFT_OUT = ("To fit, the posts' times are left out, and a first post's postId where it is its thread's"
+                    " commentId.")
+TEXTS_SHORTENED = "The texts are cut short to fit;" + _WHOLE
+POSTS_LEFT_OUT = "The posts are left out to fit, and the other texts cut short;" + _WHOLE
+ONLY_IDS = "Only the IDs fit;" + _WHOLE
 
 
 def _suggested(value, inside=False):
@@ -80,11 +84,11 @@ def _post(post):
     action = {"RESOLVE": "(resolved)", "REOPEN": "(reopened)"}.get(post.get("commentAction"))
     if action:
         text = f"{text} {action}" if text else action
-    return _given({"postId": post["postId"], **_author(post), "text": text})
+    return _given({"postId": post.get("postId"), **_author(post), "text": text})
 
 
 def _comment(thread):
-    posts = [thread["headPost"], *thread.get("replies", [])]
+    posts = [*([thread["headPost"]] if "headPost" in thread else []), *thread.get("replies", [])]
     return _given({"commentId": thread["commentId"], "on": thread.get("plainTextQuote"),
                    "resolved": thread.get("status") == "RESOLVED", "posts": [_post(post) for post in posts]})
 
@@ -115,28 +119,51 @@ def _size(result):
     return len(json.dumps(result, ensure_ascii=False))
 
 
+def _without_details(result) -> bool:
+    """Leaves out what in the posts is not text: their times, and a first post's ID where it is its thread's. Whether
+    there was any."""
+    found = False
+    for comment in result["comments"]:
+        for at, post in enumerate(comment.get("posts", [])):
+            found |= post.pop("at", None) is not None
+            if at == 0 and post.get("postId") == comment["commentId"]:
+                found |= post.pop("postId") is not None
+    for suggestion in result["suggestions"]:
+        for post in (suggestion, *suggestion.get("replies", [])):
+            found |= post.pop("at", None) is not None
+    return found
+
+
 def _fit(result):
-    """Leave out resolved threads before shortening open ones. Even past the budget every open ID stays."""
+    """Past the budget, step by step until it fits: resolved threads left out, the last first; what in the posts is
+    not text; the texts cut shorter; the posts; all but the IDs. The note says how far it went. Even past the budget
+    every open ID stays."""
     _shorten(result, TEXT_CUT)
     comments = result["comments"]
     count = 0
-    while comments and comments[-1].get("resolved"):
-        if _size(result) <= THREADS_LIMIT:
-            return
+    while comments and comments[-1].get("resolved") and _size(result) > THREADS_LIMIT:
         comments.pop()
         count += 1
         result["threads_note"] = RESOLVED_LEFT_OUT.format(count=count)
+    resolved = result.get("threads_note")
+
+    def fits(*notes) -> bool:
+        result["threads_note"] = " ".join(filter(None, (resolved, *notes)))
+        return _size(result) <= THREADS_LIMIT
+
     if _size(result) <= THREADS_LIMIT:
         return
-    result["threads_note"] = " ".join(filter(None, (result.get("threads_note"), TEXTS_SHORTENED)))
+    details = DETAILS_LEFT_OUT if _without_details(result) else ""
+    if details and fits(details):
+        return
     for limit in (100, 30):
         _shorten(result, limit)
-        if _size(result) <= THREADS_LIMIT:
+        if fits(details, TEXTS_SHORTENED):
             return
-    for keep_text in (True, False):
+    for keep_text, note in ((True, POSTS_LEFT_OUT), (False, ONLY_IDS)):
         for kind, key, text in (("comments", "commentId", "on"), ("suggestions", "suggestionId", "what")):
             result[kind] = [_given({key: item[key], text: keep_text and item.get(text)}) for item in result[kind]]
-        if _size(result) <= THREADS_LIMIT:
+        if fits(note):
             return
 
 
@@ -157,6 +184,10 @@ def listed(answer: dict, doc: Doc) -> dict:
 MOST = 50
 GIVE_SOME = f"Give 1 to {MOST} comments, replies and edits together."
 NO_TEXT = "{what} {at}: its text is empty."
+MORE_WORDS = "Give more of the words around it, or name the tab with tabId."
+NO_PASSAGE = "Comment {at}: on_text is empty: quote the words the comment is on."
+NO_WIDTH = ("Comment {at}: the words quoted hold no text of the document, only marks: quote the words the comment is"
+            " on.")
 ONE_THREAD = "Reply {at}: name its thread by commentId or by suggestionId, one of the two."
 REPLY_OR_ACTION = "Reply {at}: give reply, action, or both."
 NOT_FOR_A_SUGGESTION = ("Reply {at}: a suggestion's thread is not resolved or reopened. Accept or reject the"
@@ -177,6 +208,8 @@ def check(comments: list, replies: list, edits: list) -> None:
     for at, comment in enumerate(comments, 1):
         if not comment["comment"]:
             raise DocRefused(NO_TEXT.format(what="Comment", at=at) + NOTHING_SENT)
+        if not comment["on_text"].strip():
+            raise DocRefused(NO_PASSAGE.format(at=at) + NOTHING_SENT)
     for at, reply in enumerate(replies, 1):
         if ("commentId" in reply) == ("suggestionId" in reply):
             raise DocRefused(ONE_THREAD.format(at=at) + NOTHING_SENT)
@@ -192,14 +225,18 @@ def check(comments: list, replies: list, edits: list) -> None:
 
 
 def plan(doc: Doc | None, comments: list, replies: list, edits: list) -> ThreadPlan:
-    """Only new threads need the document. Replies and changes name existing posts by ID."""
+    """Only new threads need the document. Replies and changes name existing posts by ID. A comment is on a range of
+    some width: a quote of marks alone (such as where one suggestion ends and the next begins) holds none."""
     requests, on = [], []
     for at, comment in enumerate(comments, 1):
         try:
-            match, = doc_edits.find(doc, comment["on_text"], tab=comment.get("tabId") or "")
+            match, = doc_edits.find(doc, comment["on_text"], tab=comment.get("tabId") or "", advice=MORE_WORDS)
         except DocRefused as refused:
             raise DocRefused(f"Comment {at}: {refused}{NOTHING_SENT}") from None
-        requests.append({"insertComment": {"content": comment["comment"], "range": doc_edits.range_of(match)}})
+        passage = doc_edits.range_of(match)
+        if passage["startIndex"] == passage["endIndex"]:
+            raise DocRefused(NO_WIDTH.format(at=at) + NOTHING_SENT)
+        requests.append({"insertComment": {"content": comment["comment"], "range": passage}})
         on.append("".join(unit.text for unit in match.paragraph.units[match.first:match.last]))
     for reply in replies:
         key = "commentId" if "commentId" in reply else "suggestionId"
@@ -216,7 +253,8 @@ def plan(doc: Doc | None, comments: list, replies: list, edits: list) -> ThreadP
 
 
 def judge(requests: list[dict]) -> Judge:
-    """A receipt must also name the new thread at every insertComment slot."""
+    """A receipt must also name the new thread at every insertComment slot, and the new post at every
+    addCommentReply slot, with the action asked when one was (Google's receipt repeats it)."""
     batch = doc_edits.judge(len(requests))
 
     def words(answer: dict) -> str | None:
@@ -227,6 +265,14 @@ def judge(requests: list[dict]) -> Judge:
             if "insertComment" in request:
                 match reply:
                     case {"insertComment": {"commentThread": {"commentId": str(name)}}} if name:
+                        continue
+                    case _:
+                        return ""
+            if "addCommentReply" in request:
+                action = request["addCommentReply"]["post"].get("commentAction")
+                match reply:
+                    case {"addCommentReply": {"post": {"postId": str(name)} as post}} if name and (
+                            not action or post.get("commentAction") == action):
                         continue
                     case _:
                         return ""

@@ -134,7 +134,7 @@ says where to read on.
 
 Read the document with `read_doc` before you change it, and quote from that listing: it is the document's
 own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`); it is for
-reading.
+reading. Before you rewrite a passage, read the threads too (`threads: true`, under Comments and suggestions).
 
 - **The text tools first**: `replace_in_doc` changes words, `add_to_doc` adds paragraphs, `add_image_to_doc`
   adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
@@ -150,13 +150,14 @@ reading.
   replaces: the card reads the same for both. Where no words name the place (an empty cell, a header),
   give the position read_doc lists, with its revision. An image that is only in Drive or in the chat has
   no such address: it comes in with a document made from Word or HTML.
-- **Look at what changed.** The result shows the changed paragraphs as they now read, as many as fit,
-  and counts the rest: read the document for those. Check the links it names: their words changed, so one
-  may now lead to the wrong place. The text is looked up when you write, so if someone moved those words
+- **Look at what changed.** The result shows the changed paragraphs as they now read (with `suggest`, as they
+  would read once accepted), as many as fit, and counts the rest: read the document for those. Check the links
+  it names: their words changed, so one may now lead to the wrong place. The text is looked up when you write, so if someone moved those words
   since your read, the change is where they now stand. A document someone is typing in can refuse your
   edits several times in a row: read again, then try again.
-- **Deleting** a section, a table or a tab: Google asks nobody. What is lost comes back only from the
-  document's version history, in Docs.
+- **Deleting** a section, a table or a tab: on a document anybody with the link can read, Google asks before
+  any change and the plugin answers once for that call; otherwise nobody is asked. What is lost comes back only
+  from the document's version history, in Docs.
 
 **Comments and suggestions.** A document you are asked to write or keep is yours to work on: edit it
 directly, comment on it, answer and resolve its threads, and accept or reject its suggestions, without asking
@@ -168,14 +169,17 @@ somebody accepts it.
   suggestions, with their IDs. Read them before you rewrite a passage: a comment hangs on its words, and
   replacing all of them takes its anchor away.
 - **`comment_on_doc`** comments on passages quoted from the listing, replies in a comment's or a
-  suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text, up to
-  50 in one call. **`settle_doc_suggestions`** accepts or rejects suggestions by their IDs. In Sheets and
-  Slides the tools are `add_comment_reply`, `resolve_comment_thread` and `add_sheet_comment`.
+  suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text
+  (`edits`: a post in a comment's thread, named by its `commentId` and `postId`), up to 50 in one call.
+  **`settle_doc_suggestions`** accepts or rejects suggestions by their IDs.
 - **One change can be several suggestions**: its text, and the style or the list of a paragraph. To settle the
   whole change, take every ID for it from `read_doc` with `threads: true`.
-- **A pending suggestion stops `replace_in_doc` and `add_to_doc`** where a change meets it: settle that one
-  with `settle_doc_suggestions`, then make the change. `update_doc` does not look: deleting text that carries
-  a suggestion rejects it, and text put inside a suggested insertion becomes part of it.
+- **A pending suggestion stops `replace_in_doc` and `add_to_doc`** where a change meets it, your own
+  included, so put everything that belongs together in one suggested call. A suggestion left for somebody to
+  see is not accepted to get past this: reject your own and suggest the whole change again, or leave it and
+  say so. Settle it with `settle_doc_suggestions` only when it is due to be settled. `update_doc` does not
+  look: deleting text that carries a suggestion rejects it, and text put inside a suggested insertion becomes
+  part of it.
 - **Google lets no agent delete a comment, a reply or a suggestion.** Resolve the thread, reject the
   suggestion, or give the post a new text.
 - **Copies and PDFs.** A copy made while suggestions are open has no comments, no suggestions and the text as
@@ -183,7 +187,8 @@ somebody accepts it.
   suggestion before you export.
 - **Who wrote a post.** An author's name that ends in the app's name marks a post made through this plugin.
   On a personal Google account the user's posts and yours carry the same name and cannot be told apart by name.
-- **Google may mail** the people who follow a thread or the file.
+  `me: true` marks the signed-in Google account, which on a personal account is also the user's own hand in
+  Docs, so `me` alone does not tell your posts from the user's.
 
 **From a Doc to a PDF.** `download_file` as PDF puts it in the handoff folder; `send_file_to_chat` sends it,
 `create_file` with its `handoff_path` files it in Drive. Look at the PDF itself before you send it or have

@@ -714,8 +714,9 @@ def marks_say(marks):
             f" the same order: {marks}. Nothing was changed.")
 
 
-SETTLE_FIRST = (" Accept or reject it with settle_doc_suggestions (read_doc with threads gives its ID), then make"
-                " the change")
+SETTLE_FIRST = (" Settle it with settle_doc_suggestions (read_doc with threads gives its ID) only if it is due to be"
+                " settled: a suggestion left for somebody to see is not accepted to get past this. Otherwise reject"
+                " your own and suggest the whole change again in one call, or leave it and say so")
 SUGGESTED = "it is in a suggestion somebody still has to accept or reject." + SETTLE_FIRST
 CHIPS = paragraph("a ", person("Jo"), " b ", image("kix.i"), " c")
 CHIPS_SHOWN = "a ⟦person: Jo⟧ b ⟦image kix.i⟧ c"
@@ -795,6 +796,7 @@ def test_a_refusal_says_which_and_why_and_gives_no_plan(name):
 
 
 INS, DEL, END = dm.INSERTED, dm.DELETED, dm.END_OF_SUGGESTION
+TWO = [text("twelve", deleted="s.1"), text("six", inserted="s.1")]      # the old and the new words of one replacement
 
 
 @pytest.mark.parametrize("parts_, old, new", [
@@ -803,27 +805,40 @@ INS, DEL, END = dm.INSERTED, dm.DELETED, dm.END_OF_SUGGESTION
     (["a ", text("new\n", inserted="s.1")], f"new{END}", f"new{END} x"),
     (["a", text("\n", inserted="s.1")], f"a{INS}{END}", f"a{INS}x{END}"),
     ([text("big dog", style_change=BOLD)], "big dog", "big old dog"),
+    # suggested content right on both sides: one suggestion goes on across runs of other looks, and from the old
+    # words of a replacement to its new ones
+    ([text("First", inserted="s.1"), text("Second", inserted="s.1", bold=True)], f"{END}{INS}", f"{END} mine {INS}"),
+    (TWO, f"{DEL}twelve{END}{INS}six{END}", f"{DEL}twelve{END}, {INS}six{END}"),
+    ([text("a ", bold=True), *TWO], f"a {DEL}twelve{END}{INS}six{END}", f"a {DEL}twelve{END}, {INS}six{END}"),
+    ([TWO[1], text("b", style_change=BOLD)], f"{INS}six{END}b", f"{INS}six{END}, b"),
+    ([text("b", style_change=BOLD), TWO[1]], f"b{INS}six{END}", f"b, {INS}six{END}"),
 ])
 def test_an_addition_within_a_suggestion_is_refused(parts_, old, new):
     assert refusal(one(paragraph(*parts_), "next"), change(old, new)) == (
-        f'Replacement 1: "{old}": {SUGGESTED}. Nothing was changed.')
+        f"Replacement 1: {de._quoted(old)}: {SUGGESTED}. Nothing was changed.")
 
 
-TWO = [text("twelve", deleted="s.1"), text("six", inserted="s.1")]
+def test_an_addition_at_the_start_of_a_paragraph_inside_a_suggestion_of_several_is_refused():
+    """The line end before it is in the suggestion too."""
+    before = one(paragraph(text("First\n", inserted="s.1")), paragraph(text("Second", inserted="s.1")))
+    assert refusal(before, change(f"{INS}Second", f"Mine {INS}Second")) == (
+        f'Replacement 1: "{INS}Second": {SUGGESTED}. Nothing was changed.')
+    plan = checked_plan(one("First", paragraph(text("Second", inserted="s.1"))), change(f"{INS}Second",
+                                                                                      f"Mine {INS}Second"))
+    assert plan.requests[0]["insertText"]["location"]["index"] == 7
 
 
 @pytest.mark.parametrize("parts_, old, new, left", [
-    # between two suggestions: the look of the nearest text that is in none, or no look at all
-    ([text("a ", bold=True), *TWO], f"a {DEL}twelve{END}{INS}six{END}", f"a {DEL}twelve{END}, {INS}six{END}",
-     [text("a ", bold=True), TWO[0], text(", ", bold=True), TWO[1]]),
-    (TWO, f"{DEL}twelve{END}{INS}six{END}", f"{DEL}twelve{END}, {INS}six{END}", [TWO[0], ", ", TWO[1]]),
+    # between a suggestion and a chip: the look of the nearest text that is in none, or no look at all
+    ([text("a ", bold=True), TWO[1], person("Jo")], f"a {INS}six{END}⟦person: Jo⟧",
+     f"a {INS}six{END}, ⟦person: Jo⟧", [text("a ", bold=True), TWO[1], text(", ", bold=True), person("Jo")]),
+    ([TWO[1], person("Jo")], f"{INS}six{END}⟦person: Jo⟧", f"{INS}six{END}, ⟦person: Jo⟧",
+     [TWO[1], ", ", person("Jo")]),
     # beside one
     ([text("a", style_change=BOLD), " b"], "a b", "a, b", [text("a", style_change=BOLD), ", b"]),
     (["a ", text("b", style_change=BOLD)], "a b", "a new b", ["a new ", text("b", style_change=BOLD)]),
-    ([TWO[1], text("b", style_change=BOLD)], f"{INS}six{END}b", f"{INS}six{END}, b",
-     [TWO[1], ", ", text("b", style_change=BOLD)]),
-    ([text("b", style_change=BOLD), TWO[1]], f"b{INS}six{END}", f"b, {INS}six{END}",
-     [text("b", style_change=BOLD), ", ", TWO[1]]),
+    ([TWO[1], "b"], f"{INS}six{END}b", f"{INS}six{END}, b", [TWO[1], ", b"]),
+    (["b", TWO[1]], f"b{INS}six{END}", f"b, {INS}six{END}", ["b, ", TWO[1]]),
 ])
 def test_an_addition_beside_a_suggestion_is_made(parts_, old, new, left):
     before = one(paragraph(*parts_), "next")
@@ -2359,6 +2374,20 @@ def test_beside_a_suggested_line_end_the_other_neighbour_is_used(where):
                                      paragraph(text("y", bold=True), **CENTRED)))
     after = applied(before, de.plan_image(dm.read(before), PICTURE, **where).requests)
     assert [each.text for each in dm.read(after).paragraphs][1:] == ["⟦image kix.image-1⟧", "y"]
+
+
+ONE_INSERTION = [paragraph(text("First\n", inserted="s.1")), paragraph(text("Second", inserted="s.1"))]
+
+
+@pytest.mark.parametrize("where", [{"after_text": "First"}, {"before_text": "Second"}])
+def test_nothing_is_added_between_paragraphs_of_one_suggested_insertion(where):
+    """The gap is inside the suggestion: the line end before it is suggested, and so is the text after it."""
+    doc = dm.read(one(*ONE_INSERTION))
+    for planning in (lambda: de.plan_paragraphs(doc, new(("a", "body")), **where),
+                     lambda: de.plan_image(doc, PICTURE, **where)):
+        with pytest.raises(de.DocRefused) as refused:
+            planning()
+        assert str(refused.value) == de.END_SUGGESTED.format(text=f'"{INS}First{dm.END_OF_SUGGESTION}"')
 
 
 def test_an_item_is_not_put_into_a_list_whose_next_line_end_is_suggested():

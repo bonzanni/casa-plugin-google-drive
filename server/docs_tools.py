@@ -70,6 +70,7 @@ D_SUGGEST = "true: make the change as a suggestion (tracked change) that somebod
 SUGGESTED_NOTE = ("These are suggestions: nothing in the document has changed, and this result describes it as it"
                   " will read once they are accepted. read_doc with threads lists them with their IDs.")
 LAST_PARAGRAPH_NOTE = " The style and the list of the last new paragraph show in Docs as suggestions of their own."
+NOTHING_SUGGESTED = "Nothing matched, so no suggestion was made."
 # A suggested result must not read as a change made: the plan's result keys are renamed.
 SUGGESTED_KEYS = {"places_changed": "places_suggested", "changed": "would_read", "added": "paragraphs_suggested"}
 
@@ -149,10 +150,12 @@ async def read_doc(
 
 # ── The writes ─────────────────────────────────────────────────────────────────────────────────
 
-def _write_result(result: dict, suggest: bool, more_note: str = "") -> dict:
-    """A suggested write describes the document once the suggestions are accepted."""
+def _write_result(result: dict, suggest: bool, more_note: str = "", *, made: bool = True) -> dict:
+    """A suggested write describes the document once the suggestions are accepted; one that `made` none says so."""
     if not suggest:
         return result
+    if not made:
+        return {**result, "note": NOTHING_SUGGESTED}
     shown = {SUGGESTED_KEYS.get(key, key): value for key, value in result.items()}
     note = SUGGESTED_NOTE + more_note
     if result.get("note"):
@@ -267,13 +270,16 @@ async def update_doc(
         revision: Annotated[str, Field(min_length=1, description=(
             "The revision of the read_doc the requests' positions come from."))],
         suggest: Annotated[bool, Field(description=(
-            D_SUGGEST + " Google refuses a few kinds of request in this mode, in its own words."))] = False) -> str:
+            D_SUGGEST + " Google's guide says some kinds cannot be made as suggestions (tabs, named ranges, deleting"
+            " a header or footer, table column properties, some document style); what Google does with one is not"
+            " known, so read the document after such a call."))] = False) -> str:
     pairs = []      # each request as its kind and its object, once checked
     with _app._nothing_sent():
         pairs += doc_edits.check_edits(requests)
         _app._signin.require()
     return await _write(documentId, requests, revision, what="Editing the document", suggest=suggest,
-                        show=lambda receipt: _write_result(doc_edits.edits_result(pairs, receipt, suggest), suggest))
+                        show=lambda receipt: _write_result(doc_edits.edits_result(pairs, receipt, suggest), suggest,
+                                                           made=not doc_edits.matched_nothing(pairs, receipt)))
 
 
 update_doc.__doc__ = (
