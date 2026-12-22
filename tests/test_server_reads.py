@@ -470,6 +470,25 @@ def test_setup_reports_the_file_route_with_a_build_that_does_not_start(served, r
     assert not rig.builds.has_started(rig.build)
 
 
+def test_setup_goes_on_to_the_next_build_on_disk_when_the_first_does_not_start(served, rig_of):
+    rig = rig_of(older=True)
+    assert setup()["file_transfer"] == {"program": "9.9.9"} and rig.older_starts() == []
+    rig.plan(version=[["exit", 3]])
+    assert setup()["file_transfer"] == {"program": "1.1.1"}
+    assert rig.older_starts() == [["version"]] and rig.notes() == [f"nostart-{rig.sha}.json"]
+    assert setup()["file_transfer"] == {"program": "1.1.1"} and len(rig.starts()) == 2    # the noted one is not first
+
+
+def test_setup_tries_every_build_on_disk_once_whatever_was_noted(served, rig_of):
+    """Set-up is the operator's "try again": a note from an earlier failure does not keep a build out."""
+    rig = rig_of(older=True)
+    rig.builds.note_start_failure(rig.older, "noted by the test")
+    rig.plan(version=[["exit", 3]])
+    assert setup()["file_transfer"] == {"program": "1.1.1"}
+    assert len(rig.starts()) == 1 and rig.older_starts() == [["version"]]
+    assert rig.notes() == [f"nostart-{rig.sha}.json"]           # the older one started: its note is gone
+
+
 def test_setup_never_starts_a_build_whose_file_changed_after_it_was_chosen(served, rig_of, monkeypatch):
     """Guard 7: only a file at a hash path this release lists, hashed just before, is started."""
     rig = rig_of()
