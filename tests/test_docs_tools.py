@@ -22,6 +22,7 @@ import docs_tools
 import google_args
 import raw_edits
 import server
+from docs_made import made, paragraph, tab, text
 from drive_shape import GOOGLE_DOC
 from helpers import run
 from outcomes import CHECK, NotConfirmed, NotDone
@@ -230,6 +231,86 @@ def test_a_note_of_the_plan_reaches_the_agent_as_it_is(served, fakes):
     assert fakes["docs"].calls[1] == ("update_doc", {
         "documentId": document, "requests": plan.requests,
         "writeControl": {"requiredRevisionId": CLAUSES["content"]["revisionId"]}}, "once")
+
+
+SUGGESTING = ["replace_in_doc", "add_to_doc", "update_doc"]            # keys of CASES
+
+
+@pytest.mark.parametrize("case", SUGGESTING)
+def test_a_suggested_write_is_the_same_requests_in_suggest_mode_tied_to_the_read(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case)
+    got = json.loads(sdk(tool, {**arguments, "suggest": True}))
+    assert fakes["docs"].calls[-1] == ("update_doc", {
+        "documentId": DOC_ID, "requests": requests_of(case),
+        "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")
+    assert got["status"] == "done" and got["suggested"] is True
+    assert not {"places_changed", "changed", "added"} & set(got)       # nothing reads as a change made
+    plan = plan_of(case)
+    if plan:        # the plan's own result, under the names of SUGGESTED_KEYS
+        assert {docs_tools.SUGGESTED_KEYS.get(key, key): value for key, value in plan.result.items()
+                if key != "note"}.items() <= got.items()
+    assert got["note"].startswith(docs_tools.SUGGESTED_NOTE + (
+        docs_tools.LAST_PARAGRAPH_NOTE if tool == "add_to_doc" else ""))
+
+
+def test_the_suggestion_note_leads_and_a_plans_own_note_follows(served, fakes):
+    paragraphs = [{"text": "Notices", "style": "heading 2"}, {"text": "Text.", "style": "body"}]
+    plan = doc_edits.plan_paragraphs(doc_of(CLAUSES), paragraphs, after_text="Last para.")
+    set_answers(fakes, "add_to_doc", receipt=done(len(plan.requests)), read=CLAUSES)
+    got = json.loads(sdk("add_to_doc", dict(documentId=CLAUSES["content"]["documentId"], paragraphs=paragraphs,
+                                            after_text="Last para.", suggest=True)))
+    assert got["note"] == (docs_tools.SUGGESTED_NOTE + docs_tools.LAST_PARAGRAPH_NOTE
+                           + " Once accepted: " + plan.result["note"])
+
+
+def test_a_link_a_suggested_replacement_would_make_is_said_of_the_accepted_document(served, fakes):
+    read = made(tab(TAB, "Tab 1", paragraph("See ", text("Section 1", link={"url": "https://a.example/1"}), ".")))
+    replacements = [{"old_text": "Section 1", "new_text": "Section 78"}]
+    plan = doc_edits.plan_replacements(doc_of(read), replacements)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=read)
+    got = json.loads(sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True)))
+    assert got["note"] == docs_tools.SUGGESTED_NOTE + ' Once accepted: "Section 78" now links to https://a.example/1'
+
+
+def test_a_suggested_replace_all_counts_places_suggested_not_changed(served, fakes):
+    receipt = done(1)
+    receipt["replies"][0]["api_replies"] = [{"replaceAllText": {"occurrencesChanged": 3}}]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[carrying("replaceAllText", "y")],
+                                            revision=REVISION, suggest=True)))
+    assert got["notes"] == ["Request 1 (replaceAllText): 3 places suggested."]
+
+
+def test_without_suggest_the_result_has_no_suggested_key(served, fakes):
+    set_answers(fakes, "replace_in_doc")
+    assert "suggested" not in json.loads(sdk("replace_in_doc", CASES["replace_in_doc"][1]))
+
+
+def test_an_image_takes_no_suggest(served, fakes):
+    assert "suggest" in sdk_error("add_image_to_doc", {**CASES["add_image_to_doc"][1], "suggest": True})
+    assert no_calls(fakes)
+
+
+PENDING = made(tab(TAB, "Tab 1", paragraph("Keep ", text("new", inserted="s.1"), " words here.")))
+
+
+def test_a_suggestion_inside_a_pending_suggestion_is_refused_and_nothing_is_written(served, fakes):
+    set_answers(fakes, "replace_in_doc", read=PENDING)
+    replacements = [{"old_text": "new", "new_text": "other"}]
+    said = sdk_error("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True))
+    assert "it is in a suggestion somebody still has to accept or reject" in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
+    replacements = [{"old_text": "words", "new_text": "terms"}]
+    plan = doc_edits.plan_replacements(doc_of(PENDING), replacements)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=PENDING)
+    sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True))
+    assert fakes["docs"].calls == [READ_CALL, ("update_doc", {
+        "documentId": DOC_ID, "requests": plan.requests,
+        "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
 
 
 def test_words_of_several_looks_replaced_are_named_in_the_note(served, fakes):

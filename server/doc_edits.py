@@ -1123,7 +1123,7 @@ def judge(count: int) -> Judge:
     return words
 
 
-def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
+def edits_result(pairs: list[tuple[str, dict]], answer: dict, suggested: bool = False) -> dict:
     """What update_doc gives back of a receipt: Google's reply to each request, and what they do not say. The new
     revision is left out, because positions have moved: the next batch starts from a new read."""
     replies = answer["replies"][0]["api_replies"]
@@ -1131,7 +1131,8 @@ def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
     for at, ((kind, _), reply) in enumerate(zip(pairs, replies), 1):
         if kind == "replaceAllText":
             count = _inside(reply, kind, "occurrencesChanged")
-            places = f"{count} place{'' if count == 1 else 's'} changed" if count else "nothing matched"
+            action = "suggested" if suggested else "changed"
+            places = f"{count} place{'' if count == 1 else 's'} {action}" if count else "nothing matched"
             notes.append(f"Request {at} ({kind}): {places}.")
     if any(kind == "deleteTab" for kind, _ in pairs):
         notes.append(TAB_IS_KEPT)

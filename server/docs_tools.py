@@ -64,6 +64,12 @@ D_AFTER = "Add after the paragraph that holds this text, quoted as read_doc list
 D_BEFORE = "Add before the paragraph that holds this text, quoted as read_doc lists it; it must occur once."
 D_AT_END = "true: add at the end of the body."
 D_TAB_TO_ADD = D_TAB + " Where to look for the text, or whose end; at_end needs it in a document with several tabs."
+D_SUGGEST = "true: make the change as a suggestion (tracked change) that somebody accepts or rejects in Docs."
+SUGGESTED_NOTE = ("These are suggestions: nothing in the document has changed, and this result describes it as it"
+                  " will read once they are accepted. read_doc with threads lists them with their IDs.")
+LAST_PARAGRAPH_NOTE = " The style and the list of the last new paragraph show in Docs as suggestions of their own."
+# A suggested result must not read as a change made: the plan's result keys are renamed.
+SUGGESTED_KEYS = {"places_changed": "places_suggested", "changed": "would_read", "added": "paragraphs_suggested"}
 
 
 # ── read_doc ───────────────────────────────────────────────────────────────────────────────────
@@ -123,15 +129,30 @@ async def read_doc(
 
 # ── The writes ─────────────────────────────────────────────────────────────────────────────────
 
-async def _write(documentId: str, requests: list, revision: str, *, what: str, show) -> str:
+def _write_result(result: dict, suggest: bool, more_note: str = "") -> dict:
+    """A suggested write describes the document once the suggestions are accepted."""
+    if not suggest:
+        return result
+    shown = {SUGGESTED_KEYS.get(key, key): value for key, value in result.items()}
+    note = SUGGESTED_NOTE + more_note
+    if result.get("note"):
+        note += " Once accepted: " + result["note"]
+    return {**shown, "suggested": True, "note": note}
+
+
+async def _write(documentId: str, requests: list, revision: str, *, what: str, show, suggest: bool = False) -> str:
     """The one write: Google's update_doc with these requests tied to `revision`, its prompt answered once, done on
     its own receipt; then who can open the document when people outside the organisation can."""
-    arguments = {"documentId": documentId, "requests": requests, "writeControl": {"requiredRevisionId": revision}}
+    control = {"requiredRevisionId": revision}
+    if suggest:
+        control["writeMode"] = "SUGGEST"
+    arguments = {"documentId": documentId, "requests": requests, "writeControl": control}
     written = await _app._call_write("update_doc", arguments, service="docs", judge=doc_edits.judge(len(requests)))
     return await _app._finish(written, what=what, target_id=documentId, show=show, look=LOOK_AT_DOC)
 
 
-async def _planned(documentId: str, plan_of, *, what: str, tapped: bool = False, current_title: str = "") -> str:
+async def _planned(documentId: str, plan_of, *, what: str, tapped: bool = False, current_title: str = "",
+                   suggest: bool = False, more_note: str = "") -> str:
     """A text tool: the document read without answering Google, a read without a revision refused, the plan made
     from that read and, for a tool behind the tap, the title on the card checked; then the plan's requests written
     with the read's revision. Not confirmed, it says to read before sending them again."""
@@ -144,7 +165,8 @@ async def _planned(documentId: str, plan_of, *, what: str, tapped: bool = False,
         if tapped:
             await _app._titled(documentId, current_title, NOTHING_ADDED)
     try:
-        return await _write(documentId, plan.requests, doc.revision, what=what, show=lambda receipt: plan.result)
+        return await _write(documentId, plan.requests, doc.revision, what=what, suggest=suggest,
+                            show=lambda receipt: _write_result(plan.result, suggest, more_note))
     except NotConfirmed as error:
         raise NotConfirmed(f"{error} {TWICE}") from error
 
@@ -152,10 +174,11 @@ async def _planned(documentId: str, plan_of, *, what: str, tapped: bool = False,
 async def replace_in_doc(
         documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
         replacements: Annotated[list[Replacement], Field(description="1 to 50 replacements, all done or none.")],
-        tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is searched.")] = None) -> str:
-    """Replace passages of a Google Doc named by their text. Read it with read_doc first and give old_text exactly as listed there (curly and straight quotes, and fixed and ordinary spaces, count as the same), within one paragraph; it must occur once in the whole document (or the tab named), else all: true changes every place. Give the smallest piece that changes: only the words that differ are touched, so the rest keeps its look, links and comments, and new words take the look of those they replace. Marks in ⟦ ⟧ in old_text must stand in new_text the same and in the same order; the things they stand for stay. An empty new_text deletes; when old_text is a whole paragraph, the paragraph goes too, except where Google keeps it (the last, one before a table or a break, one with an image beside it): it is left empty, and the result says so. A line break in new_text starts a new paragraph. Up to 50 replacements in one call: all are made, or none. The result gives the places changed and the changed paragraphs as they now read, as many as fit, and how many more: read the document for those. It also names the links whose words changed: check that each still leads where its words say. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
+        tabId: Annotated[str | None, Field(description=D_TAB + " Only that tab is searched.")] = None,
+        suggest: Annotated[bool, Field(description=D_SUGGEST)] = False) -> str:
+    """Replace passages of a Google Doc named by their text. Read it with read_doc first and give old_text exactly as listed there (curly and straight quotes, and fixed and ordinary spaces, count as the same), within one paragraph; it must occur once in the whole document (or the tab named), else all: true changes every place. Give the smallest piece that changes: only the words that differ are touched, so the rest keeps its look, links and comments, and new words take the look of those they replace. Marks in ⟦ ⟧ in old_text must stand in new_text the same and in the same order; the things they stand for stay. An empty new_text deletes; when old_text is a whole paragraph, the paragraph goes too, except where Google keeps it (the last, one before a table or a break, one with an image beside it): it is left empty, and the result says so. A line break in new_text starts a new paragraph. Up to 50 replacements in one call: all are made, or none. The result gives the places changed and the changed paragraphs as they now read, as many as fit, and how many more: read the document for those. It also names the links whose words changed: check that each still leads where its words say. With suggest: true the change is a suggestion and nothing changes until it is accepted. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
     return await _planned(documentId, lambda doc: doc_edits.plan_replacements(doc, replacements, tab=tabId or ""),
-                          what="Changing the text")
+                          what="Changing the text", suggest=suggest)
 
 
 async def add_to_doc(
@@ -164,11 +187,12 @@ async def add_to_doc(
         after_text: Annotated[str | None, Field(description=D_AFTER)] = None,
         before_text: Annotated[str | None, Field(description=D_BEFORE)] = None,
         at_end: Annotated[bool, Field(description=D_AT_END)] = False,
-        tabId: Annotated[str | None, Field(description=D_TAB_TO_ADD)] = None) -> str:
-    """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. Where a list numbers the headings, a new one gets its number where Google's tools allow it, and the result says when it has none. Text is plain: looks, links and tables are update_doc's. The result gives how many were added and where. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
+        tabId: Annotated[str | None, Field(description=D_TAB_TO_ADD)] = None,
+        suggest: Annotated[bool, Field(description=D_SUGGEST)] = False) -> str:
+    """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. Where a list numbers the headings, a new one gets its number where Google's tools allow it, and the result says when it has none. Text is plain: looks, links and tables are update_doc's. The result gives how many were added and where. With suggest: true the change is a suggestion and nothing changes until it is accepted. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
     return await _planned(documentId, lambda doc: doc_edits.plan_paragraphs(
         doc, paragraphs, after_text=after_text or "", before_text=before_text or "", at_end=at_end, tab=tabId or ""),
-        what="Adding the text")
+        what="Adding the text", suggest=suggest, more_note=LAST_PARAGRAPH_NOTE)
 
 
 async def add_image_to_doc(
@@ -221,13 +245,15 @@ async def add_image_to_doc(
 async def update_doc(
         documentId: str, requests: list[dict],
         revision: Annotated[str, Field(min_length=1, description=(
-            "The revision of the read_doc the requests' positions come from."))]) -> str:
+            "The revision of the read_doc the requests' positions come from."))],
+        suggest: Annotated[bool, Field(description=(
+            D_SUGGEST + " Google refuses a few kinds of request in this mode, in its own words."))] = False) -> str:
     pairs = []      # each request as its kind and its object, once checked
     with _app._nothing_sent():
         pairs += doc_edits.check_edits(requests)
         _app._signin.require()
-    return await _write(documentId, requests, revision, what="Editing the document",
-                        show=lambda receipt: doc_edits.edits_result(pairs, receipt))
+    return await _write(documentId, requests, revision, what="Editing the document", suggest=suggest,
+                        show=lambda receipt: _write_result(doc_edits.edits_result(pairs, receipt, suggest), suggest))
 
 
 update_doc.__doc__ = (
