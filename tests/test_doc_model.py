@@ -659,10 +659,10 @@ def test_the_limit():
 
 
 @pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
-def test_a_suggested_paragraph_style_or_list_makes_the_end_suggested(key):
+def test_a_suggested_paragraph_style_or_list_is_said_apart_from_the_line_end(key):
     changed, unchanged = paragraph("Whole line."), paragraph("Next.")
     changed["paragraph"][key] = {"s.9": {}}
     unchanged["paragraph"][key] = {}
     doc = one_tab(changed, unchanged)
-    assert [p.end_suggested for p in doc.paragraphs] == [True, False]
+    assert [(p.end_suggested, p.style_suggested) for p in doc.paragraphs] == [(False, True), (False, False)]
     assert doc.lines == one_tab("Whole line.", "Next.").lines

@@ -2217,16 +2217,16 @@ REFUSED_ADDITIONS = {
     "two line ends in a suggestion": (
         [paragraph("x", text("\n", inserted="s.1")), paragraph("y", text("\n", inserted="s.2"))],
         new(("a", "body")), {"before_text": "y"},
-        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject." + SETTLE_FIRST + "."),
+        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧", or its style or list, is in a suggestion'
+        " somebody still has to accept or reject." + SETTLE_FIRST + "."),
     "a line end in a suggestion, at the end": (
         ["w", paragraph("x", text("\n", inserted="s.1"))], new(("a", "body")), END,
-        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject." + SETTLE_FIRST + "."),
+        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧", or its style or list, is in a suggestion'
+        " somebody still has to accept or reject." + SETTLE_FIRST + "."),
     "a line end in a suggestion, before a table": (
         [paragraph("x", text("\n", inserted="s.1")), table(["c"])], new(("a", "body")), {"after_text": "x"},
-        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject." + SETTLE_FIRST + "."),
+        'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧", or its style or list, is in a suggestion'
+        " somebody still has to accept or reject." + SETTLE_FIRST + "."),
 }
 
 
@@ -2314,7 +2314,7 @@ def test_the_model_is_the_nearest_to_the_place_and_not_to_the_carrier():
 @pytest.mark.parametrize("where", [END, {"at_index": 3}])
 def test_an_empty_paragraph_with_a_suggested_end_takes_nothing(where):
     before = dm.read(one("x", paragraph("", text("\n", style_change=BOLD))))
-    with pytest.raises(de.DocRefused, match='The end of the paragraph "" is in a suggestion'):
+    with pytest.raises(de.DocRefused, match='The end of the paragraph "", or its style or list, is in a suggestion'):
         de.plan_image(before, PICTURE, **where)
 
 
@@ -2361,6 +2361,39 @@ def test_a_replacement_inside_such_a_paragraph_that_keeps_its_end_is_planned(sug
     before = one(suggested_paragraph, "Next.")
     plan = checked_plan(before, change("Whole", "Entire"))
     assert dm.read(applied(before, plan.requests)).paragraphs[0].text == "Entire line."
+
+
+# Only taking its line end away, or cutting new paragraphs from it, would settle a paragraph's suggested style or list.
+@pytest.fixture
+def styled_and_suggested(suggested_paragraph):
+    """A paragraph with a suggested style or list whose text ends in a suggested insertion, then one that begins with
+    one."""
+    suggested_paragraph["paragraph"]["elements"] = paragraph("Whole", text(" line", inserted="s.1"))["paragraph"][
+        "elements"]
+    return one(suggested_paragraph, paragraph(text("New", inserted="s.2"), " words."))
+
+
+def test_a_change_at_the_end_of_such_a_paragraph_after_a_suggested_insertion_is_planned(styled_and_suggested):
+    plan = checked_plan(styled_and_suggested, change(f"{INS} line{dm.END_OF_SUGGESTION}",
+                                                    f"{INS} line{dm.END_OF_SUGGESTION}."))
+    assert plan.requests[0]["insertText"] == {"location": {"index": 11, "tabId": "t.0"}, "text": "."}
+
+
+def test_an_insertion_at_the_start_of_the_next_paragraph_is_planned(styled_and_suggested):
+    plan = checked_plan(styled_and_suggested, change(f"{INS}New", f"Mine {INS}New"))
+    assert plan.requests[0]["insertText"] == {"location": {"index": 12, "tabId": "t.0"}, "text": "Mine "}
+
+
+@pytest.mark.parametrize("where", [{"after_text": "Whole"}, {"before_text": "words."}])
+def test_adding_between_such_a_paragraph_and_one_that_begins_with_a_suggestion_is_planned(styled_and_suggested,
+                                                                                         where):
+    plan = addition(styled_and_suggested, new(("a", "body")), **where)
+    assert [r["insertText"]["location"]["index"] for r in plan.requests if "insertText" in r] == [12]
+
+
+def test_a_suggested_style_or_list_is_no_suggested_line_end_in_the_model(suggested_paragraph):
+    first, = dm.read(one(suggested_paragraph)).paragraphs
+    assert (first.end_suggested, first.style_suggested) == (False, True)
 
 
 OPEN_END = [paragraph("x", text("\n", inserted="s.1"))]
@@ -2734,8 +2767,8 @@ PARTS = one("x", headers={"kix.h": ["head", "y"]}, footers={"kix.f": ["foots"]},
      'The document has several tabs; name the one to add to: "One" (t.0), "Two" (t.1).'),
     (one("x"), {"at_index": 1, "tab": "t.9"}, 'The document has no tab "t.9". Its tabs: "Tab 1" (t.0).'),
     (one("x", paragraph("", text("\n", inserted="s.1"))), {"at_index": 3},
-     'The end of the paragraph "⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-     " accept or reject." + SETTLE_FIRST + "."),
+     'The end of the paragraph "⟦suggested insertion⟧⟦end of suggestion⟧", or its style or list, is in a suggestion'
+     " somebody still has to accept or reject." + SETTLE_FIRST + "."),
     (one("x"), {}, "Say where: one of after_text, before_text, at_end or at_index."),
     (one("x"), {"at_index": 0, "at_end": True}, "Say where: one of after_text, before_text, at_end or at_index."),
     (one("x"), {"at_index": 1, "after_text": "x"}, "Say where: one of after_text, before_text, at_end or at_index."),

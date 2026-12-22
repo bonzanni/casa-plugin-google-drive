@@ -15,7 +15,8 @@ _WHOLE = " read_file_content with includeComments gives the comments whole."
 DETAILS_LEFT_OUT = ("To fit, the posts' times are left out, and a first post's postId where it is its thread's"
                     " commentId.")
 TEXTS_SHORTENED = "The texts are cut short to fit;" + _WHOLE
-POSTS_LEFT_OUT = "The posts are left out to fit, and the other texts cut short;" + _WHOLE
+POSTS_LEFT_OUT = "The posts are left out to fit;" + _WHOLE
+POSTS_LEFT_OUT_TEXTS_CUT = "The posts are left out and the other texts cut short to fit;" + _WHOLE
 ONLY_IDS = "Only the IDs fit;" + _WHOLE
 
 
@@ -99,15 +100,18 @@ def _suggestion(thread, lines):
                    "replies": [_post(post) for post in thread.get("replies", [])], "lines": lines})
 
 
-def _shorten(result, limit):
-    """Shorten only the displayed texts, leaving names and IDs intact."""
+def _shorten(result, limit, cut_short=None):
+    """Shorten only the displayed texts, leaving names and IDs intact. `cut_short` collects the threads whose quote or
+    `what` was cut, by their id (each held, so that no id is taken again)."""
     def cut(item, key):
         if len(item.get(key, "")) > limit:
             item[key] = item[key][:limit - len(CUT)] + CUT
+            if key != "text" and cut_short is not None:
+                cut_short[id(item)] = item
 
     for comment in result["comments"]:
         cut(comment, "on")
-        for post in comment["posts"]:
+        for post in comment.get("posts", []):
             cut(post, "text")
     for suggestion in result["suggestions"]:
         cut(suggestion, "what")
@@ -138,7 +142,8 @@ def _fit(result):
     """Past the budget, step by step until it fits: resolved threads left out, the last first; what in the posts is
     not text; the texts cut shorter; the posts; all but the IDs. The note says how far it went. Even past the budget
     every open ID stays."""
-    _shorten(result, TEXT_CUT)
+    cut_short = {}
+    _shorten(result, TEXT_CUT, cut_short)
     comments = result["comments"]
     count = 0
     while comments and comments[-1].get("resolved") and _size(result) > THREADS_LIMIT:
@@ -157,10 +162,11 @@ def _fit(result):
     if details and fits(details):
         return
     for limit in (100, 30):
-        _shorten(result, limit)
+        _shorten(result, limit, cut_short)
         if fits(details, TEXTS_SHORTENED):
             return
-    for keep_text, note in ((True, POSTS_LEFT_OUT), (False, ONLY_IDS)):
+    kept_cut = any(id(item) in cut_short for kind in ("comments", "suggestions") for item in result[kind])
+    for keep_text, note in ((True, POSTS_LEFT_OUT_TEXTS_CUT if kept_cut else POSTS_LEFT_OUT), (False, ONLY_IDS)):
         for kind, key, text in (("comments", "commentId", "on"), ("suggestions", "suggestionId", "what")):
             result[kind] = [_given({key: item[key], text: keep_text and item.get(text)}) for item in result[kind]]
         if fits(note):
@@ -254,7 +260,8 @@ def plan(doc: Doc | None, comments: list, replies: list, edits: list) -> ThreadP
 
 def judge(requests: list[dict]) -> Judge:
     """A receipt must also name the new thread at every insertComment slot, and the new post at every
-    addCommentReply slot, with the action asked when one was (Google's receipt repeats it)."""
+    addCommentReply slot, with a text when one was sent (not compared: Google may change its form) and the action
+    asked when one was (Google's receipt repeats it). An action not asked is no reason for doubt."""
     batch = doc_edits.judge(len(requests))
 
     def words(answer: dict) -> str | None:
@@ -269,10 +276,12 @@ def judge(requests: list[dict]) -> Judge:
                     case _:
                         return ""
             if "addCommentReply" in request:
-                action = request["addCommentReply"]["post"].get("commentAction")
+                sent = request["addCommentReply"]["post"]
+                action = sent.get("commentAction")
                 match reply:
                     case {"addCommentReply": {"post": {"postId": str(name)} as post}} if name and (
-                            not action or post.get("commentAction") == action):
+                            not action or post.get("commentAction") == action) and (
+                            "content" not in sent or isinstance(post.get("content"), str) and post["content"]):
                         continue
                     case _:
                         return ""

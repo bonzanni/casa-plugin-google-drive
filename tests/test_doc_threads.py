@@ -7,8 +7,8 @@ import pytest
 import doc_edits
 import doc_model
 import doc_threads
-from doc_threads import (CUT, DETAILS_LEFT_OUT, ONLY_IDS, POSTS_LEFT_OUT, RESOLVED_LEFT_OUT, TEXTS_SHORTENED,
-                         THREADS_LIMIT, listed)
+from doc_threads import (CUT, DETAILS_LEFT_OUT, ONLY_IDS, POSTS_LEFT_OUT, POSTS_LEFT_OUT_TEXTS_CUT, RESOLVED_LEFT_OUT,
+                         TEXTS_SHORTENED, THREADS_LIMIT, listed)
 from docs_made import contents, made, paragraph, tab, table, text
 from test_server_writes import recorded
 
@@ -52,6 +52,13 @@ def test_a_thread_without_its_first_post_or_a_post_without_its_id_is_listed_with
     thread = {"commentId": "c", "status": "OPEN", "replies": [reply]}
     assert shown({"comments": [thread]})["comments"] == [
         {"commentId": "c", "posts": [{"by": "Jo Example", "text": "Why?"}]}]
+
+
+def test_a_thread_with_no_post_at_all_is_listed_by_its_id_even_past_the_budget():
+    bare = {"commentId": "bare", "status": "OPEN", "plainTextQuote": "Line"}
+    assert shown({"comments": [bare]})["comments"] == [{"commentId": "bare", "on": "Line"}]
+    got = shown({"comments": [bare, *recorded_shape(100)]})
+    assert got["comments"][0] == {"commentId": "bare", "on": "Line"} and len(got["comments"]) == 101
 
 
 def test_me_is_given_only_where_google_gives_it():
@@ -184,6 +191,18 @@ def test_when_the_posts_do_not_fit_they_are_left_out_and_said_to_be():
     assert size(got) <= THREADS_LIMIT and got["threads_note"] == POSTS_LEFT_OUT
     assert got["comments"] == [{"commentId": f"doco.O{i:021d}", "on": "q" * 29} for i in range(100)]
     assert got["suggestions"] == [{"suggestionId": "s.style", "what": "Format: style"}]
+    assert got["threads_note"] == ("The posts are left out to fit; read_file_content with includeComments gives the"
+                                   " comments whole.")
+
+
+def test_when_the_posts_are_left_out_and_quotes_were_cut_the_note_says_both():
+    threads = recorded_shape(100)
+    threads[7]["plainTextQuote"] = "q" * 60
+    got = shown({"comments": threads})
+    assert got["comments"][7]["on"] == "q" * (30 - len(CUT)) + CUT
+    assert got["threads_note"] == POSTS_LEFT_OUT_TEXTS_CUT == (
+        "The posts are left out and the other texts cut short to fit; read_file_content with includeComments gives"
+        " the comments whole.")
 
 
 def planned(*body, quotes, **segments):
@@ -328,8 +347,13 @@ def judged(requests, *api_replies):
 @pytest.mark.parametrize("request_, reply", [
     (asked(content="OK"), REPLIED),
     (asked(commentAction="RESOLVE"), RESOLVED),
+    (asked(commentAction="REOPEN"), post(RESOLVED, commentAction="REOPEN")),
     (asked(content="Wait", commentAction="REOPEN"), post(REPLIED, commentAction="REOPEN")),
-    ({"addCommentReply": {"suggestionId": "s", "post": {"content": "Yes"}}}, post(REPLIED, commentAction=None)),
+    (asked(content="Done", commentAction="RESOLVE"), post(REPLIED, commentAction="RESOLVE")),
+    ({"addCommentReply": {"suggestionId": "s", "post": {"content": "Yes"}}},
+     post(REPLIED, commentAction=None, suggestionAction="NO_SUGGESTION_ACTION_CHANGE")),
+    # an action that was not asked is no reason to doubt the receipt (a reply on a resolved thread reopens it)
+    (asked(content="OK"), post(REPLIED, commentAction="REOPEN")),
 ])
 def test_a_reply_is_done_on_a_receipt_with_its_post_and_the_action_asked(request_, reply):
     assert judged([request_], reply) is None
@@ -343,6 +367,12 @@ def test_a_reply_is_done_on_a_receipt_with_its_post_and_the_action_asked(request
     (asked(content="OK"), post(REPLIED, postId="")),
     (asked(content="OK"), post(REPLIED, postId=1)),
     (asked(content="OK"), {}),
+    # a reply that sent a text is confirmed only by a post that holds one
+    (asked(content="OK"), post(RESOLVED, commentAction="NO_COMMENT_ACTION_CHANGE")),
+    (asked(content="OK"), post(REPLIED, content="")),
+    (asked(content="OK"), post(REPLIED, content=None)),
+    (asked(content="OK"), post(REPLIED, content=["OK"])),
+    (asked(content="Done", commentAction="RESOLVE"), RESOLVED),
 ])
 def test_a_reply_receipt_without_its_post_or_with_another_action_is_no_receipt(request_, reply):
     assert judged([request_], reply) == ""

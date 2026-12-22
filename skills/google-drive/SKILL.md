@@ -156,8 +156,8 @@ reading. Before you rewrite a passage, read the threads too (`threads: true`, un
   since your read, the change is where they now stand. A document someone is typing in can refuse your
   edits several times in a row: read again, then try again.
 - **Deleting** a section, a table or a tab: on a document anybody with the link can read, Google asks before
-  any change and the plugin answers once for that call; otherwise nobody is asked. What is lost comes back only
-  from the document's version history, in Docs.
+  any change and the plugin answers once for that call; on a private document nobody is asked. What is lost
+  comes back only from the document's version history, in Docs.
 
 **Comments and suggestions.** A document you are asked to write or keep is yours to work on: edit it
 directly, comment on it, answer and resolve its threads, and accept or reject its suggestions, without asking

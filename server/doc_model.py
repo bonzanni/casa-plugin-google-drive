@@ -59,7 +59,8 @@ class Paragraph:
     units: tuple        # without the line end
     start: int
     end: int            # after the line end
-    end_suggested: bool  # the line end is in a pending suggestion
+    end_suggested: bool  # the line end's own text is in a pending suggestion
+    style_suggested: bool  # the paragraph has a pending suggested paragraph style or list, which its line end holds
     kind: str           # "body" "title" "subtitle" "heading 1".."heading 6" "bullet" "numbered" "checklist"
     level: int          # list level from 0
     list_id: str        # "" outside a list
@@ -350,11 +351,11 @@ class _Reader:
             made, end_suggested = _units(element, at == len(elements) - 1)
             units += made
             runs.append(made)
-        if paragraph.get("suggestedParagraphStyleChanges") or paragraph.get("suggestedBulletChanges"):
-            end_suggested = True
+        style_suggested = bool(paragraph.get("suggestedParagraphStyleChanges")
+                               or paragraph.get("suggestedBulletChanges"))
         self.paragraphs.append(Paragraph(
             tab=self.tab_id, tab_title=self.tab_title, segment=self.segment, place=place, units=tuple(units),
-            start=start, end=end, end_suggested=end_suggested, kind=kind, level=level,
+            start=start, end=end, end_suggested=end_suggested, style_suggested=style_suggested, kind=kind, level=level,
             list_id=list_id, numbered=list_kind == "numbered",
             list_nested=len(levels) > 1 and levels[1].get("glyphFormat") == "%0.%1.", style=style,
             end_must_stay=must_stay, image_beside=bool(paragraph.get("positionedObjectIds"))))

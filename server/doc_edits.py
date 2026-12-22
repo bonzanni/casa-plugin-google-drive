@@ -83,8 +83,8 @@ NO_SUCH_SEGMENT = ('There is no header or footer "{segment}" here. Those there a
 SEGMENT_ALONE = "segment goes with at_index alone."
 NO_IMAGE_IN_FOOTNOTE = "Google puts no image into a footnote."
 WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
-END_SUGGESTED = ("The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
-                 + _SETTLE_FIRST)
+END_SUGGESTED = ("The end of the paragraph {text}, or its style or list, is in a suggestion somebody still has to"
+                 " accept or reject." + _SETTLE_FIRST)
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
 
@@ -641,8 +641,14 @@ def _touches_a_suggestion(edit: _Edit, above: Paragraph | None) -> bool:
     paragraph, units = edit.paragraph, edit.paragraph.units
     if edit.first < edit.last:
         return (any(unit.suggested for unit in units[edit.first:edit.last])
-                or edit.line_end and paragraph.end_suggested)
+                or edit.line_end and _end_holds_a_suggestion(paragraph))
     return _inside_a_suggestion(above, paragraph, edit.first)
+
+
+def _end_holds_a_suggestion(paragraph: Paragraph) -> bool:
+    """Whether taking the paragraph's line end away, or cutting new paragraphs from it, would settle a pending
+    suggestion: the line end's own text is in one, or the paragraph's style or list, which the line end holds."""
+    return paragraph.end_suggested or paragraph.style_suggested
 
 
 def _inside_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int) -> bool:
@@ -931,7 +937,7 @@ def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool) -> tuple[lis
 
 def _check_end(paragraph: Paragraph) -> None:
     """Refuses a paragraph that new ones cannot be cut from."""
-    if paragraph.end_suggested:
+    if _end_holds_a_suggestion(paragraph):
         words = _quoted("".join(_shown(unit) for unit in paragraph.units))
         raise DocRefused(END_SUGGESTED.format(text=words))
 
@@ -974,11 +980,12 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None) 
     """The new paragraphs on their carriers: the first of them on the one before the gap, the rest on the one after
     it. The cut is where most headings get a number, each from a carrier that numbers its kind; then
     where most items join a list beside them; then where all have one carrier; then the one before the gap. One whose
-    line end is in a suggestion carries none, nor does the one after a gap inside a suggestion. So a gap gives the same
-    requests from whichever side it is named."""
+    line end holds a suggestion (its own text, or the paragraph's style or list) carries none, nor does the one after a
+    gap inside a suggestion. So a gap gives the same requests from whichever side it is named."""
     styles = [style for style, _ in new]
-    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not left.end_suggested)
-            and (at == len(new) or right and not right.end_suggested and not _inside_a_suggestion(left, right, 0))]
+    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not _end_holds_a_suggestion(left))
+            and (at == len(new) or right and not _end_holds_a_suggestion(right)
+                 and not _inside_a_suggestion(left, right, 0))]
     if not cuts:
         _check_end(left or right)
 

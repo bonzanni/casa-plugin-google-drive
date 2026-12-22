@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import doc_model
+import doc_threads
 import server
 import sheets
 from cli_builds import SOURCES
@@ -188,6 +189,8 @@ def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
         assert gap in unmeasured, gap
     # Which account measured what, and that Google asks before every write on a document readable by link.
     assert "On the personal account only: reopening a thread" in measured
+    assert "On the personal account, while suggestions were open, a copy had no comments" in measured
+    assert "(personal account)" not in measured
     # The personal test account is a consumer @gmail.com one: only what it measured is taken out of the gaps.
     assert unmeasured.rstrip().endswith("on a consumer @gmail.com account, everything but the comments and"
                                         " suggestions in a Doc measured on 2026-12-22.")
@@ -214,6 +217,11 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
         assert word in docs, word
     limits = " ".join(readme_text.split("- **Google Docs**")[1].split("\n- ")[0].split())
     assert f"{doc_model.LIMIT:,} characters" in limits and "comes whole" in limits
+    # The threads come on top, within their own budget; only writes that place by position send a revision.
+    assert f"{doc_threads.THREADS_LIMIT:,} characters" in limits
+    assert "which the list of every open ID can pass" in limits
+    assert "Each write is tied to" not in limits and "and `comment_on_doc` when it makes new comments" in limits
+    assert "settling suggestions name their thread or suggestion by ID and send no revision" in limits
     # What a result does not promise: every changed paragraph; the card does not say which image.
     assert "each changed paragraph" not in docs and "counts the rest" in docs
     assert "with `suggest`, as they would read once accepted" in docs
@@ -223,6 +231,7 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
     deleting = docs.split("- **Deleting**")[1].split(" - **")[0]
     assert "Google asks nobody" not in docs
     assert "anybody with the link can read, Google asks before any change and the plugin answers once" in deleting
+    assert "on a private document nobody is asked" in deleting and "otherwise nobody is asked" not in docs
 
 
 def test_the_chain_to_a_signed_pdf_stands_once():
