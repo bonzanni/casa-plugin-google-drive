@@ -1,0 +1,569 @@
+{
+  "pending": {
+    "comments": [
+      {
+        "anchorId": "kix.b2rcf8i5pi0t",
+        "commentId": "doco.YL77yLppJsHdtSv_mKk6Ag",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 3.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.YL77yLppJsHdtSv_mKk6Ag",
+          "updateTime": "2026-12-22T11:39:00.699Z"
+        },
+        "plainTextQuote": "Line 3 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "NO_COMMENT_ACTION_CHANGE",
+            "content": "A reply in a mixed call.",
+            "createTime": "2026-12-22T11:39:00.699Z",
+            "postId": "doco.93G1IOhdT5JRj_cMupEsog",
+            "updateTime": "2026-12-22T11:39:00.699Z"
+          }
+        ],
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.dgpvta5zlrls",
+        "commentId": "doco.yPcQUntAuvsvOW5K_dBgqQ",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 32.",
+          "createTime": "2026-12-22T11:38:56.168Z",
+          "postId": "doco.yPcQUntAuvsvOW5K_dBgqQ",
+          "updateTime": "2026-12-22T11:38:56.168Z"
+        },
+        "plainTextQuote": "Line 32 has",
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.tg9uogrpu4n9",
+        "commentId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 2.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+          "updateTime": "2026-12-22T11:39:00.699Z"
+        },
+        "plainTextQuote": "Line 2 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "RESOLVE",
+            "createTime": "2026-12-22T11:39:00.699Z",
+            "postId": "doco.ZMfyEuMFJvxdJ54e02hBBA",
+            "updateTime": "2026-12-22T11:39:00.699Z"
+          }
+        ],
+        "status": "RESOLVED"
+      },
+      {
+        "anchorId": "kix.76plpmu2r8rv",
+        "commentId": "doco.QXT0ikDVhAWGfPeoFnTqaA",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 37.",
+          "createTime": "2026-12-22T11:38:56.169Z",
+          "postId": "doco.QXT0ikDVhAWGfPeoFnTqaA",
+          "updateTime": "2026-12-22T11:38:56.169Z"
+        },
+        "plainTextQuote": "Line 37 has",
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.ch0c13sgxbu0",
+        "commentId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 1.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+          "updateTime": "2026-12-22T11:38:59.906Z"
+        },
+        "plainTextQuote": "Line 1 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "RESOLVE",
+            "content": "Done.",
+            "createTime": "2026-12-22T11:38:59.148Z",
+            "postId": "doco.xf69GjUmEYkKqNmajWzRuA",
+            "updateTime": "2026-12-22T11:38:59.148Z"
+          },
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "REOPEN",
+            "createTime": "2026-12-22T11:38:59.906Z",
+            "postId": "doco.j_tI96jHfrEmoh62kp5TrQ",
+            "updateTime": "2026-12-22T11:38:59.906Z"
+          }
+        ],
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.11bpw1y56uqd",
+        "commentId": "doco.i-2HZcVtBmusQVVlFNpF1A",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 28.",
+          "createTime": "2026-12-22T11:38:56.168Z",
+          "postId": "doco.i-2HZcVtBmusQVVlFNpF1A",
+          "updateTime": "2026-12-22T11:38:56.168Z"
+        },
+        "plainTextQuote": "Line 28 has",
+        "status": "OPEN"
+      }
+    ],
+    "suggestions": [
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.6gSy-MD-oeOiqtuRSyBxvQ",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:02.768Z"
+        },
+        "status": "OPEN",
+        "suggestionId": "suggest.hw0ot5thsisd",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Add:</span> <span style=\" white-space: pre-line; color: #5E5E5E; color: var(--ws-sys-color-extended-grey-fill, #5E5E5E); font-style: italic; line-spacing: 1.4;\">“S-body paragraph. S-bullet paragraph. S-heading paragraph. S-numbered paragraph.”</span></div>",
+        "summaryText": "Add: “S-body paragraph. S-bullet paragraph. S-heading paragraph. S-numbered paragraph.”"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:04.098Z",
+          "postId": "doco.zOuN_3XeZZXabElpKgoARg",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:04.098Z"
+        },
+        "status": "OPEN",
+        "suggestionId": "suggest.2jp59v8332vj",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> heading 2</div>",
+        "summaryText": "Format: heading 2"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.LMyryg4OMyiGTKoOZPphNg",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:02.768Z"
+        },
+        "status": "OPEN",
+        "suggestionId": "suggest.oolx0xasv1n7",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> style</div>",
+        "summaryText": "Format: style"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:04.098Z",
+          "postId": "doco.rI06FVhToFdEAia_JpSH-A",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:04.098Z"
+        },
+        "status": "OPEN",
+        "suggestionId": "suggest.lsf89vbqnzzb",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Add:</span> <span style=\" white-space: pre-line; color: #5E5E5E; color: var(--ws-sys-color-extended-grey-fill, #5E5E5E); font-style: italic; line-spacing: 1.4;\">“T-bullet paragraph. T-heading paragraph.”</span></div>",
+        "summaryText": "Add: “T-bullet paragraph. T-heading paragraph.”"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.I1RovFVsCP7OQJD-CrI8ZQ",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:02.768Z"
+        },
+        "status": "OPEN",
+        "suggestionId": "suggest.xyd4f5q8hmo2",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format list:</span> add to list</div><div style=\"padding-bottom: 8px;\"></div><div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> style</div>",
+        "summaryText": "Format list: add to list\nFormat: style"
+      }
+    ]
+  },
+  "settled": {
+    "comments": [
+      {
+        "anchorId": "kix.b2rcf8i5pi0t",
+        "commentId": "doco.YL77yLppJsHdtSv_mKk6Ag",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 3.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.YL77yLppJsHdtSv_mKk6Ag",
+          "updateTime": "2026-12-22T11:39:00.699Z"
+        },
+        "plainTextQuote": "Line 3 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "NO_COMMENT_ACTION_CHANGE",
+            "content": "A reply in a mixed call.",
+            "createTime": "2026-12-22T11:39:00.699Z",
+            "postId": "doco.93G1IOhdT5JRj_cMupEsog",
+            "updateTime": "2026-12-22T11:39:00.699Z"
+          }
+        ],
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.dgpvta5zlrls",
+        "commentId": "doco.yPcQUntAuvsvOW5K_dBgqQ",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 32.",
+          "createTime": "2026-12-22T11:38:56.168Z",
+          "postId": "doco.yPcQUntAuvsvOW5K_dBgqQ",
+          "updateTime": "2026-12-22T11:38:56.168Z"
+        },
+        "plainTextQuote": "Line 32 has",
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.tg9uogrpu4n9",
+        "commentId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 2.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+          "updateTime": "2026-12-22T11:39:00.699Z"
+        },
+        "plainTextQuote": "Line 2 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "RESOLVE",
+            "createTime": "2026-12-22T11:39:00.699Z",
+            "postId": "doco.ZMfyEuMFJvxdJ54e02hBBA",
+            "updateTime": "2026-12-22T11:39:00.699Z"
+          }
+        ],
+        "status": "RESOLVED"
+      },
+      {
+        "anchorId": "kix.76plpmu2r8rv",
+        "commentId": "doco.QXT0ikDVhAWGfPeoFnTqaA",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 37.",
+          "createTime": "2026-12-22T11:38:56.169Z",
+          "postId": "doco.QXT0ikDVhAWGfPeoFnTqaA",
+          "updateTime": "2026-12-22T11:38:56.169Z"
+        },
+        "plainTextQuote": "Line 37 has",
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.ch0c13sgxbu0",
+        "commentId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 1.",
+          "createTime": "2026-12-22T11:38:56.167Z",
+          "postId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+          "updateTime": "2026-12-22T11:38:59.906Z"
+        },
+        "plainTextQuote": "Line 1 has",
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "RESOLVE",
+            "content": "Done.",
+            "createTime": "2026-12-22T11:38:59.148Z",
+            "postId": "doco.xf69GjUmEYkKqNmajWzRuA",
+            "updateTime": "2026-12-22T11:38:59.148Z"
+          },
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "commentAction": "REOPEN",
+            "createTime": "2026-12-22T11:38:59.906Z",
+            "postId": "doco.j_tI96jHfrEmoh62kp5TrQ",
+            "updateTime": "2026-12-22T11:38:59.906Z"
+          }
+        ],
+        "status": "OPEN"
+      },
+      {
+        "anchorId": "kix.11bpw1y56uqd",
+        "commentId": "doco.i-2HZcVtBmusQVVlFNpF1A",
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "commentAction": "NO_COMMENT_ACTION_CHANGE",
+          "content": "Note 28.",
+          "createTime": "2026-12-22T11:38:56.168Z",
+          "postId": "doco.i-2HZcVtBmusQVVlFNpF1A",
+          "updateTime": "2026-12-22T11:38:56.168Z"
+        },
+        "plainTextQuote": "Line 28 has",
+        "status": "OPEN"
+      }
+    ],
+    "suggestions": [
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.6gSy-MD-oeOiqtuRSyBxvQ",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:06.876Z"
+        },
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "createTime": "2026-12-22T11:39:06.876Z",
+            "postId": "doco.ax6qZPLTwu2gGJJioYKFyQ",
+            "suggestionAction": "ACCEPT",
+            "updateTime": "2026-12-22T11:39:06.876Z"
+          }
+        ],
+        "status": "ACCEPTED",
+        "suggestionId": "suggest.hw0ot5thsisd",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Add:</span> <span style=\" white-space: pre-line; color: #5E5E5E; color: var(--ws-sys-color-extended-grey-fill, #5E5E5E); font-style: italic; line-spacing: 1.4;\">“S-body paragraph. S-bullet paragraph. S-heading paragraph. S-numbered paragraph.”</span></div>",
+        "summaryText": "Add: “S-body paragraph. S-bullet paragraph. S-heading paragraph. S-numbered paragraph.”"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:04.098Z",
+          "postId": "doco.zOuN_3XeZZXabElpKgoARg",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:09.741Z"
+        },
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "createTime": "2026-12-22T11:39:09.741Z",
+            "postId": "doco.kGppxNadFtojpmRSAiOOfw",
+            "suggestionAction": "ACCEPT",
+            "updateTime": "2026-12-22T11:39:09.741Z"
+          }
+        ],
+        "status": "ACCEPTED",
+        "suggestionId": "suggest.2jp59v8332vj",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> heading 2</div>",
+        "summaryText": "Format: heading 2"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.LMyryg4OMyiGTKoOZPphNg",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:06.877Z"
+        },
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "createTime": "2026-12-22T11:39:06.877Z",
+            "postId": "doco.-8i5m5AUZFRxtyGUHiqJgQ",
+            "suggestionAction": "ACCEPT",
+            "updateTime": "2026-12-22T11:39:06.877Z"
+          }
+        ],
+        "status": "ACCEPTED",
+        "suggestionId": "suggest.oolx0xasv1n7",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> style</div>",
+        "summaryText": "Format: style"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:04.098Z",
+          "postId": "doco.rI06FVhToFdEAia_JpSH-A",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:08.295Z"
+        },
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "createTime": "2026-12-22T11:39:08.295Z",
+            "postId": "doco.ISekVMPJdQKowpf2OmQqng",
+            "suggestionAction": "ACCEPT",
+            "updateTime": "2026-12-22T11:39:08.295Z"
+          }
+        ],
+        "status": "ACCEPTED",
+        "suggestionId": "suggest.lsf89vbqnzzb",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Add:</span> <span style=\" white-space: pre-line; color: #5E5E5E; color: var(--ws-sys-color-extended-grey-fill, #5E5E5E); font-style: italic; line-spacing: 1.4;\">“T-bullet paragraph. T-heading paragraph.”</span></div>",
+        "summaryText": "Add: “T-bullet paragraph. T-heading paragraph.”"
+      },
+      {
+        "headPost": {
+          "author": {
+            "displayName": "Jo Example",
+            "me": true,
+            "user": "users/100"
+          },
+          "createTime": "2026-12-22T11:39:02.768Z",
+          "postId": "doco.I1RovFVsCP7OQJD-CrI8ZQ",
+          "suggestionAction": "NO_SUGGESTION_ACTION_CHANGE",
+          "updateTime": "2026-12-22T11:39:06.877Z"
+        },
+        "replies": [
+          {
+            "author": {
+              "displayName": "Jo Example",
+              "me": true,
+              "user": "users/100"
+            },
+            "createTime": "2026-12-22T11:39:06.877Z",
+            "postId": "doco.TbCBWeNQd0-MI-8kKJnC6Q",
+            "suggestionAction": "ACCEPT",
+            "updateTime": "2026-12-22T11:39:06.877Z"
+          }
+        ],
+        "status": "ACCEPTED",
+        "suggestionId": "suggest.xyd4f5q8hmo2",
+        "summaryHtml": "<div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format list:</span> add to list</div><div style=\"padding-bottom: 8px;\"></div><div style=\" font-size: 13px; color: #444746; color: var(--gm3-sys-color-on-surface-variant, #444746);\"><span style=\"font-weight: bold;\">Format:</span> style</div>",
+        "summaryText": "Format list: add to list\nFormat: style"
+      }
+    ]
+  }
+}

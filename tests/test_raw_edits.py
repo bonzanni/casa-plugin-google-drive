@@ -9,6 +9,7 @@ import server
 from casa_google_signin import NotConnected
 from google_kinds import KINDS
 from helpers import run
+from test_docs_tools import DOC_ID, REVISION, sdk_error
 from raw_edits import ALLOWED, INSTEAD, LEFT_OUT, NOTES, RawEditRefused, check, described
 
 
@@ -57,11 +58,7 @@ def test_every_name_the_rule_uses_is_googles():
 def test_every_kind_left_out_says_what_to_do_instead():
     assert set(INSTEAD["sheets"]) == LEFT_OUT["sheets"] and set(INSTEAD["docs"]) == LEFT_OUT["docs"]
     assert INSTEAD["sheets"]["insertComment"] == ("Comments go through add_sheet_comment, add_comment_reply and"
-                                                  " resolve_comment_thread, which ask the user first.")
-    assert INSTEAD["docs"]["deleteComment"] == ("Replies and resolving go through add_comment_reply and"
-                                                " resolve_comment_thread, which ask the user first; Google does not"
-                                                " take new comments in a Doc yet.")
-    assert INSTEAD["docs"]["acceptSuggestion"] == "Google does not take suggestions (tracked changes) from agents yet."
+                                                  " resolve_comment_thread.")
     assert INSTEAD["docs"]["replaceImage"] == "Images go through add_image_to_doc, which asks the user first."
     assert INSTEAD["sheets"]["refreshDataSource"] == "Google does not give this sign-in access to data sources."
 
@@ -263,3 +260,23 @@ def test_describe_edits_says_what_it_is():
 def test_the_ten_longest_kinds_fit_in_one_answer(service, served):
     longest = sorted(ALLOWED[service], key=lambda kind: len(described(service, [kind])[kind]))[-10:]
     assert len(call({"service": service, "kinds": longest})) < 24_000
+
+
+DOC_POST = "Comments, replies and a new text for a post go through comment_on_doc."
+DOC_DELETE = ("Google lets no agent delete a comment or a reply: change its text or resolve the thread with"
+              " comment_on_doc.")
+DOC_SETTLE = ("Suggestions are accepted and rejected with settle_doc_suggestions; to make one, give suggest: true"
+              " to replace_in_doc, add_to_doc or update_doc.")
+
+
+@pytest.mark.parametrize("kind,words", [
+    ("insertComment", DOC_POST), ("addCommentReply", DOC_POST), ("updateCommentPost", DOC_POST),
+    ("deleteComment", DOC_DELETE), ("deleteCommentReply", DOC_DELETE),
+    ("acceptSuggestion", DOC_SETTLE), ("rejectSuggestion", DOC_SETTLE),
+    ("deleteSuggestion", "Google lets no agent delete a suggestion: reject it with settle_doc_suggestions.")])
+def test_docs_thread_kinds_are_refused_with_the_same_advice(served, fakes, kind, words):
+    error = sdk_error("update_doc", dict(documentId=DOC_ID, revision=REVISION, requests=[{kind: {}}]))
+    assert error == f"Not done: Request 1: this plugin does not send {kind}. {words}{NOTHING}"
+    assert refused_by_the_sdk({"service": "docs", "kinds": [kind]}) == (
+        f"Error executing tool describe_edits: This plugin does not send {kind}. {words}")
+    assert all(f.calls == [] for f in fakes.values())

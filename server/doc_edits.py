@@ -20,8 +20,7 @@ from operator import itemgetter
 from urllib.parse import urlsplit
 
 import raw_edits
-from doc_model import (DELETED, END_OF_SUGGESTION, INSERTED, LIMIT, LINE_BREAK, PS, TS, Doc, NoSuchTab, Paragraph, Unit,
-                       own_text, title_of)
+from doc_model import LIMIT, LINE_BREAK, PS, TS, Doc, NoSuchTab, Paragraph, Unit, own_text, title_of
 from outcomes import Judge
 
 MOST = 50           # replacements in one call
@@ -60,7 +59,10 @@ OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses 
             " with update_doc.")
 MARKS_DIFFER = ("The marks in ⟦ ⟧ stand for things that are not text. new_text must hold the same ones in the same"
                 " order: {marks}.")
-SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject."
+_SETTLE_FIRST = (" Settle it with settle_doc_suggestions (read_doc with threads gives its ID) only if it is due to be"
+                 " settled: a suggestion left for somebody to see is not accepted to get past this. Otherwise reject"
+                 " your own and suggest the whole change again in one call, or leave it and say so.")
+SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject." + _SETTLE_FIRST
 SAME = "old_text and new_text: they are the same."
 LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X}. Use an ordinary one."
 LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
@@ -81,7 +83,8 @@ NO_SUCH_SEGMENT = ('There is no header or footer "{segment}" here. Those there a
 SEGMENT_ALONE = "segment goes with at_index alone."
 NO_IMAGE_IN_FOOTNOTE = "Google puts no image into a footnote."
 WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
-END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
+END_SUGGESTED = ("The end of the paragraph {text}, or its style or list, is in a suggestion somebody still has to"
+                 " accept or reject." + _SETTLE_FIRST)
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
 
@@ -347,10 +350,11 @@ def _segment_kinds(doc: Doc) -> dict:
 
 # --- replacing ---
 
-def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> Plan:
+def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "", suggest: bool = False) -> Plan:
     """The requests that replace passages named by their text (`old_text`, `new_text`, and `all` for every place):
     all of them, or a refusal that names the first that cannot be done. One whose places all read as asked already
-    changes none, and is refused only when nothing else changes either."""
+    changes none, and is refused only when nothing else changes either. `suggest`: the requests are sent as a
+    suggestion."""
     if not 1 <= len(replacements) <= MOST:
         raise DocRefused(HOW_MANY + NOTHING)
     taken, edits, notes, places_changed = {}, [], [], 0
@@ -368,7 +372,7 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "") -> P
                 marks=", ".join(_and_more(marks[:PLACES], len(marks)))))
     if not edits:
         raise DocRefused(f"Replacement 1: {SAME}{NOTHING}")
-    return Plan(_in_order(doc, edits), {"places_changed": places_changed, **_result(doc, edits, notes)})
+    return Plan(_in_order(doc, edits, suggest), {"places_changed": places_changed, **_result(doc, edits, notes)})
 
 
 def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
@@ -390,15 +394,17 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
                 raise DocRefused(OVERLAP.format(text=_quoted(old_text), other=other))
     for match in matches:
         taken.setdefault(_key(match.paragraph), []).append((number, match.first, match.last))
-    return [_edits(match, old_text, new_text) for match in matches], [match for match in found if match.cut]
+    return ([_edits(match, old_text, new_text, _gap(doc, match.paragraph, after=False)[0]) for match in matches],
+            [match for match in found if match.cut])
 
 
 def _key(paragraph: Paragraph) -> tuple:
     return paragraph.tab, paragraph.segment, paragraph.start
 
 
-def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
-    """What changes in one place: the edits of each stretch between its marks."""
+def _edits(match: Match, old_text: str, new_text: str, above: Paragraph | None) -> list[_Edit]:
+    """What changes in one place: the edits of each stretch between its marks. `above`: the paragraph whose line end
+    stands right before the passage's paragraph."""
     units = match.paragraph.units
     if any(unit.text == "⟦" for unit in units[match.first:match.last]):
         raise DocRefused(OWN_SIGN)
@@ -411,8 +417,8 @@ def _edits(match: Match, old_text: str, new_text: str) -> list[_Edit]:
     for first, last, piece in zip(starts, ends, pieces):
         for edit in _stretch_edits(match, first, last, written[first - match.first:last - match.first], piece, curled):
             check_text(edit.text, "new_text")
-            if _touches_a_suggestion(edit):
-                raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))
+            if _touches_a_suggestion(edit, above) or "\n" in edit.text and edit.paragraph.style_suggested:
+                raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))   # a cut hands a suggested style or list on
             edits.append(edit)
     return edits
 
@@ -630,25 +636,36 @@ def _nearest_text(match: Match, at: int) -> Unit | None:
     return None if nearest is None else units[nearest]
 
 
-def _touches_a_suggestion(edit: _Edit) -> bool:
-    """Whether an edit changes something in a pending suggestion, or only adds and does it within one."""
+def _touches_a_suggestion(edit: _Edit, above: Paragraph | None) -> bool:
+    """Whether an edit changes something in a pending suggestion, or only adds and does it within one. `above`: the
+    paragraph whose line end stands right before this one's start."""
     paragraph, units = edit.paragraph, edit.paragraph.units
     if edit.first < edit.last:
         return (any(unit.suggested for unit in units[edit.first:edit.last])
-                or edit.line_end and paragraph.end_suggested)
-    if not edit.first or not units[edit.first - 1].suggested:
-        return False
-    before = units[edit.first - 1]
-    if edit.first == len(units):
-        return paragraph.end_suggested
-    after = units[edit.first]
-    return (after.suggested and not (before.mark and before.text == END_OF_SUGGESTION)
-            and not (after.mark and after.text in (INSERTED, DELETED)))
+                or edit.line_end and _end_holds_a_suggestion(paragraph))
+    return _inside_a_suggestion(above, paragraph, edit.first)
+
+
+def _end_holds_a_suggestion(paragraph: Paragraph) -> bool:
+    """Whether taking the paragraph's line end away, or cutting new paragraphs from it, would settle a pending
+    suggestion: the line end's own text is in one, or the paragraph's style or list, which the line end holds."""
+    return paragraph.end_suggested or paragraph.style_suggested
+
+
+def _inside_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int) -> bool:
+    """Whether the place before unit `at` of a paragraph has pending-suggestion content right on both sides: a unit
+    or a line end, the line end of `above` at the paragraph's start (None where nothing stands there). Such a place is
+    inside a suggestion, whatever the IDs: Google keeps one suggestion across neighbouring runs and paragraphs, and
+    text put in there becomes part of it."""
+    units = paragraph.units
+    left = units[at - 1].suggested if at else bool(above and above.end_suggested)
+    right = units[at].suggested if at < len(units) else paragraph.end_suggested
+    return left and right
 
 
 # --- the requests ---
 
-def _in_order(doc: Doc, edits: list[_Edit]) -> list[dict]:
+def _in_order(doc: Doc, edits: list[_Edit], suggest: bool) -> list[dict]:
     """The requests of all edits, per tab and segment from the last position to the first, so that none moves
     another's. Where two act at one position, the later passage comes first: what the other one adds there then lands
     before it."""
@@ -658,7 +675,7 @@ def _in_order(doc: Doc, edits: list[_Edit]) -> list[dict]:
     last_first = sorted(edits, key=lambda edit: (_position(edit.paragraph, edit.first), edit.passage, edit.first),
                         reverse=True)
     last_first.sort(key=lambda edit: segments[edit.paragraph.tab, edit.paragraph.segment])
-    return [request for edit in last_first for request in _requests(edit)]
+    return [request for edit in last_first for request in _requests(edit, suggest)]
 
 
 def _position(paragraph: Paragraph, at: int) -> int:
@@ -671,16 +688,24 @@ def _segment(paragraph: Paragraph) -> dict:
     return {"tabId": paragraph.tab, **({"segmentId": paragraph.segment} if paragraph.segment else {})}
 
 
+def range_of(match: Match) -> dict:
+    """Google's range of a passage: startIndex, endIndex, tabId and, outside the body, segmentId."""
+    paragraph = match.paragraph
+    return {"startIndex": _position(paragraph, match.first), "endIndex": _position(paragraph, match.last),
+            **_segment(paragraph)}
+
+
 def _length(text: str) -> int:
     """The positions a text takes."""
     return sum(2 if ord(character) > 0xFFFF else 1 for character in text)
 
 
-def _requests(edit: _Edit) -> list[dict]:
+def _requests(edit: _Edit, suggest: bool) -> list[dict]:
     """The new text before the old, then the old text away, then the look of the new set outright. Text that is to have
     a link goes inside the linked words and has it from there. Only a web address is set too, which holds when another
     edit takes the words beside it away; Google sets no link to a bookmark. One linked character has no inside, so
-    there any link is set."""
+    there any link is set. In a suggestion nothing is taken away before it is accepted, and a link set inside linked
+    words is a suggestion of its own, so there none is set."""
     paragraph = edit.paragraph
     where = _segment(paragraph)
     start = _position(paragraph, edit.first)
@@ -694,7 +719,7 @@ def _requests(edit: _Edit) -> list[dict]:
         if first < last:
             requests.append({"deleteContentRange": {"range": {"startIndex": first, "endIndex": last, **where}}})
     if edit.text:
-        is_set = edit.inside is None or "url" in edit.look["link"]
+        is_set = edit.inside is None or "url" in edit.look["link"] and not suggest
         fields = [field for field in TS if field != "link" or is_set]
         requests.append({"updateTextStyle": {
             "range": {"startIndex": start, "endIndex": start + size, **where},
@@ -824,7 +849,8 @@ def plan_image(doc: Doc, url: str, *, after_text: str = "", before_text: str = "
         if paragraph.units:
             (group,), where = _beside(doc, paragraph, new, after=True)
         else:
-            _check_end(paragraph)
+            if paragraph.end_suggested:     # the image goes into it: its style or list stays as it is
+                _check_end(paragraph)
             group, where = _Group(paragraph, "into", []), f"in the empty paragraph at {at_index}"
             where += f" of {_segment_kinds(doc)[segment]} {segment}" if segment else ""
     size = {side: {"magnitude": points, "unit": "PT"} for side, points in (("width", width), ("height", height))
@@ -914,7 +940,7 @@ def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool) -> tuple[lis
 
 def _check_end(paragraph: Paragraph) -> None:
     """Refuses a paragraph that new ones cannot be cut from."""
-    if paragraph.end_suggested:
+    if _end_holds_a_suggestion(paragraph):
         words = _quoted("".join(_shown(unit) for unit in paragraph.units))
         raise DocRefused(END_SUGGESTED.format(text=words))
 
@@ -957,10 +983,12 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None) 
     """The new paragraphs on their carriers: the first of them on the one before the gap, the rest on the one after
     it. The cut is where most headings get a number, each from a carrier that numbers its kind; then
     where most items join a list beside them; then where all have one carrier; then the one before the gap. One whose
-    line end is in a suggestion carries none. So a gap gives the same requests from whichever side it is named."""
+    line end holds a suggestion (its own text, or the paragraph's style or list) carries none, nor does the one after a
+    gap inside a suggestion. So a gap gives the same requests from whichever side it is named."""
     styles = [style for style, _ in new]
-    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not left.end_suggested)
-            and (at == len(new) or right and not right.end_suggested)]
+    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not _end_holds_a_suggestion(left))
+            and (at == len(new) or right and not _end_holds_a_suggestion(right)
+                 and not _inside_a_suggestion(left, right, 0))]
     if not cuts:
         _check_end(left or right)
 
@@ -1123,7 +1151,7 @@ def judge(count: int) -> Judge:
     return words
 
 
-def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
+def edits_result(pairs: list[tuple[str, dict]], answer: dict, suggested: bool = False) -> dict:
     """What update_doc gives back of a receipt: Google's reply to each request, and what they do not say. The new
     revision is left out, because positions have moved: the next batch starts from a new read."""
     replies = answer["replies"][0]["api_replies"]
@@ -1131,8 +1159,16 @@ def edits_result(pairs: list[tuple[str, dict]], answer: dict) -> dict:
     for at, ((kind, _), reply) in enumerate(zip(pairs, replies), 1):
         if kind == "replaceAllText":
             count = _inside(reply, kind, "occurrencesChanged")
-            places = f"{count} place{'' if count == 1 else 's'} changed" if count else "nothing matched"
+            action = "suggested" if suggested else "changed"
+            places = f"{count} place{'' if count == 1 else 's'} {action}" if count else "nothing matched"
             notes.append(f"Request {at} ({kind}): {places}.")
     if any(kind == "deleteTab" for kind, _ in pairs):
         notes.append(TAB_IS_KEPT)
     return {"replies": replies, **({"notes": notes} if notes else {})}
+
+
+def matched_nothing(pairs: list[tuple[str, dict]], answer: dict) -> bool:
+    """Whether every request was a replaceAllText that changed no place: then a suggested batch made no suggestion."""
+    replies = answer["replies"][0]["api_replies"]
+    return all(kind == "replaceAllText" and not _inside(reply, kind, "occurrencesChanged")
+               for (kind, _), reply in zip(pairs, replies))

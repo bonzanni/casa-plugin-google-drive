@@ -1,5 +1,5 @@
-"""Google Docs' five tools (Docs design 2 to 6a): read_doc, replace_in_doc, add_to_doc, add_image_to_doc behind the
-tap, and update_doc.
+"""Google Docs' seven tools (Docs design 2 to 6a): read_doc, replace_in_doc, add_to_doc, add_image_to_doc behind the
+tap, update_doc, comment_on_doc and settle_doc_suggestions.
 
 Google's Docs server is `fakes["docs"]`; Drive is `Drive` (tests/test_server_writes.py), which answers the details
 and the permissions by file ID, behind the real sign-in (`served`). What is checked is where a call leaves the plugin:
@@ -22,11 +22,12 @@ import docs_tools
 import google_args
 import raw_edits
 import server
+from docs_made import made, paragraph, tab, text
 from drive_shape import GOOGLE_DOC
 from helpers import run
 from outcomes import CHECK, NotConfirmed, NotDone
-from test_server_writes import (DOC, EVERYONE, NO_ANSWER, PERSON, SHARED_OUTSIDE, Drive, details_call, people_call,
-                                plain, recorded)
+from test_server_writes import (DOC, EVERYONE, MD, NO_ANSWER, PERSON, SHARED_OUTSIDE, Drive, asked, details_call,
+                                people_call, plain, recorded)
 
 READ = recorded("docs_read_footer_table.json")          # "stage3-plan", revision rev-1, one tab
 WORD = recorded("docs_read_word.json")                  # a Word file read_doc reads
@@ -232,6 +233,170 @@ def test_a_note_of_the_plan_reaches_the_agent_as_it_is(served, fakes):
         "writeControl": {"requiredRevisionId": CLAUSES["content"]["revisionId"]}}, "once")
 
 
+SUGGESTING = ["replace_in_doc", "add_to_doc", "update_doc"]            # keys of CASES
+
+
+@pytest.mark.parametrize("case", SUGGESTING)
+def test_a_suggested_write_is_the_same_requests_in_suggest_mode_tied_to_the_read(served, fakes, case):
+    tool, arguments, _, _ = CASES[case]
+    set_answers(fakes, case)
+    got = json.loads(sdk(tool, {**arguments, "suggest": True}))
+    assert fakes["docs"].calls[-1] == ("update_doc", {
+        "documentId": DOC_ID, "requests": requests_of(case),
+        "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")
+    assert got["status"] == "done" and got["suggested"] is True
+    assert not {"places_changed", "changed", "added"} & set(got)       # nothing reads as a change made
+    plan = plan_of(case)
+    if plan:        # the plan's own result, under the names of SUGGESTED_KEYS
+        assert {docs_tools.SUGGESTED_KEYS.get(key, key): value for key, value in plan.result.items()
+                if key != "note"}.items() <= got.items()
+    assert got["note"].startswith(docs_tools.SUGGESTED_NOTE + (
+        docs_tools.LAST_PARAGRAPH_NOTE if tool == "add_to_doc" else ""))
+
+
+def test_a_suggested_write_is_done_on_googles_recorded_receipt(served, fakes):
+    set_answers(fakes, "update_doc", receipt=recorded("docs_thread_receipts.json")["suggest"])
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[INSERT] * 11, revision=REVISION,
+                                            suggest=True)))
+    assert got["status"] == "done" and got["suggested"] is True
+
+
+def test_the_suggestion_note_leads_and_a_plans_own_note_follows(served, fakes):
+    paragraphs = [{"text": "Notices", "style": "heading 2"}, {"text": "Text.", "style": "body"}]
+    plan = doc_edits.plan_paragraphs(doc_of(CLAUSES), paragraphs, after_text="Last para.")
+    set_answers(fakes, "add_to_doc", receipt=done(len(plan.requests)), read=CLAUSES)
+    got = json.loads(sdk("add_to_doc", dict(documentId=CLAUSES["content"]["documentId"], paragraphs=paragraphs,
+                                            after_text="Last para.", suggest=True)))
+    assert got["note"] == (docs_tools.SUGGESTED_NOTE + docs_tools.LAST_PARAGRAPH_NOTE
+                           + " Once accepted: " + plan.result["note"])
+
+
+def test_a_link_a_suggested_replacement_would_make_is_said_of_the_accepted_document(served, fakes):
+    read = made(tab(TAB, "Tab 1", paragraph("See ", text("Section 1", link={"url": "https://a.example/1"}), ".")))
+    replacements = [{"old_text": "Section 1", "new_text": "Section 78"}]
+    plan = doc_edits.plan_replacements(doc_of(read), replacements)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=read)
+    got = json.loads(sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True)))
+    assert got["note"] == docs_tools.SUGGESTED_NOTE + ' Once accepted: "Section 78" now links to https://a.example/1'
+
+
+def test_a_suggested_replace_all_counts_places_suggested_not_changed(served, fakes):
+    receipt = done(1)
+    receipt["replies"][0]["api_replies"] = [{"replaceAllText": {"occurrencesChanged": 3}}]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[carrying("replaceAllText", "y")],
+                                            revision=REVISION, suggest=True)))
+    assert got["notes"] == ["Request 1 (replaceAllText): 3 places suggested."]
+
+
+@pytest.mark.parametrize("nothing", [{"replaceAllText": {}}, {"replaceAllText": {"occurrencesChanged": 0}}, {}])
+def test_a_suggested_replace_all_that_matched_nothing_says_no_suggestion_was_made(served, fakes, nothing):
+    receipt = done(2)
+    receipt["replies"][0]["api_replies"] = [nothing, nothing]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    requests = [carrying("replaceAllText", "y")] * 2
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=requests, revision=REVISION, suggest=True)))
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", "replies": [nothing, nothing],
+                   "notes": ["Request 1 (replaceAllText): nothing matched.",
+                             "Request 2 (replaceAllText): nothing matched."],
+                   "note": "Nothing matched, so no suggestion was made."}
+
+
+def test_a_suggested_batch_with_one_replace_all_that_matched_is_a_suggestion(served, fakes):
+    receipt = done(2)
+    receipt["replies"][0]["api_replies"] = [{"replaceAllText": {}}, {"replaceAllText": {"occurrencesChanged": 1}}]
+    set_answers(fakes, "update_doc", receipt=receipt)
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[carrying("replaceAllText", "y")] * 2,
+                                            revision=REVISION, suggest=True)))
+    assert got["suggested"] is True and got["note"] == docs_tools.SUGGESTED_NOTE
+
+
+def test_without_suggest_the_result_has_no_suggested_key(served, fakes):
+    set_answers(fakes, "replace_in_doc")
+    assert "suggested" not in json.loads(sdk("replace_in_doc", CASES["replace_in_doc"][1]))
+
+
+def test_an_image_takes_no_suggest(served, fakes):
+    assert "suggest" in sdk_error("add_image_to_doc", {**CASES["add_image_to_doc"][1], "suggest": True})
+    assert no_calls(fakes)
+
+
+PENDING = made(tab(TAB, "Tab 1", paragraph("Keep ", text("new", inserted="s.1"), " words here.")))
+
+
+def test_a_suggestion_inside_a_pending_suggestion_is_refused_and_nothing_is_written(served, fakes):
+    set_answers(fakes, "replace_in_doc", read=PENDING)
+    replacements = [{"old_text": "new", "new_text": "other"}]
+    said = sdk_error("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True))
+    assert "it is in a suggestion somebody still has to accept or reject" in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
+    replacements = [{"old_text": "words", "new_text": "terms"}]
+    plan = doc_edits.plan_replacements(doc_of(PENDING), replacements)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=PENDING)
+    sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True))
+    assert fakes["docs"].calls == [READ_CALL, ("update_doc", {
+        "documentId": DOC_ID, "requests": plan.requests,
+        "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
+
+
+@pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
+@pytest.mark.parametrize("suggest", [False, True])
+def test_splitting_a_paragraph_with_a_suggested_style_or_list_is_refused_and_not_written(served, fakes, key,
+                                                                                         suggest):
+    line = paragraph("First")
+    line["paragraph"][key] = {"s.9": {}}
+    set_answers(fakes, "replace_in_doc", read=made(tab(TAB, "Tab 1", line, paragraph("Next."))))
+    replacements = [{"old_text": "First", "new_text": "First\nMine"}]
+    said = sdk_error("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=suggest))
+    assert "it is in a suggestion somebody still has to accept or reject" in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+LINKED_DOC = made(tab(TAB, "Tab 1", paragraph("See ", text("linked word", underline=True,
+                                                           link={"url": "https://example.com/"}), " here.")))
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_a_replacement_inside_linked_words_sets_their_link_only_when_direct(served, fakes, suggest):
+    """A suggestion's link set on text inside linked words is a suggestion of its own (measured 2026-12-22)."""
+    replacements = [{"old_text": "linked word", "new_text": "linked term"}]
+    plan = doc_edits.plan_replacements(doc_of(LINKED_DOC), replacements, suggest=suggest)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=LINKED_DOC)
+    sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=suggest))
+    (_, sent, _), = fakes["docs"].calls[1:]
+    assert sent["requests"] == plan.requests
+    assert ('"link"' in json.dumps(sent["requests"])) is not suggest
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_paragraphs_added_after_linked_words_are_planned_alike_in_both_modes(served, fakes, suggest):
+    """add_to_doc puts no text inside linked words: a new paragraph's look leaves the link out."""
+    paragraphs = [{"text": "Mine", "style": "body"}]
+    plan = doc_edits.plan_paragraphs(doc_of(LINKED_DOC), paragraphs, after_text="here.")
+    set_answers(fakes, "add_to_doc", receipt=done(len(plan.requests)), read=LINKED_DOC)
+    sdk("add_to_doc", dict(documentId=DOC_ID, paragraphs=paragraphs, after_text="here.", suggest=suggest))
+    (_, sent, _), = fakes["docs"].calls[1:]
+    assert sent["requests"] == plan.requests
+
+
+ONE_INSERTION = made(tab(TAB, "Tab 1", paragraph(text("First\n", inserted="s.1")),
+                         paragraph(text("Second", inserted="s.1"))))
+
+
+@pytest.mark.parametrize("suggest", [False, True])
+def test_an_addition_inside_a_suggested_insertion_of_several_paragraphs_is_refused_and_not_written(served, fakes,
+                                                                                                   suggest):
+    set_answers(fakes, "add_to_doc", read=ONE_INSERTION)
+    said = sdk_error("add_to_doc", dict(documentId=DOC_ID, paragraphs=[{"text": "Mine", "style": "body"}],
+                                        before_text="Second", suggest=suggest))
+    shown = f'"{doc_model.INSERTED}First{doc_model.END_OF_SUGGESTION}"'
+    assert said == "Not done: " + doc_edits.END_SUGGESTED.format(text=shown)
+    assert fakes["docs"].calls == [READ_CALL]
+
+
 def test_words_of_several_looks_replaced_are_named_in_the_note(served, fakes):
     replacements = [{"old_text": "very bold word", "new_text": "term"}]
     plan = doc_edits.plan_replacements(doc_of(READ), replacements)
@@ -348,6 +513,12 @@ def test_a_plan_refused_sends_no_write(served, fakes, refusal):
     assert update_doc_calls(fakes) == [] and fakes["docs"].calls == [READ_CALL]
 
 
+def test_the_sentences_of_a_document_that_is_not_the_one_approved():
+    assert server.TITLE_CHANGED == ('the file is now "{title}", not what was approved, so {nothing}.'
+                                    ' Read it again and ask again.')
+    assert server.IN_THE_BIN == "the file is in the bin, so {nothing}."
+
+
 # An image that is not the one approved: (Drive's details changed, the call's arguments changed, the refusal after
 # "Not done: ").
 NOT_APPROVED = {
@@ -356,6 +527,16 @@ NOT_APPROVED = {
     "in the bin": ({"trashed": True}, {}, server.IN_THE_BIN.format(nothing="nothing was added")),
     "an empty title on the card": ({}, {"current_title": ""},
                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    # The title is compared exactly: another case, a space more or an extension is another title.
+    "the title in another case": ({}, {"current_title": TITLE.upper()},
+                                  server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    "the title with a space more": ({}, {"current_title": TITLE + " "},
+                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    "the title with an extension": ({}, {"current_title": TITLE + ".docx"},
+                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    # The bin is looked at before the title.
+    "in the bin, renamed since": ({"trashed": True, "title": "Old"}, {},
+                                  server.IN_THE_BIN.format(nothing="nothing was added")),
 }
 
 
@@ -366,6 +547,28 @@ def test_an_image_for_a_document_that_is_not_the_one_approved_is_not_sent(served
     fakes["drive"].files[DOC_ID].update(now)
     set_answers(fakes, case)
     assert sdk_error("add_image_to_doc", {**CASES[case][1], **changed}) == f"Not done: {said}"
+    assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
+
+
+# The details read the title check needs, failing: (what Google's client gives, the text after "Not done: ").
+FAILED_DETAILS = {
+    "Google did not answer": (lambda: GoogleUnavailable("Google did not answer."), "Google did not answer."),
+    "Google asks first": (asked, "Google asks first."),
+    "an answer that is not data": (lambda: {"text": "not data"}, server.UNREADABLE.format(tool=MD)),
+    "the read breaks": (lambda: RuntimeError("broken"), "broken"),
+    "no sign-in": (lambda: GoogleSignInNeeded("Sign in again."), "Sign in again."),
+    "details of another file of that title": (lambda: plain(DOC, id=WORD_ID, title=TITLE),
+                                              server.WRONG_FILE.format(fileId=DOC_ID)),
+}
+
+
+@pytest.mark.parametrize("case", IMAGES)
+@pytest.mark.parametrize("failure", list(FAILED_DETAILS))
+def test_an_image_whose_document_details_cannot_be_read_is_not_sent(served, fakes, case, failure):
+    fails, words = FAILED_DETAILS[failure]
+    fakes["drive"].files[DOC_ID] = fails()
+    set_answers(fakes, case)
+    assert sdk_error("add_image_to_doc", CASES[case][1]) == f"Not done: {words}"
     assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
 
 
@@ -532,6 +735,44 @@ def test_read_doc_lists_the_document_marked_and_answers_nobody(served, fakes):
     assert fakes["drive"].calls == [details_call(DOC_ID)] and fakes["sheets"].calls == []
 
 
+def with_threads():
+    answer = copy.deepcopy(READ)
+    answer["content"].update(recorded("docs_threads.json")["pending"])
+    return answer
+
+
+def test_read_doc_with_threads_asks_google_for_them_and_adds_them(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert fakes["docs"].calls == [("read_doc", {"documentId": DOC_ID, "commentsIncluded": True}, "none")]
+    assert len(got.pop("comments")) == 6 and len(got.pop("suggestions")) == 5 and got.pop("settled") == 0
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+
+
+def test_read_doc_without_threads_sends_and_gives_what_it_did_before(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
+    assert fakes["docs"].calls == [READ_CALL]
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+
+
+def test_a_later_part_has_no_threads_and_asks_for_none(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True, from_line=3, revision=REVISION)))
+    rest = doc_model.listing(doc_of(READ), from_line=3)
+    del rest["title"]
+    assert got == {"content_origin": server.THIRD_PARTY, **rest}
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_allow_reading_takes_threads_for_read_doc(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    arguments = dict(documentId=DOC_ID, threads=True)
+    got = json.loads(sdk("allow_reading", dict(tool="read_doc", arguments=arguments)))
+    assert fakes["docs"].calls == [("read_doc", {"documentId": DOC_ID, "commentsIncluded": True}, "once")]
+    assert len(got["comments"]) == 6 and len(got["suggestions"]) == 5 and got["settled"] == 0
+
+
 def test_read_doc_of_one_tab_with_styles(served, fakes):
     fakes["docs"].answers["read_doc"] = copy.deepcopy(TWO_TABS)
     document = TWO_TABS["content"]["documentId"]
@@ -642,7 +883,7 @@ def test_a_read_google_asks_about_is_relayed_then_allowed_once(served, fakes):
                                                               "Google asks first."), copy.deepcopy(READ)]
     relayed = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
     assert relayed == {"status": "needs_permission", "message": server.NEEDS_PERMISSION, "tool": "read_doc",
-                       "arguments": {"documentId": DOC_ID, "styles": False, "from_line": 0}}
+                       "arguments": {"documentId": DOC_ID, "styles": False, "from_line": 0, "threads": False}}
     assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
 
     got = json.loads(sdk("allow_reading", dict(tool=relayed["tool"], arguments=relayed["arguments"])))
@@ -685,6 +926,15 @@ def test_each_tool_is_described_in_its_own_words_first(tool):
 def test_each_write_says_what_its_two_errors_mean(tool):
     own = descriptions()[tool].description
     assert 'An error that begins "Not done:"' in own and 'One that begins "Not confirmed:" may have' in own
+
+
+def test_update_doc_says_google_refuses_kinds_it_does_not_take_as_suggestions():
+    """Measured 2026-12-22: a named range sent as a suggestion was refused and nothing was done."""
+    said = descriptions()["update_doc"].input_schema["properties"]["suggest"]["description"]
+    assert "Google's guide says some kinds cannot be made as suggestions" in said
+    assert "Google refuses a batch with one, and nothing is done." in said and "not known" not in said
+    own = descriptions()["update_doc"].description
+    assert "Google refuses the batch if the document changed since." in own    # measured for a suggested one too
 
 
 def test_update_doc_names_every_kind_and_its_rules():

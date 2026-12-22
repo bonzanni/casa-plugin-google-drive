@@ -13,7 +13,8 @@ DRIVE_TOOLS = {
 SHEETS_TOOLS = {"get_values", "get_spreadsheet", "update_values", "append_values", "update_formulas",
                 "insert_dimension", "batch_clear_values", "copy_sheet_to_another_spreadsheet", "update_spreadsheet",
                 "add_sheet_comment"}
-DOCS_TOOLS = {"read_doc", "replace_in_doc", "add_to_doc", "add_image_to_doc", "update_doc"}
+DOCS_TOOLS = {"read_doc", "replace_in_doc", "add_to_doc", "add_image_to_doc", "update_doc", "comment_on_doc",
+              "settle_doc_suggestions"}
 SERVED = DRIVE_TOOLS | SHEETS_TOOLS | DOCS_TOOLS
 NOT_SERVED = {"download_file_content", "request_access"}
 

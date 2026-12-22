@@ -68,6 +68,8 @@ WRITE_CALLS = {
     # Docs
     "replace_in_doc": dict(documentId=FILE_ID, replacements=[dict(old_text="old", new_text="new")]),
     "add_to_doc": dict(documentId=FILE_ID, paragraphs=[dict(text="New", style="body")], at_end=True),
+    "comment_on_doc": dict(documentId=FILE_ID, comments=[dict(on_text="old", comment="Why?")]),
+    "settle_doc_suggestions": dict(documentId=FILE_ID, accept=["s.1"]),
     "update_doc": dict(documentId=FILE_ID, requests=[{"insertText": {"location": {"index": 1, "tabId": "t.0"},
                                                                      "text": "x"}}], revision="rev-1"),
 }
@@ -81,13 +83,13 @@ SHARE_CALLS = {
     "add_image_to_doc": dict(documentId=FILE_ID, image_url="https://example.org/a.png", current_title="Notes.md",
                              at_end=True),
 }
-# The comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py and, for
-# Sheets, tests/test_sheets_tools.py.
+# The comment tools; gated and "Not done:" in the same way: tests/test_comments.py and, for Sheets,
+# tests/test_sheets_tools.py.
 COMMENT_CALLS = {
-    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks", current_title="Notes.md"),
-    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE", current_title="Notes.md"),
+    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks"),
+    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE"),
     # Sheets
-    "add_sheet_comment": dict(spreadsheetId=FILE_ID, tab="Sheet1", cell="B3", content="Check", current_title="Notes.md"),
+    "add_sheet_comment": dict(spreadsheetId=FILE_ID, tab="Sheet1", cell="B3", content="Check"),
 }
 
 

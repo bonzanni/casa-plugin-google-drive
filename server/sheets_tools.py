@@ -1,6 +1,6 @@
 """Google Sheets' nine tools under Google's names, served by the server module handed to `register` (Sheets
-design 2): two reads and seven writes, none behind a tap. And the plugin's own add_sheet_comment, behind the tap
-(design 4a).
+design 2): two reads and seven writes, none behind a tap. And the plugin's own add_sheet_comment (design 4a), with
+no tap either.
 
 A read never answers Google's prompt: when Google asks first, the result says how to ask the user (`allow_reading`,
 to which both reads are added). What a read gives is cut to `sheets.LIMIT`. A write is sent once to Google's Sheets
@@ -193,14 +193,12 @@ update_spreadsheet.__doc__ = (
     + " Kinds: " + ", ".join(raw_edits.ALLOWED["sheets"]) + ".")
 
 
-# ── A comment on a cell, behind a tap ──────────────────────────────────────────────────────────
+# ── A comment on a cell ────────────────────────────────────────────────────────────────────────
 #
-# The plugin's own tool, one of Casa's protected tools: the title on the card is checked against the file just before
-# the write (server._titled), the tab is found by its exact title, and Google's insertComment goes out once through
-# update_spreadsheet, whose raw requests never carry it. Done only when Google says the comment is saved and names
-# the new thread.
+# The plugin's own tool, with no tap: the cell is checked and the tab found by its exact title, and Google's
+# insertComment goes out once through update_spreadsheet, whose raw requests never carry it. Done only when Google
+# says the comment is saved and names the new thread.
 
-NOTHING_WRITTEN = "nothing was written"
 NO_TAB = 'There is no tab "{tab}". The tabs are: {titles}.'
 TAB_FIELDS = ["sheets.properties.sheetId", "sheets.properties.title"]
 
@@ -232,20 +230,14 @@ def _comment_saved(answer: dict) -> str | None:
 
 async def add_sheet_comment(
         spreadsheetId: Annotated[str, Field(description="The ID of the spreadsheet.")],
-        tab: Annotated[str, Field(description=(
-            "The tab's title, exactly as get_spreadsheet gave it. The approval card shows it."))],
+        tab: Annotated[str, Field(description="The tab's title, exactly as get_spreadsheet gave it.")],
         cell: Annotated[str, Field(description=(
-            "One cell of the tab, its column's letters then its row from 1, such as B3. The approval card shows"
-            " it."))],
-        content: Annotated[str, Field(description="The plain text of the comment. The approval card shows it.")],
-        current_title: Annotated[str, Field(description=(
-            "The spreadsheet's title, exactly as read (get_spreadsheet or get_file_metadata). The approval card shows"
-            " it, and nothing is written if the title is now another."))]) -> str:
-    """Comment on one cell of a Google Sheet: a new comment thread on cell (such as B3) of the tab titled tab. Protected: requires the user's tap-approval. Give the user the spreadsheet's link and the whole comment in your message before asking: the card names the spreadsheet by its title only, and may cut a long comment. Replies and resolving go through add_comment_reply and resolve_comment_thread, with the commentId the result gives. Nothing is written unless the spreadsheet still has current_title and is not in the bin. The result has status "done", the new thread's commentId, tab and cell; outside says who can open the spreadsheet when people outside the organisation can. An error that begins "Not done:" wrote nothing. One that begins "Not confirmed:" may have added it: read the comments (read_file_content with includeComments) before trying again, or the comment may be there twice."""
+            "One cell of the tab, its column's letters then its row from 1, such as B3."))],
+        content: Annotated[str, Field(description="The plain text of the comment.")]) -> str:
+    """Comment on one cell of a Google Sheet: a new comment thread on cell (such as B3) of the tab titled tab. Replies and resolving go through add_comment_reply and resolve_comment_thread, with the commentId the result gives. The result has status "done", the new thread's commentId, tab and cell; outside says who can open the spreadsheet when people outside the organisation can. An error that begins "Not done:" wrote nothing. One that begins "Not confirmed:" may have added it: read the comments (read_file_content with includeComments) before trying again, or the comment may be there twice."""
     with _app._nothing_sent():
         row, column = sheets.cell(cell)
         _app._signin.require()
-        await _app._titled(spreadsheetId, current_title, NOTHING_WRITTEN)
         sheet_id = await _tab_id(spreadsheetId, tab)
     comment = {"content": content, "coordinate": {"sheetId": sheet_id, "rowIndex": row, "columnIndex": column}}
     written = await _app._call_write("update_spreadsheet", {"spreadsheetId": spreadsheetId,

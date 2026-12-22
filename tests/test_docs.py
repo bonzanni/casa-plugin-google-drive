@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import doc_model
+import doc_threads
 import server
 import sheets
 from cli_builds import SOURCES
@@ -121,14 +122,94 @@ def test_the_skill_and_the_readme_tell_sheets_as_they_are():
         assert "digits alone with a leading zero" in text and '"0.50"' in text
 
 
-def test_a_comments_card_is_told_apart_by_the_files_link():
-    """The card names a file by its title only; the agent puts the file's link in its message before asking."""
-    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+def doc_threads_part(skill: str) -> str:
+    """The skill's part on a Google Doc's comments and suggestions, whitespace joined."""
+    return skill.split("**Comments and suggestions.**")[1].split("**From a Doc to a PDF.**")[0]
+
+
+def test_the_skills_comments_name_the_comment_tools_and_no_tap():
+    """The comment tools ask no tap, so the skill tells of no card for them and of no asking first."""
+    skill = " ".join(SKILL.read_text().split())
     comments = skill.split("- **Comments**")[1].split("## ")[0]
-    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
+    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment", "comment_on_doc"):
         assert tool in comments, tool
-    assert "the file's link" in comments
-    assert "two files of one title look the same on it" in readme and "the link in the message" in readme
+    threads = doc_threads_part(skill)
+    for tool in ("read_doc", "comment_on_doc", "settle_doc_suggestions", "replace_in_doc", "add_to_doc", "update_doc"):
+        assert f"`{tool}`" in threads, tool
+    # Measured 2026-12-22: a reply with text alone reopens a resolved thread.
+    assert skill.count("A reply on a resolved thread reopens it; to answer and keep it resolved, send the reply with"
+                       " action `resolve`.") == 1
+    assert "reopens it" in threads.split("- **`comment_on_doc`**")[1].split(" - **")[0]
+    # Which tools Sheets and Slides use is said once, under Comments, not again for a Google Doc.
+    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
+        assert tool not in threads, tool
+    for part in (comments, threads):
+        assert "card" not in part and "tap" not in part and "ask the user" not in part
+    # The operator's rule (design 3): the agent edits, comments and settles without asking first.
+    assert "without asking first" in threads and "`suggest: true`" in threads and "`threads: true`" in threads
+
+
+# What the texts said before comments and suggestions could be made in a Google Doc; none of it holds now.
+THREADS_BEFORE = ("cannot be made", "Google does not accept them", "Google refuses them", "do not see comments",
+                  "cannot see comments", "No new comment except", "no suggestions (tracked changes)",
+                  "what a PDF shows while suggestions are pending", "need no tap", "the user's to settle")
+
+
+def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
+    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+    for text in (skill, readme):
+        for before in THREADS_BEFORE:
+            assert before not in text, before
+    threads = doc_threads_part(skill)
+    # What a raw edit does to a pending suggestion, and what the text tools refuse (design 5).
+    assert "One change can be several suggestions" in threads
+    assert "deleting text that carries a suggestion rejects it" in threads
+    assert "text put inside a suggested insertion becomes part of it" in threads
+    # No deleting (Google's block), with what to do instead; the three measured facts (design 9).
+    assert "Google lets no agent delete a comment, a reply or a suggestion" in threads
+    assert "has no comments, no suggestions and the text as it was before them" in threads
+    assert "shows the old and the new words side by side" in threads and "before you export" in threads
+    assert "ends in the app's name" in threads and "cannot be told apart by name" in threads
+    assert "`me` alone does not tell your posts from the user's" in threads
+    # Said once, under Comments, for every kind of file.
+    assert skill.count("Google may mail") == 1 and "Google may mail" in skill.split("- **Comments**")[1].split("## ")[0]
+    # A suggestion is not accepted to get past a refusal (the refusal's own words are pinned in test_doc_edits).
+    assert "is not accepted to get past this" in threads and "in one suggested call" in threads
+    assert "`edits`: a post in a comment's thread" in threads
+    # The README: no tap on the comment tools, the new arguments in the Docs rows, the measurements of 2026-12-22.
+    rows = {line.split("|")[1].strip(): line for line in README.read_text().splitlines() if line.startswith("| `")}
+    for cell, row in rows.items():
+        if any(f"`{tool}`" in cell for tool in ("comment_on_doc", "settle_doc_suggestions", "add_comment_reply",
+                                                 "resolve_comment_thread", "add_sheet_comment")):
+            assert "⚠️" not in row, cell
+    assert "`threads`" in rows["`read_doc`"] and "`suggest`" in rows["`replace_in_doc`, `add_to_doc`, `update_doc`"]
+    measured = readme.split("- **Comments and suggestions in a Google Doc**")[1].split("**Not measured**")[0]
+    assert "2026-12-22" in measured and "under every sharing state" in measured
+    unmeasured = readme.split("**Not measured**")[1].split("## ")[0]
+    for gap in ("a document the account may only comment on", "a suggestion typed by hand",
+                "whether Google mails anybody", "a post typed by hand",
+                "which kinds of request Google takes as suggestions through `update_doc`",
+                "on a Workspace account, several comments in one call and a comment tied to the revision"):
+        assert gap in unmeasured, gap
+    # Measured on 2026-12-22 since: a suggestion tied to an old revision, a kind that cannot be a suggestion, a line
+    # end or a paragraph before one with a suggested style or list, a suggested replacement inside a link.
+    assert "a suggestion tied to a revision" not in unmeasured and "what it does with one it does not" not in unmeasured
+    assert "a suggestion tied to the revision before refused as a direct write is" in measured
+    assert "(a named range) sent through `update_doc` as one refused with nothing done" in measured
+    assert "got that style or list for real while the suggestion stayed on the old part" in measured
+    assert "a change of the link to itself" in measured
+    # Which account measured what, and that Google asks before every write on a document readable by link.
+    assert "On the personal account only: reopening a thread" in measured
+    assert "On the personal account, while suggestions were open, a copy had no comments" in measured
+    assert "(personal account)" not in measured
+    # The personal test account is a consumer @gmail.com one: only what it measured is taken out of the gaps.
+    assert unmeasured.rstrip().endswith("on a consumer @gmail.com account, everything but the comments and"
+                                        " suggestions in a Doc measured on 2026-12-22.")
+    gaps = " ".join(README.read_text().split("- **Docs gaps, accepted**")[1].split("\n- ")[0].split())
+    assert "Google asks before no change in a Doc" not in readme
+    assert "it asks before a comment, a suggestion and an edit alike, and the plugin answers yes once" in gaps
+    security = readme.split("## Security")[1].split("## ")[0]
+    assert "cannot be deleted by the agent" in security and "may be mailed by Google" in security
 
 
 # What the texts said before Google Docs could be edited; none of it holds now.
@@ -147,9 +228,22 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
         assert word in docs, word
     limits = " ".join(readme_text.split("- **Google Docs**")[1].split("\n- ")[0].split())
     assert f"{doc_model.LIMIT:,} characters" in limits and "comes whole" in limits
+    # The threads come on top, within their own budget; only writes that place by position send a revision.
+    assert f"{doc_threads.THREADS_LIMIT:,} characters" in limits
+    assert "which the list of every open ID can pass" in limits
+    assert "Each write is tied to" not in limits and "and `comment_on_doc` when it makes new comments" in limits
+    assert "not edited in the wrong place, whether the write is direct or a suggestion" in limits
+    assert "settling suggestions name their thread or suggestion by ID and send no revision" in limits
     # What a result does not promise: every changed paragraph; the card does not say which image.
     assert "each changed paragraph" not in docs and "counts the rest" in docs
+    assert "with `suggest`, as they would read once accepted" in docs
+    assert "read the threads too (`threads: true`" in docs.split("- **The text tools first**")[0]
     assert "which one it replaces" in docs.split("- **An image**")[1]
+    # Google asks before a change on a document readable by link (measured 2026-12-22), and nowhere else.
+    deleting = docs.split("- **Deleting**")[1].split(" - **")[0]
+    assert "Google asks nobody" not in docs
+    assert "anybody with the link can read, Google asks before any change and the plugin answers once" in deleting
+    assert "on a private document nobody is asked" in deleting and "otherwise nobody is asked" not in docs
 
 
 def test_the_chain_to_a_signed_pdf_stands_once():
