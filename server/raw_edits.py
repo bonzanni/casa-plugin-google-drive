@@ -4,8 +4,8 @@ text describe_edits gives per kind of edit (design 4 and 6).
 Each request names exactly one kind, spelled as Google's catalogue spells it and on the plugin's list; anything else
 is refused before sending, and nothing of the batch is sent. It is a list of what is allowed: Google also takes other
 spellings and adds kinds over time, and a new kind is taken up by a plugin release. Left out are the kinds that
-write, resolve or delete comments (comments have tools of their own), and those Google does not take from
-this sign-in or from agents.
+have tools of their own (comments, settling a Doc's suggestions, a Doc's images), and those Google does not take
+from this sign-in or from agents (data sources; deleting a comment, a reply or a suggestion).
 
 What a request clears, it must name: whatever `fields` covers without a value is emptied, with a success receipt, so
 a `fields` with `*` in it is refused in every kind. Kinds that do more than their name says are explained (NOTES),

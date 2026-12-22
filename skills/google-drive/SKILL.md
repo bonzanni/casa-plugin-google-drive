@@ -1,5 +1,5 @@
 ---
-description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders or comments, wants a document prepared, edited or turned into a PDF, wants a spreadsheet read, kept up to date or built, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
+description: Use when the user asks about Google Drive, their files, documents or archives, wants something filed, found, read, downloaded, sent, renamed, moved, tidied, deleted or shared, asks about folders, comments or suggestions, wants a document prepared, edited or turned into a PDF, wants a spreadsheet read, kept up to date or built, or when a turn reports that the google-drive plugin was installed, updated, needs setup or has a sign-in result waiting.
 ---
 
 # Google Drive
@@ -83,9 +83,11 @@ said about the connection. An update does not by itself end a sign-in.
   you need the text to tell which result is the right one.
 - **Comments** in Google Docs, Sheets and Slides come with `read_file_content` and `includeComments`,
   each thread with its `commentId`; a comment on another kind of file is for the user to answer in Drive.
-  `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; Google may mail
-  the people who follow the thread. `add_sheet_comment` starts a comment on one cell of a Google Sheet.
-  On any other file you cannot start a comment.
+  A Google Doc's comments and suggestions have tools of their own: `read_doc` with `threads`,
+  `comment_on_doc` and `settle_doc_suggestions` (under Google Docs).
+  In Sheets and Slides, `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a
+  thread, and `add_sheet_comment` starts a comment on one cell of a Google Sheet. You start comments in a
+  Google Doc and on a Sheet's cell, nowhere else. Google may mail the people who follow a thread or the file.
 
 ## Google Sheets
 
@@ -131,35 +133,23 @@ says where to read on.
 ## Google Docs
 
 Read the document with `read_doc` before you change it, and quote from that listing: it is the document's
-own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`), and, only
-with `includeComments: true`, the comments; it is for reading.
+own text. `read_file_content` gives Markdown, with signs the document does not hold (`**six**`); it is for
+reading.
 
 - **The text tools first**: `replace_in_doc` changes words, `add_to_doc` adds paragraphs, `add_image_to_doc`
   adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
   requests of one batch ordered from the end of the document to the start.
-- **Comments in a Doc**: `comment_on_doc` comments on passages quoted from the listing, replies in a thread,
-  resolves or reopens it and gives a post a new text, many in one call. `read_doc` with `threads: true` lists
-  the threads with their IDs.
-- **Suggestions**: `settle_doc_suggestions` accepts or rejects open suggestions by the IDs `read_doc` with
-  `threads: true` lists, many in one call.
 - **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
 - **New text follows the document**: its language, its style, its numbering. Where a list numbers the
   headings, a new heading gets its number where Google's tools allow it, and the result says when it has
   none: then tell the user, who can number it by hand.
 - **Text added is plain.** Looks, links and tables are `update_doc`'s work; a new document full of them is
   better made with `create_file` from Markdown or HTML.
-- **Comments** hang on words. Before you rewrite a passage, look for comments on it (`read_file_content`
-  with `includeComments: true`): replacing all of the words removes the comment's anchor, and the Docs
-  tools do not see comments, so nothing warns you.
 - **An image** needs an https address anyone can open; Google fetches it the moment the change is sent, so
   put the whole address in your message before asking, and say where the image goes or which one it
   replaces: the card reads the same for both. Where no words name the place (an empty cell, a header),
   give the position read_doc lists, with its revision. An image that is only in Drive or in the chat has
   no such address: it comes in with a document made from Word or HTML.
-- **Suggestions** (tracked changes) cannot be made: Google does not accept them yet. When the user wants
-  changes proposed rather than made, list them in chat, or edit a copy (`copy_file`) and leave the original
-  as it is. A change that touches someone's pending suggestion is refused; open suggestions are the user's
-  to settle before the document is signed or sent.
 - **Look at what changed.** The result shows the changed paragraphs as they now read, as many as fit,
   and counts the rest: read the document for those. Check the links it names: their words changed, so one
   may now lead to the wrong place. The text is looked up when you write, so if someone moved those words
@@ -167,6 +157,33 @@ with `includeComments: true`, the comments; it is for reading.
   edits several times in a row: read again, then try again.
 - **Deleting** a section, a table or a tab: Google asks nobody. What is lost comes back only from the
   document's version history, in Docs.
+
+**Comments and suggestions.** A document you are asked to write or keep is yours to work on: edit it
+directly, comment on it, answer and resolve its threads, and accept or reject its suggestions, without asking
+first. Make a change as a suggestion (`suggest: true` on `replace_in_doc`, `add_to_doc` or `update_doc`) when
+the user wants to see it before it lands: the result says it is suggested, and the text stays as it was until
+somebody accepts it.
+
+- **Read the threads first.** `read_doc` with `threads: true` lists the comment threads and the open
+  suggestions, with their IDs. Read them before you rewrite a passage: a comment hangs on its words, and
+  replacing all of them takes its anchor away.
+- **`comment_on_doc`** comments on passages quoted from the listing, replies in a comment's or a
+  suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text, up to
+  50 in one call. **`settle_doc_suggestions`** accepts or rejects suggestions by their IDs. In Sheets and
+  Slides the tools are `add_comment_reply`, `resolve_comment_thread` and `add_sheet_comment`.
+- **One change can be several suggestions**: its text, and the style or the list of a paragraph. To settle the
+  whole change, take every ID for it from `read_doc` with `threads: true`.
+- **A pending suggestion stops `replace_in_doc` and `add_to_doc`** where a change meets it: settle that one
+  with `settle_doc_suggestions`, then make the change. `update_doc` does not look: deleting text that carries
+  a suggestion rejects it, and text put inside a suggested insertion becomes part of it.
+- **Google lets no agent delete a comment, a reply or a suggestion.** Resolve the thread, reject the
+  suggestion, or give the post a new text.
+- **Copies and PDFs.** A copy made while suggestions are open has no comments, no suggestions and the text as
+  it was before them. A PDF exported meanwhile shows the old and the new words side by side, so settle every
+  suggestion before you export.
+- **Who wrote a post.** An author's name that ends in the app's name marks a post made through this plugin.
+  On a personal Google account the user's posts and yours carry the same name and cannot be told apart by name.
+- **Google may mail** the people who follow a thread or the file.
 
 **From a Doc to a PDF.** `download_file` as PDF puts it in the handoff folder; `send_file_to_chat` sends it,
 `create_file` with its `handoff_path` files it in Drive. Look at the PDF itself before you send it or have

@@ -121,13 +121,64 @@ def test_the_skill_and_the_readme_tell_sheets_as_they_are():
         assert "digits alone with a leading zero" in text and '"0.50"' in text
 
 
+def doc_threads_part(skill: str) -> str:
+    """The skill's part on a Google Doc's comments and suggestions, whitespace joined."""
+    return skill.split("**Comments and suggestions.**")[1].split("**From a Doc to a PDF.**")[0]
+
+
 def test_the_skills_comments_name_the_comment_tools_and_no_tap():
-    """The comment tools ask no tap, so the skill tells of no card for them."""
+    """The comment tools ask no tap, so the skill tells of no card for them and of no asking first."""
     skill = " ".join(SKILL.read_text().split())
     comments = skill.split("- **Comments**")[1].split("## ")[0]
-    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
+    for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment", "comment_on_doc"):
         assert tool in comments, tool
-    assert "card" not in comments and "tap" not in comments and "ask the user" not in comments
+    threads = doc_threads_part(skill)
+    for tool in ("read_doc", "comment_on_doc", "settle_doc_suggestions", "add_comment_reply", "resolve_comment_thread",
+                 "add_sheet_comment", "replace_in_doc", "add_to_doc", "update_doc"):
+        assert f"`{tool}`" in threads, tool
+    for part in (comments, threads):
+        assert "card" not in part and "tap" not in part and "ask the user" not in part
+    # The operator's rule (design 3): the agent edits, comments and settles without asking first.
+    assert "without asking first" in threads and "`suggest: true`" in threads and "`threads: true`" in threads
+
+
+# What the texts said before comments and suggestions could be made in a Google Doc; none of it holds now.
+THREADS_BEFORE = ("cannot be made", "Google does not accept them", "Google refuses them", "do not see comments",
+                  "cannot see comments", "No new comment except", "no suggestions (tracked changes)",
+                  "what a PDF shows while suggestions are pending", "need no tap", "the user's to settle")
+
+
+def test_the_skill_and_the_readme_tell_comments_and_suggestions_as_they_are():
+    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+    for text in (skill, readme):
+        for before in THREADS_BEFORE:
+            assert before not in text, before
+    threads = doc_threads_part(skill)
+    # What a raw edit does to a pending suggestion, and what the text tools refuse (design 5).
+    assert "One change can be several suggestions" in threads
+    assert "deleting text that carries a suggestion rejects it" in threads
+    assert "text put inside a suggested insertion becomes part of it" in threads
+    # No deleting (Google's block), with what to do instead; the three measured facts (design 9).
+    assert "Google lets no agent delete a comment, a reply or a suggestion" in threads
+    assert "has no comments, no suggestions and the text as it was before them" in threads
+    assert "shows the old and the new words side by side" in threads and "before you export" in threads
+    assert "ends in the app's name" in threads and "cannot be told apart by name" in threads
+    assert "Google may mail" in threads
+    # The README: no tap on the comment tools, the new arguments in the Docs rows, the measurements of 2026-12-22.
+    rows = {line.split("|")[1].strip(): line for line in README.read_text().splitlines() if line.startswith("| `")}
+    for cell, row in rows.items():
+        if any(f"`{tool}`" in cell for tool in ("comment_on_doc", "settle_doc_suggestions", "add_comment_reply",
+                                                 "resolve_comment_thread", "add_sheet_comment")):
+            assert "⚠️" not in row, cell
+    assert "`threads`" in rows["`read_doc`"] and "`suggest`" in rows["`replace_in_doc`, `add_to_doc`, `update_doc`"]
+    measured = readme.split("- **Comments and suggestions in a Google Doc**")[1].split("**Not measured**")[0]
+    assert "2026-12-22" in measured and "under every sharing state" in measured
+    unmeasured = readme.split("**Not measured**")[1].split("## ")[0]
+    for gap in ("a document the account may only comment on", "a suggestion typed by hand",
+                "whether Google mails anybody", "a post typed by hand"):
+        assert gap in unmeasured, gap
+    security = readme.split("## Security")[1].split("## ")[0]
+    assert "cannot be deleted by the agent" in security and "may be mailed by Google" in security
 
 
 # What the texts said before Google Docs could be edited; none of it holds now.
