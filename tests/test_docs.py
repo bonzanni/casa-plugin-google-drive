@@ -121,14 +121,13 @@ def test_the_skill_and_the_readme_tell_sheets_as_they_are():
         assert "digits alone with a leading zero" in text and '"0.50"' in text
 
 
-def test_a_comments_card_is_told_apart_by_the_files_link():
-    """The card names a file by its title only; the agent puts the file's link in its message before asking."""
-    skill, readme = (" ".join(path.read_text().split()) for path in (SKILL, README))
+def test_the_skills_comments_name_the_comment_tools_and_no_tap():
+    """The comment tools ask no tap, so the skill tells of no card for them."""
+    skill = " ".join(SKILL.read_text().split())
     comments = skill.split("- **Comments**")[1].split("## ")[0]
     for tool in ("add_comment_reply", "resolve_comment_thread", "add_sheet_comment"):
         assert tool in comments, tool
-    assert "the file's link" in comments
-    assert "two files of one title look the same on it" in readme and "the link in the message" in readme
+    assert "card" not in comments and "tap" not in comments and "ask the user" not in comments
 
 
 # What the texts said before Google Docs could be edited; none of it holds now.

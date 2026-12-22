@@ -156,18 +156,6 @@
         "summary": "Put an image in \"{current_title}\", as a new one or in the place of another: {image_url}"
       },
       {
-        "name": "add_comment_reply",
-        "summary": "Reply to a comment on \"{current_title}\": {replyContent}"
-      },
-      {
-        "name": "resolve_comment_thread",
-        "summary": "{operation} a comment thread on \"{current_title}\""
-      },
-      {
-        "name": "add_sheet_comment",
-        "summary": "Comment on {tab} {cell} in \"{current_title}\": {content}"
-      },
-      {
         "name": "erase_google_drive",
         "summary": "Deletes the stored sign-in and the plugin's copy of Google's file-transfer program. Does not withdraw Google Drive's access at Google (see the report). Reconnecting needs a new sign-in."
       },

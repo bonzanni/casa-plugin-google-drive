@@ -83,12 +83,9 @@ said about the connection. An update does not by itself end a sign-in.
   you need the text to tell which result is the right one.
 - **Comments** in Google Docs, Sheets and Slides come with `read_file_content` and `includeComments`,
   each thread with its `commentId`; a comment on another kind of file is for the user to answer in Drive.
-  `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; both ask the
-  user, and Google may mail the people who follow the thread. Put the file's link, the thread's text
-  and your whole reply in your message before asking: the card names the file by its title only, so two
-  files of one title look the same on it, and it may cut a long reply. `add_sheet_comment` starts a
-  comment on one cell of a Google Sheet, also after the user's tap; put the file's link and the whole
-  comment in your message first in the same way. On any other file you cannot start a comment.
+  `add_comment_reply` replies and `resolve_comment_thread` resolves or reopens a thread; Google may mail
+  the people who follow the thread. `add_sheet_comment` starts a comment on one cell of a Google Sheet.
+  On any other file you cannot start a comment.
 
 ## Google Sheets
 

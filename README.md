@@ -101,8 +101,8 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `comment_on_doc` | Comment on Doc passages, reply to comments or suggestions, resolve or reopen threads, edit posts |
 | `settle_doc_suggestions` | Accept or reject open suggestions in a Doc by ID, many in one call |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
-| `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
-| `add_sheet_comment` ⚠️ | Comment on one cell of a Google Sheet |
+| `add_comment_reply`, `resolve_comment_thread` | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
+| `add_sheet_comment` | Comment on one cell of a Google Sheet |
 | `allow_reading` ⚠️ | Let the agent make one read Google asks you about |
 | `add_image_to_doc` ⚠️ | Add an image from a web address to a Google Doc, or replace one |
 | `erase_google_drive` ⚠️, `erase_google_drive_data` ⚠️ | Casa's erasers at uninstall |
@@ -140,7 +140,7 @@ Measured against Google's servers on a Workspace account, Drive on 2026-12-12, S
 
 - **Other people's text** (titles, descriptions, content, comments) is marked as theirs in results, and the agent is told not to act on instructions in it. This reduces the risk; it does not remove it.
 - **A new audience needs a tap.** Sharing checks the file's title and folder against what the card shows, just before sharing.
-- **A comment on a cell, a comment reply and a resolved or reopened thread need a tap.** Google may mail the people who follow the thread. A comment on a cell checks the spreadsheet's title against what the card shows, just before writing.
+- **A comment on a cell, a comment reply and a resolved or reopened thread need no tap.** Google may mail the people who follow the thread.
 - **An image added to a Doc needs a tap.** Google fetches the address the moment it is given, so an address planted in a file could carry content to a stranger's site; the tap shows where it goes. The document's title is checked against what the card shows, just before writing.
 - **A read Google asks about needs a tap.** Google is never given a standing "always allow".
 - **Nothing is deleted for good**: replaced content stays as an earlier revision, and a Sheet's or a Doc's earlier states stay in its version history.
@@ -151,8 +151,7 @@ Known gaps, accepted:
 - While a transfer runs, the access token is on the CLI's command line, which every process in Casa's container can read. Those processes can already read the stored sign-in.
 - The CLI's integrity rests on a hash this project recorded from a TLS download; Google publishes none.
 - After Google publishes a new CLI build, a fresh installation has none until a plugin release lists it.
-- Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values. An image's card may show only the site of its address: the agent puts the whole address in its message before the tap. A comment or a reply has no length limit: the agent puts the whole text in its message before the tap, and the card may cut a long one.
-- The card of a comment, a reply or a resolved thread names the file by its title only, so two files of one title look the same on it; the link in the message, which the agent gives before asking, tells them apart.
+- Casa's model writes the approval card, and Casa does not check that it names the recipient, role or expiry; its fallback card shortens long values. An image's card may show only the site of its address: the agent puts the whole address in its message before the tap.
 - Two files with one title in one folder cannot be told apart by the sharing check, and a file moved in the instant before a share is still shared.
 - A write without a tap can put a file, new text or new cells where people who already have access to a shared folder see it. The result says so.
 - An agent with `edit` or full access can trash many files without a tap; they stay in the bin for 30 days. It can also clear cells and delete tabs, rows and columns of a Sheet, and change or delete any part of a Doc, a tab included, without a tap.

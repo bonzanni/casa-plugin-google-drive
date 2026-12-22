@@ -436,6 +436,12 @@ def test_a_plan_refused_sends_no_write(served, fakes, refusal):
     assert update_doc_calls(fakes) == [] and fakes["docs"].calls == [READ_CALL]
 
 
+def test_the_sentences_of_a_document_that_is_not_the_one_approved():
+    assert server.TITLE_CHANGED == ('the file is now "{title}", not what was approved, so {nothing}.'
+                                    ' Read it again and ask again.')
+    assert server.IN_THE_BIN == "the file is in the bin, so {nothing}."
+
+
 # An image that is not the one approved: (Drive's details changed, the call's arguments changed, the refusal after
 # "Not done: ").
 NOT_APPROVED = {

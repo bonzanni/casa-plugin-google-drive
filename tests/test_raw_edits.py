@@ -58,7 +58,7 @@ def test_every_name_the_rule_uses_is_googles():
 def test_every_kind_left_out_says_what_to_do_instead():
     assert set(INSTEAD["sheets"]) == LEFT_OUT["sheets"] and set(INSTEAD["docs"]) == LEFT_OUT["docs"]
     assert INSTEAD["sheets"]["insertComment"] == ("Comments go through add_sheet_comment, add_comment_reply and"
-                                                  " resolve_comment_thread, which ask the user first.")
+                                                  " resolve_comment_thread.")
     assert INSTEAD["docs"]["replaceImage"] == "Images go through add_image_to_doc, which asks the user first."
     assert INSTEAD["sheets"]["refreshDataSource"] == "Google does not give this sign-in access to data sources."
 

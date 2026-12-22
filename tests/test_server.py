@@ -83,13 +83,13 @@ SHARE_CALLS = {
     "add_image_to_doc": dict(documentId=FILE_ID, image_url="https://example.org/a.png", current_title="Notes.md",
                              at_end=True),
 }
-# The comment tools, behind Casa's tap; gated and "Not done:" in the same way: tests/test_comments.py and, for
-# Sheets, tests/test_sheets_tools.py.
+# The comment tools; gated and "Not done:" in the same way: tests/test_comments.py and, for Sheets,
+# tests/test_sheets_tools.py.
 COMMENT_CALLS = {
-    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks", current_title="Notes.md"),
-    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE", current_title="Notes.md"),
+    "add_comment_reply": dict(fileId=FILE_ID, commentId="c1", replyContent="Thanks"),
+    "resolve_comment_thread": dict(fileId=FILE_ID, commentId="c1", operation="RESOLVE"),
     # Sheets
-    "add_sheet_comment": dict(spreadsheetId=FILE_ID, tab="Sheet1", cell="B3", content="Check", current_title="Notes.md"),
+    "add_sheet_comment": dict(spreadsheetId=FILE_ID, tab="Sheet1", cell="B3", content="Check"),
 }
 
 

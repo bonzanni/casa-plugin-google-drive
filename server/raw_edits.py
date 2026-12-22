@@ -22,8 +22,7 @@ LEFT_OUT = {"sheets": frozenset({*COMMENTS, *_DATA_SOURCES}),
 ALLOWED = {service: tuple(kind for kind in KINDS[service] if kind not in LEFT_OUT[service]) for service in KINDS}
 
 _COMMENTS_INSTEAD = {
-    "sheets": "Comments go through add_sheet_comment, add_comment_reply and resolve_comment_thread, which ask the user"
-              " first.",
+    "sheets": "Comments go through add_sheet_comment, add_comment_reply and resolve_comment_thread.",
     "docs": "Comments, replies and a new text for a post go through comment_on_doc."}
 _DELETE_POST = ("Google lets no agent delete a comment or a reply: change its text or resolve the thread with"
                 " comment_on_doc.")
