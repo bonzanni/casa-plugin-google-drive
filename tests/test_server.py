@@ -68,6 +68,7 @@ WRITE_CALLS = {
     # Docs
     "replace_in_doc": dict(documentId=FILE_ID, replacements=[dict(old_text="old", new_text="new")]),
     "add_to_doc": dict(documentId=FILE_ID, paragraphs=[dict(text="New", style="body")], at_end=True),
+    "comment_on_doc": dict(documentId=FILE_ID, comments=[dict(on_text="old", comment="Why?")]),
     "update_doc": dict(documentId=FILE_ID, requests=[{"insertText": {"location": {"index": 1, "tabId": "t.0"},
                                                                      "text": "x"}}], revision="rev-1"),
 }

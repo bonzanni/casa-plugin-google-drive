@@ -1,5 +1,6 @@
 """Google Docs' tools, served by the server module handed to `register` (Docs design 2 to 6a): read_doc under
-Google's name, the plugin's replace_in_doc and add_to_doc, add_image_to_doc behind the tap, and Google's update_doc.
+Google's name, the plugin's replace_in_doc and add_to_doc, add_image_to_doc behind the tap, Google's update_doc
+and comment_on_doc.
 
 read_doc reads the whole document and lists it (`doc_model`); it never answers Google's prompt: when Google asks
 first, the result says how to ask the user (`allow_reading`, to which it is added). The three text tools read the
@@ -11,7 +12,7 @@ read_doc's result holds a revision.
 
 The tools reach the server only through `_app`, so that this module never imports it: run as a script, the server
 is `__main__`, and an import would build a second one."""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from casa_google_signin import ConfirmationRequired, GoogleSignInNeeded
 from pydantic import ConfigDict, Field, with_config
@@ -23,7 +24,7 @@ import doc_threads
 import raw_edits
 from drive_shape import GOOGLE_DOC
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS
-from outcomes import NotConfirmed
+from outcomes import NotConfirmed, NotDone
 
 _app = None         # the server module, set by `register`
 
@@ -290,10 +291,80 @@ update_doc.__doc__ = (
     + " Kinds: " + ", ".join(raw_edits.ALLOWED["docs"]) + ".")
 
 
+LOOK_AT_THREADS = "read the threads: read_doc with threads"
+TWICE_THREADS = "Read the threads first (read_doc with threads): sent again, the comments could land twice."
+UNKNOWN_THREAD = ('Google also says "Document not found" for a comment, post or suggestion ID it does not know:'
+                  " take the IDs from read_doc with threads.")
+STALE_AFTER = ("Comments, replies and changes to a post change the document's revision: read_doc again before a"
+               " change tied to a revision.")
+
+
+@with_config(ConfigDict(extra="forbid"))
+class NewComment(TypedDict):
+    on_text: Annotated[str, Field(description="Quote a passage within one paragraph, occurring once.")]
+    comment: Annotated[str, Field(description="The comment's plain text.")]
+    tabId: NotRequired[Annotated[str, Field(description=D_TAB + " Only that tab is searched.")]]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class ThreadReply(TypedDict):
+    commentId: NotRequired[Annotated[str, Field(description="The comment thread's ID, instead of suggestionId.")]]
+    suggestionId: NotRequired[Annotated[str, Field(description="The suggestion's ID, instead of commentId.")]]
+    reply: NotRequired[Annotated[str, Field(description="The reply's plain text. Required without action.")]]
+    action: NotRequired[Annotated[Literal["resolve", "reopen"], Field(description="With commentId only.")]]
+
+
+@with_config(ConfigDict(extra="forbid"))
+class PostEdit(TypedDict):
+    commentId: Annotated[str, Field(description="The ID of the thread holding the post.")]
+    postId: Annotated[str, Field(description="The ID of the first post or a reply in that thread.")]
+    text: Annotated[str, Field(description="The new plain text of the post.")]
+
+
+async def comment_on_doc(
+        documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
+        comments: Annotated[list[NewComment] | None, Field(description="New threads on quoted passages.")] = None,
+        replies: Annotated[list[ThreadReply] | None, Field(description="Replies or actions on threads.")] = None,
+        edits: Annotated[list[PostEdit] | None, Field(description="New texts for existing posts.")] = None) -> str:
+    comments, replies, edits = comments or [], replies or [], edits or []
+    try:
+        with _app._nothing_sent():
+            doc_threads.check(comments, replies, edits)
+            _app._signin.require()
+            doc = None
+            if comments:
+                doc = _doc(await _app._read("read_doc", {"documentId": documentId}, service="docs"))
+                if not doc.revision:
+                    _app._refuse(NO_REVISION)
+            plan = doc_threads.plan(doc, comments, replies, edits)
+            arguments = {"documentId": documentId, "requests": plan.requests}
+            if doc:
+                arguments["writeControl"] = {"requiredRevisionId": doc.revision}
+        written = await _app._call_write("update_doc", arguments, service="docs",
+                                         judge=doc_threads.judge(plan.requests))
+        return await _app._finish(written, what="Commenting on the document", target_id=documentId,
+                                  show=lambda receipt: doc_threads.result(plan, replies, edits, receipt),
+                                  more={"note": STALE_AFTER}, look=LOOK_AT_THREADS)
+    except (NotDone, NotConfirmed) as error:
+        words = str(error)
+        if isinstance(error, NotConfirmed):
+            words += " " + TWICE_THREADS
+        if (replies or edits) and "Document not found" in words:
+            words += " " + UNKNOWN_THREAD
+        raise type(error)(words) from error
+
+
+comment_on_doc.__doc__ = (
+    "Comment on quoted passages in a Google Doc, reply in a comment's or a suggestion's thread, resolve or reopen"
+    " a comment thread, or give a post already made a new text. Give 1 to 50 entries together, all or none."
+    " Quote passages as read_doc lists them and take IDs from read_doc with threads."
+    " Google may mail people who follow the thread or the document."
+    " Google lets no agent delete a comment or a reply, so change its text or resolve the thread."
+    + _ERRORS.format(nothing="changed nothing", done="made the change: read the threads before trying again"))
+
+
 def register(app) -> None:
-    """Serve the five tools from the server module `app`: update_doc described as Google's tool of the same name, the
-    other four in their own words (Google's text says read_doc gives JSON, which the listing is not); and let
-    allow_reading run read_doc."""
+    """Serve the Docs tools, adding Google's description to update_doc, and let allow_reading run read_doc."""
     global _app
     _app = app
     app._tool(read_doc)
@@ -301,4 +372,5 @@ def register(app) -> None:
     app._tool(add_to_doc)
     app._tool(add_image_to_doc)
     app._tool(app._google_described(update_doc))
+    app._tool(comment_on_doc)
     app._READERS["read_doc"] = _read_listing

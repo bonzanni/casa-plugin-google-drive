@@ -140,6 +140,9 @@ with `includeComments: true`, the comments; it is for reading.
 - **The text tools first**: `replace_in_doc` changes words, `add_to_doc` adds paragraphs, `add_image_to_doc`
   adds an image. `update_doc` is for the rest, with positions and `revision` from a fresh `read_doc` and the
   requests of one batch ordered from the end of the document to the start.
+- **Comments in a Doc**: `comment_on_doc` comments on passages quoted from the listing, replies in a thread,
+  resolves or reopens it and gives a post a new text, many in one call. `read_doc` with `threads: true` lists
+  the threads with their IDs.
 - **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
 - **New text follows the document**: its language, its style, its numbering. Where a list numbers the
   headings, a new heading gets its number where Google's tools allow it, and the result says when it has

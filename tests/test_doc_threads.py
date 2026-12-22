@@ -2,7 +2,11 @@
 import copy
 import json
 
+import pytest
+
+import doc_edits
 import doc_model
+import doc_threads
 from doc_threads import CUT, RESOLVED_LEFT_OUT, TEXTS_SHORTENED, THREADS_LIMIT, listed
 from docs_made import contents, made, paragraph, tab, table, text
 from test_server_writes import recorded
@@ -134,3 +138,108 @@ def test_ids_alone_past_the_budget_are_all_given():
     got = shown({"comments": comments(600)})
     assert size(got) > THREADS_LIMIT and got["threads_note"] == TEXTS_SHORTENED
     assert got["comments"] == [{"commentId": str(i)} for i in range(600)]
+
+
+def planned(*body, quotes, **segments):
+    doc = doc_model.read(made(tab("t.0", "One", *body, **segments)))
+    return doc_threads.plan(doc, [{"on_text": quote, "comment": "Why?"} for quote in quotes], [], [])
+
+
+def test_a_comment_is_googles_request_with_the_passages_range():
+    plan = planned("A “word” here", quotes=['"word"'])
+    assert plan.on == ["“word”"]
+    assert plan.requests == [{"insertComment": {"content": "Why?",
+                                               "range": {"startIndex": 3, "endIndex": 9, "tabId": "t.0"}}}]
+
+
+def test_a_passage_in_a_header_and_in_a_table_cell_names_its_segment_and_positions():
+    plan = planned(table(["Cell"]), headers={"h": ["Title"]}, quotes=["Title", "Cell"])
+    assert [r["insertComment"]["range"] for r in plan.requests] == [
+        {"startIndex": 0, "endIndex": 5, "tabId": "t.0", "segmentId": "h"},
+        {"startIndex": 4, "endIndex": 8, "tabId": "t.0"}]
+
+
+def test_a_passage_after_joined_emoji_is_placed_in_utf16_units():
+    plan = planned("👍🏽🇳🇱 the words here", quotes=["the words"])
+    start = 1
+    assert plan.requests[0]["insertComment"]["range"] == {
+        "startIndex": start + 9, "endIndex": start + 18, "tabId": "t.0"}
+
+
+def test_a_passage_that_occurs_twice_is_refused_with_its_places():
+    with pytest.raises(doc_edits.DocRefused) as refused:
+        planned("One here", "Two here", quotes=["here"])
+    words = doc_edits.SEVERAL.format(text='"here"', count=2, places='- "One here"\n- "Two here"',
+                                     advice=doc_edits.MORE_WORDS)
+    assert str(refused.value) == f"Comment 1: {words} Nothing was sent."
+
+
+def test_a_passage_inside_a_pending_suggestion_is_commented_on():
+    plan = planned(paragraph(text("New words", inserted="s.1")), quotes=["words"])
+    assert plan.requests[0]["insertComment"]["range"] == {"startIndex": 5, "endIndex": 10, "tabId": "t.0"}
+
+
+def test_a_reply_a_resolve_and_both_in_one_post():
+    replies = [dict(commentId="a", reply="OK"), dict(commentId="b", action="resolve"),
+               dict(commentId="c", reply="Wait", action="reopen")]
+    assert doc_threads.plan(None, [], replies, []).requests == [
+        {"addCommentReply": {"commentId": "a", "post": {"content": "OK"}}},
+        {"addCommentReply": {"commentId": "b", "post": {"commentAction": "RESOLVE"}}},
+        {"addCommentReply": {"commentId": "c", "post": {"content": "Wait", "commentAction": "REOPEN"}}}]
+
+
+def test_a_reply_in_a_suggestions_thread_names_the_suggestion():
+    plan = doc_threads.plan(None, [], [dict(suggestionId="s", reply="Yes")], [])
+    assert plan.requests == [{"addCommentReply": {"suggestionId": "s", "post": {"content": "Yes"}}}]
+
+
+def test_an_edit_is_googles_updateCommentPost():
+    plan = doc_threads.plan(None, [], [], [dict(commentId="a", postId="p", text="New")])
+    assert plan.requests == [{"updateCommentPost": {"commentId": "a", "postId": "p", "content": "New"}}]
+
+
+def test_the_requests_stand_in_the_order_comments_replies_edits():
+    doc = doc_model.read(made(tab("a", "One", "Same"), tab("b", "Two", "Same")))
+    plan = doc_threads.plan(doc, [dict(on_text="Same", tabId="b", comment="Why?")],
+                            [dict(commentId="a", reply="Yes")], [dict(commentId="b", postId="p", text="No")])
+    kinds = [next(iter(request)) for request in plan.requests]
+    assert kinds == ["insertComment", "addCommentReply", "updateCommentPost"]
+    assert plan.requests[0]["insertComment"]["range"]["tabId"] == "b"
+
+
+LIMIT_MESSAGE = "Give 1 to 50 comments, replies and edits together."
+THREAD_MESSAGE = "Reply 1: name its thread by commentId or by suggestionId, one of the two."
+REFUSALS = [
+    ([], [], [], LIMIT_MESSAGE),
+    ([dict(on_text="A", comment="B")] * 50, [dict(commentId="a", reply="C")], [], LIMIT_MESSAGE),
+    ([dict(on_text="A", comment="")], [], [], "Comment 1: its text is empty."),
+    ([], [dict(commentId="a", suggestionId="s", reply="Yes")], [], THREAD_MESSAGE),
+    ([], [dict(reply="Yes")], [], THREAD_MESSAGE),
+    ([], [dict(commentId="a")], [], "Reply 1: give reply, action, or both."),
+    ([], [dict(commentId="a", reply="", action="resolve")], [], "Reply 1: its text is empty."),
+    ([], [dict(suggestionId="s", action="resolve")], [],
+     "Reply 1: a suggestion's thread is not resolved or reopened. Accept or reject the suggestion with"
+     " settle_doc_suggestions."),
+    ([], [], [dict(commentId="a", postId="p", text="")], "Edit 1: its text is empty.")]
+
+
+@pytest.mark.parametrize("comments,replies,edits,words", REFUSALS)
+def test_what_is_refused_before_anything_is_sent(comments, replies, edits, words):
+    with pytest.raises(doc_edits.DocRefused) as refused:
+        doc_threads.check(comments, replies, edits)
+    assert str(refused.value) == words + " Nothing was sent."
+
+
+def test_two_replies_may_name_the_same_thread():
+    replies = [dict(commentId="a", reply=word) for word in ("One", "Two")]
+    doc_threads.check([], replies, [])
+    assert [r["addCommentReply"]["post"]["content"] for r in doc_threads.plan(None, [], replies, []).requests] == [
+        "One", "Two"]
+
+
+@pytest.mark.parametrize("thread", [{}, {"commentId": ""}, {"commentId": 1}])
+def test_a_receipt_without_a_new_threads_id_is_no_receipt(thread):
+    judge = doc_threads.judge([{"insertComment": {}}, {"insertComment": {}}])
+    replies = [{"insertComment": {"commentThread": t}} for t in ({"commentId": "a"}, thread)]
+    assert judge({"replies": [{"errors": [], "api_replies": replies}],
+                  "writeControl": {"requiredRevisionId": "after"}}) == ""

@@ -98,6 +98,7 @@ The tools marked ⚠️ are protected: each call needs your tap in Casa.
 | `describe_edits` | Google's text on kinds of edit to a Sheet or a Doc, with the plugin's note where a kind does more than its name says; calls nobody |
 | `read_doc` | A Google Doc, or a Word file, as a listing of its paragraphs with their positions |
 | `replace_in_doc`, `add_to_doc`, `update_doc` | Change a Doc's text by quoting it, add paragraphs; anything else with Google's own requests |
+| `comment_on_doc` | Comment on Doc passages, reply to comments or suggestions, resolve or reopen threads, edit posts |
 | `share_file` ⚠️, `share_file_by_link` ⚠️ | Share with a person, group or Chat space, or with anyone who has the link |
 | `add_comment_reply` ⚠️, `resolve_comment_thread` ⚠️ | Reply to a comment; resolve or reopen a comment thread. Comments can be read in Google Docs, Sheets and Slides; on any other file you answer them in Drive |
 | `add_sheet_comment` ⚠️ | Comment on one cell of a Google Sheet |

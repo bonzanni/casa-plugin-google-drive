@@ -58,6 +58,7 @@
       "mcp__plugin_google-drive_google-drive__add_to_doc",
       "mcp__plugin_google-drive_google-drive__add_image_to_doc",
       "mcp__plugin_google-drive_google-drive__update_doc",
+      "mcp__plugin_google-drive_google-drive__comment_on_doc",
       "mcp__plugin_google-drive_google-drive__add_comment_reply",
       "mcp__plugin_google-drive_google-drive__resolve_comment_thread",
       "mcp__plugin_google-drive_google-drive__get_values",
@@ -116,6 +117,7 @@
         "add_to_doc",
         "add_image_to_doc",
         "update_doc",
+        "comment_on_doc",
         "share_file",
         "share_file_by_link",
         "add_comment_reply",
@@ -279,6 +281,9 @@
           "result": "safe"
         },
         "add_image_to_doc": {
+          "result": "safe"
+        },
+        "comment_on_doc": {
           "result": "safe"
         },
         "update_doc": {

@@ -671,6 +671,13 @@ def _segment(paragraph: Paragraph) -> dict:
     return {"tabId": paragraph.tab, **({"segmentId": paragraph.segment} if paragraph.segment else {})}
 
 
+def range_of(match: Match) -> dict:
+    """Google's range of a passage: startIndex, endIndex, tabId and, outside the body, segmentId."""
+    paragraph = match.paragraph
+    return {"startIndex": _position(paragraph, match.first), "endIndex": _position(paragraph, match.last),
+            **_segment(paragraph)}
+
+
 def _length(text: str) -> int:
     """The positions a text takes."""
     return sum(2 if ord(character) > 0xFFFF else 1 for character in text)

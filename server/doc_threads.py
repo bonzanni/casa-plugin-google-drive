@@ -1,7 +1,11 @@
-"""Comment threads and open suggestions for the first part of read_doc."""
+"""Listing and commenting on Google Docs threads."""
 import json
+from dataclasses import dataclass
 
+import doc_edits
+from doc_edits import DocRefused
 from doc_model import Doc
+from outcomes import Judge
 
 THREADS_LIMIT = 12_000
 TEXT_CUT = 300
@@ -148,3 +152,94 @@ def listed(answer: dict, doc: Doc) -> dict:
               "settled": len(suggestions) - len(pending)}
     _fit(result)
     return result
+
+
+MOST = 50
+GIVE_SOME = f"Give 1 to {MOST} comments, replies and edits together."
+NO_TEXT = "{what} {at}: its text is empty."
+ONE_THREAD = "Reply {at}: name its thread by commentId or by suggestionId, one of the two."
+REPLY_OR_ACTION = "Reply {at}: give reply, action, or both."
+NOT_FOR_A_SUGGESTION = ("Reply {at}: a suggestion's thread is not resolved or reopened. Accept or reject the"
+                        " suggestion with settle_doc_suggestions.")
+NOTHING_SENT = " Nothing was sent."
+
+
+@dataclass(frozen=True)
+class ThreadPlan:
+    requests: list[dict]
+    on: list[str]  # per new comment, in the order given: the passage as the document has it
+
+
+def check(comments: list, replies: list, edits: list) -> None:
+    """Refuse the whole batch before reading the document when a post cannot be sent."""
+    if not 1 <= len(comments) + len(replies) + len(edits) <= MOST:
+        raise DocRefused(GIVE_SOME + NOTHING_SENT)
+    for at, comment in enumerate(comments, 1):
+        if not comment["comment"]:
+            raise DocRefused(NO_TEXT.format(what="Comment", at=at) + NOTHING_SENT)
+    for at, reply in enumerate(replies, 1):
+        if ("commentId" in reply) == ("suggestionId" in reply):
+            raise DocRefused(ONE_THREAD.format(at=at) + NOTHING_SENT)
+        if "reply" not in reply and "action" not in reply:
+            raise DocRefused(REPLY_OR_ACTION.format(at=at) + NOTHING_SENT)
+        if "reply" in reply and not reply["reply"]:
+            raise DocRefused(NO_TEXT.format(what="Reply", at=at) + NOTHING_SENT)
+        if "action" in reply and "suggestionId" in reply:
+            raise DocRefused(NOT_FOR_A_SUGGESTION.format(at=at) + NOTHING_SENT)
+    for at, edit in enumerate(edits, 1):
+        if not edit["text"]:
+            raise DocRefused(NO_TEXT.format(what="Edit", at=at) + NOTHING_SENT)
+
+
+def plan(doc: Doc | None, comments: list, replies: list, edits: list) -> ThreadPlan:
+    """Only new threads need the document. Replies and changes name existing posts by ID."""
+    requests, on = [], []
+    for at, comment in enumerate(comments, 1):
+        try:
+            match, = doc_edits.find(doc, comment["on_text"], tab=comment.get("tabId") or "")
+        except DocRefused as refused:
+            raise DocRefused(f"Comment {at}: {refused}{NOTHING_SENT}") from None
+        requests.append({"insertComment": {"content": comment["comment"], "range": doc_edits.range_of(match)}})
+        on.append("".join(unit.text for unit in match.paragraph.units[match.first:match.last]))
+    for reply in replies:
+        key = "commentId" if "commentId" in reply else "suggestionId"
+        post = {}
+        if "reply" in reply:
+            post["content"] = reply["reply"]
+        if "action" in reply:
+            post["commentAction"] = reply["action"].upper()
+        requests.append({"addCommentReply": {key: reply[key], "post": post}})
+    for edit in edits:
+        requests.append({"updateCommentPost": {"commentId": edit["commentId"], "postId": edit["postId"],
+                                               "content": edit["text"]}})
+    return ThreadPlan(requests, on)
+
+
+def judge(requests: list[dict]) -> Judge:
+    """A receipt must also name the new thread at every insertComment slot."""
+    batch = doc_edits.judge(len(requests))
+
+    def words(answer: dict) -> str | None:
+        errors = batch(answer)
+        if errors is not None:
+            return errors
+        for request, reply in zip(requests, answer["replies"][0]["api_replies"]):
+            if "insertComment" in request:
+                match reply:
+                    case {"insertComment": {"commentThread": {"commentId": str(name)}}} if name:
+                        continue
+                    case _:
+                        return ""
+        return None
+
+    return words
+
+
+def result(plan: ThreadPlan, replies: list, edits: list, receipt: dict) -> dict:
+    """New threads come first in the receipt. A reply with an action counts towards both."""
+    answers = receipt["replies"][0]["api_replies"]
+    comments = [{"commentId": answer["insertComment"]["commentThread"]["commentId"], "on": passage}
+                for answer, passage in zip(answers, plan.on)]
+    return {"comments": comments, "replies": sum("reply" in reply for reply in replies),
+            "resolved": sum(reply.get("action") == "resolve" for reply in replies),
+            "reopened": sum(reply.get("action") == "reopen" for reply in replies), "edited": len(edits)}
