@@ -350,6 +350,8 @@ class _Reader:
             made, end_suggested = _units(element, at == len(elements) - 1)
             units += made
             runs.append(made)
+        if paragraph.get("suggestedParagraphStyleChanges") or paragraph.get("suggestedBulletChanges"):
+            end_suggested = True
         self.paragraphs.append(Paragraph(
             tab=self.tab_id, tab_title=self.tab_title, segment=self.segment, place=place, units=tuple(units),
             start=start, end=end, end_suggested=end_suggested, kind=kind, level=level,

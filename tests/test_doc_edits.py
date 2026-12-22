@@ -714,7 +714,9 @@ def marks_say(marks):
             f" the same order: {marks}. Nothing was changed.")
 
 
-SUGGESTED = "it is in a suggestion somebody still has to accept or reject"
+SETTLE_FIRST = (" Accept or reject it with settle_doc_suggestions (read_doc with threads gives its ID), then make"
+                " the change")
+SUGGESTED = "it is in a suggestion somebody still has to accept or reject." + SETTLE_FIRST
 CHIPS = paragraph("a ", person("Jo"), " b ", image("kix.i"), " c")
 CHIPS_SHOWN = "a ⟦person: Jo⟧ b ⟦image kix.i⟧ c"
 LONG = "word " * 40
@@ -2201,15 +2203,15 @@ REFUSED_ADDITIONS = {
         [paragraph("x", text("\n", inserted="s.1")), paragraph("y", text("\n", inserted="s.2"))],
         new(("a", "body")), {"before_text": "y"},
         'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject."),
+        " accept or reject." + SETTLE_FIRST + "."),
     "a line end in a suggestion, at the end": (
         ["w", paragraph("x", text("\n", inserted="s.1"))], new(("a", "body")), END,
         'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject."),
+        " accept or reject." + SETTLE_FIRST + "."),
     "a line end in a suggestion, before a table": (
         [paragraph("x", text("\n", inserted="s.1")), table(["c"])], new(("a", "body")), {"after_text": "x"},
         'The end of the paragraph "x⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-        " accept or reject."),
+        " accept or reject." + SETTLE_FIRST + "."),
 }
 
 
@@ -2299,6 +2301,51 @@ def test_an_empty_paragraph_with_a_suggested_end_takes_nothing(where):
     before = dm.read(one("x", paragraph("", text("\n", style_change=BOLD))))
     with pytest.raises(de.DocRefused, match='The end of the paragraph "" is in a suggestion'):
         de.plan_image(before, PICTURE, **where)
+
+
+def test_a_change_in_a_pending_suggestion_names_the_tool_that_settles_it():
+    before = one(paragraph(text("word", inserted="s.1"), text("\n", style_change=BOLD)))
+    with pytest.raises(de.DocRefused) as refused:
+        de.plan_paragraphs(dm.read(before), new(("a", "body")), at_end=True)
+    for words in (refusal(before, change("word", "term")), str(refused.value)):
+        assert "settle_doc_suggestions" in words and "read_doc with threads" in words
+
+
+@pytest.fixture(params=["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
+def suggested_paragraph(request):
+    line = paragraph("Whole line.")
+    line["paragraph"][request.param] = {"s.9": {}}
+    return line
+
+
+def test_deleting_a_whole_paragraph_with_a_suggested_style_or_list_is_refused(suggested_paragraph):
+    assert refusal(one(suggested_paragraph, "Next."), change("Whole line.", "")) == (
+        f'Replacement 1: "Whole line.": {SUGGESTED}. Nothing was changed.')
+
+
+def test_emptying_such_a_paragraph_at_the_end_of_the_body_keeps_its_line_end(suggested_paragraph):
+    plan = checked_plan(one(suggested_paragraph), change("Whole line.", ""))
+    assert plan.requests == [{"deleteContentRange": {"range": {"startIndex": 1, "endIndex": 12, "tabId": "t.0"}}}]
+
+
+def test_adding_after_such_a_paragraph_at_the_end_of_the_body_is_refused(suggested_paragraph):
+    with pytest.raises(de.DocRefused) as refused:
+        de.plan_paragraphs(dm.read(one(suggested_paragraph)), new(("a", "body")), after_text="Whole line.")
+    assert str(refused.value) == de.END_SUGGESTED.format(text='"Whole line."')
+
+
+def test_adding_after_such_a_paragraph_is_carried_by_the_next_one(suggested_paragraph):
+    plan = addition(one(suggested_paragraph, "Next."), new(("a", "body")), after_text="Whole line.")
+    assert [r["insertText"]["location"]["index"] for r in plan.requests if "insertText" in r] == [13]
+    for request in plan.requests:
+        edit, = request.values()
+        assert (edit["range"]["startIndex"] if "range" in edit else edit["location"]["index"]) >= 13
+
+
+def test_a_replacement_inside_such_a_paragraph_that_keeps_its_end_is_planned(suggested_paragraph):
+    before = one(suggested_paragraph, "Next.")
+    plan = checked_plan(before, change("Whole", "Entire"))
+    assert dm.read(applied(before, plan.requests)).paragraphs[0].text == "Entire line."
 
 
 OPEN_END = [paragraph("x", text("\n", inserted="s.1"))]
@@ -2659,7 +2706,7 @@ PARTS = one("x", headers={"kix.h": ["head", "y"]}, footers={"kix.f": ["foots"]},
     (one("x"), {"at_index": 1, "tab": "t.9"}, 'The document has no tab "t.9". Its tabs: "Tab 1" (t.0).'),
     (one("x", paragraph("", text("\n", inserted="s.1"))), {"at_index": 3},
      'The end of the paragraph "⟦suggested insertion⟧⟦end of suggestion⟧" is in a suggestion somebody still has to'
-     " accept or reject."),
+     " accept or reject." + SETTLE_FIRST + "."),
     (one("x"), {}, "Say where: one of after_text, before_text, at_end or at_index."),
     (one("x"), {"at_index": 0, "at_end": True}, "Say where: one of after_text, before_text, at_end or at_index."),
     (one("x"), {"at_index": 1, "after_text": "x"}, "Say where: one of after_text, before_text, at_end or at_index."),

@@ -4,7 +4,7 @@ text describe_edits gives per kind of edit (design 4 and 6).
 Each request names exactly one kind, spelled as Google's catalogue spells it and on the plugin's list; anything else
 is refused before sending, and nothing of the batch is sent. It is a list of what is allowed: Google also takes other
 spellings and adds kinds over time, and a new kind is taken up by a plugin release. Left out are the kinds that
-write, resolve or delete comments (they would go out without the user's tap), and those Google does not take from
+write, resolve or delete comments (comments have tools of their own), and those Google does not take from
 this sign-in or from agents.
 
 What a request clears, it must name: whatever `fields` covers without a value is emptied, with a success receipt, so
@@ -24,13 +24,18 @@ ALLOWED = {service: tuple(kind for kind in KINDS[service] if kind not in LEFT_OU
 _COMMENTS_INSTEAD = {
     "sheets": "Comments go through add_sheet_comment, add_comment_reply and resolve_comment_thread, which ask the user"
               " first.",
-    "docs": "Replies and resolving go through add_comment_reply and resolve_comment_thread, which ask the user first;"
-            " Google does not take new comments in a Doc yet."}
+    "docs": "Comments, replies and a new text for a post go through comment_on_doc."}
+_DELETE_POST = ("Google lets no agent delete a comment or a reply: change its text or resolve the thread with"
+                " comment_on_doc.")
+_SETTLE = ("Suggestions are accepted and rejected with settle_doc_suggestions; to make one, give suggest: true to"
+           " replace_in_doc, add_to_doc or update_doc.")
 INSTEAD = {
     "sheets": {**dict.fromkeys(COMMENTS, _COMMENTS_INSTEAD["sheets"]),
                **dict.fromkeys(_DATA_SOURCES, "Google does not give this sign-in access to data sources.")},
     "docs": {**dict.fromkeys(COMMENTS, _COMMENTS_INSTEAD["docs"]),
-             **dict.fromkeys(_SUGGESTIONS, "Google does not take suggestions (tracked changes) from agents yet."),
+             "deleteComment": _DELETE_POST, "deleteCommentReply": _DELETE_POST,
+             "acceptSuggestion": _SETTLE, "rejectSuggestion": _SETTLE,
+             "deleteSuggestion": "Google lets no agent delete a suggestion: reject it with settle_doc_suggestions.",
              **dict.fromkeys(_IMAGES, "Images go through add_image_to_doc, which asks the user first.")}}
 
 _EMPTIES = ("Empties every cell in its range for a field that fields names and the request gives no value for. Values"

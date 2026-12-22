@@ -1,6 +1,6 @@
 """Google Docs' tools, served by the server module handed to `register` (Docs design 2 to 6a): read_doc under
-Google's name, the plugin's replace_in_doc and add_to_doc, add_image_to_doc behind the tap, Google's update_doc
-and comment_on_doc.
+Google's name, the plugin's replace_in_doc and add_to_doc, add_image_to_doc behind the tap, Google's update_doc,
+comment_on_doc and settle_doc_suggestions.
 
 read_doc reads the whole document and lists it (`doc_model`); it never answers Google's prompt: when Google asks
 first, the result says how to ask the user (`allow_reading`, to which it is added). The three text tools read the
@@ -363,6 +363,36 @@ comment_on_doc.__doc__ = (
     + _ERRORS.format(nothing="changed nothing", done="made the change: read the threads before trying again"))
 
 
+SETTLED_NOTE = "read_doc gives the text as it is now."
+
+
+async def settle_doc_suggestions(
+        documentId: Annotated[str, Field(description=D_DOCUMENT_ID)],
+        accept: Annotated[list[str] | None, Field(description="Suggestion IDs to accept.")] = None,
+        reject: Annotated[list[str] | None, Field(description="Suggestion IDs to reject.")] = None) -> str:
+    accept, reject = accept or [], reject or []
+    try:
+        with _app._nothing_sent():
+            requests = doc_threads.plan_settling(accept, reject)
+            _app._signin.require()
+            arguments = {"documentId": documentId, "requests": requests}
+        written = await _app._call_write("update_doc", arguments, service="docs", judge=doc_edits.judge(len(requests)))
+        return await _app._finish(written, what="Settling the suggestions", target_id=documentId,
+                                  show=lambda receipt: {"accepted": len(accept), "rejected": len(reject)},
+                                  more={"note": SETTLED_NOTE}, look=LOOK_AT_THREADS)
+    except (NotDone, NotConfirmed) as error:
+        if "Document not found" in str(error):
+            raise type(error)(f"{error} {UNKNOWN_THREAD}") from error
+        raise
+
+
+settle_doc_suggestions.__doc__ = (
+    "Accept or reject open suggestions in a Google Doc by ID. Give 1 to 50 IDs across both lists, all or none."
+    " One change can be several suggestions (text, style, list). For the whole change, take every ID for it from"
+    " read_doc with threads. To take back your own suggestion, reject it. Google lets no agent delete a suggestion."
+    + _ERRORS.format(nothing="changed nothing", done="made the change: read the threads before trying again"))
+
+
 def register(app) -> None:
     """Serve the Docs tools, adding Google's description to update_doc, and let allow_reading run read_doc."""
     global _app
@@ -373,4 +403,5 @@ def register(app) -> None:
     app._tool(add_image_to_doc)
     app._tool(app._google_described(update_doc))
     app._tool(comment_on_doc)
+    app._tool(settle_doc_suggestions)
     app._READERS["read_doc"] = _read_listing

@@ -656,3 +656,13 @@ def test_a_part_may_be_as_long_as_the_limit_and_no_longer(over):
 
 def test_the_limit():
     assert dm.LIMIT == 24_000
+
+
+@pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
+def test_a_suggested_paragraph_style_or_list_makes_the_end_suggested(key):
+    changed, unchanged = paragraph("Whole line."), paragraph("Next.")
+    changed["paragraph"][key] = {"s.9": {}}
+    unchanged["paragraph"][key] = {}
+    doc = one_tab(changed, unchanged)
+    assert [p.end_suggested for p in doc.paragraphs] == [True, False]
+    assert doc.lines == one_tab("Whole line.", "Next.").lines

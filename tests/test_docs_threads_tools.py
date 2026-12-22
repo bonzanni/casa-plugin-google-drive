@@ -124,3 +124,34 @@ def test_the_description_fits_and_says_what_cannot_be_deleted():
     description = descriptions()[TOOL].description
     assert len(description) <= 2000 and "delete a comment or a reply" in description
     assert "Google may mail" in description and "read_doc with threads" in description
+
+
+SETTLE = "settle_doc_suggestions"
+
+
+def test_settling_is_one_write_without_a_read_or_a_revision(served, fakes):
+    answer(fakes, RECEIPTS["settle"])
+    got = json.loads(sdk(SETTLE, dict(documentId=DOC_ID, accept=["a", "b"], reject=["c"])))
+    requests = [{"acceptSuggestion": {"suggestionId": "a"}}, {"acceptSuggestion": {"suggestionId": "b"}},
+                {"rejectSuggestion": {"suggestionId": "c"}}]
+    assert fakes["docs"].calls == [("update_doc", {"documentId": DOC_ID, "requests": requests}, "once")]
+    assert got == {"content_origin": server.THIRD_PARTY, "status": "done", "accepted": 2, "rejected": 1,
+                   "note": docs_tools.SETTLED_NOTE}
+
+
+def test_an_unknown_suggestion_id_is_explained(served, fakes):
+    answer(fakes, GoogleToolError("Document not found: 1doc"))
+    error = sdk_error(SETTLE, dict(documentId=DOC_ID, reject=["s"]))
+    assert "Document not found: 1doc" in error and docs_tools.UNKNOWN_THREAD in error
+
+
+def test_settling_that_is_not_confirmed_says_where_to_look(served, fakes):
+    answer(fakes, GoogleToolError("No answer"))
+    error = sdk_error(SETTLE, dict(documentId=DOC_ID, accept=["s"]))
+    assert error.startswith("Not confirmed: Settling the suggestions.") and docs_tools.LOOK_AT_THREADS in error
+
+
+def test_settle_doc_suggestions_is_served_unprotected_in_edit_only():
+    profiles = _manifest()["casa"]["profiles"]
+    assert SETTLE in descriptions() and SETTLE in profiles["edit"]
+    assert SETTLE not in profiles["read"] and SETTLE not in _protected()

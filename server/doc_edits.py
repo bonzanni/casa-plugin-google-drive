@@ -60,7 +60,9 @@ OWN_SIGN = ("This passage has the sign ⟦ in its own text, which read_doc uses 
             " with update_doc.")
 MARKS_DIFFER = ("The marks in ⟦ ⟧ stand for things that are not text. new_text must hold the same ones in the same"
                 " order: {marks}.")
-SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject."
+_SETTLE_FIRST = (" Accept or reject it with settle_doc_suggestions (read_doc with threads gives its ID), then make"
+                 " the change.")
+SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject." + _SETTLE_FIRST
 SAME = "old_text and new_text: they are the same."
 LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X}. Use an ordinary one."
 LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
@@ -81,7 +83,8 @@ NO_SUCH_SEGMENT = ('There is no header or footer "{segment}" here. Those there a
 SEGMENT_ALONE = "segment goes with at_index alone."
 NO_IMAGE_IN_FOOTNOTE = "Google puts no image into a footnote."
 WHICH_TAB = "The document has several tabs; name the one to add to: {tabs}."
-END_SUGGESTED = "The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
+END_SUGGESTED = ("The end of the paragraph {text} is in a suggestion somebody still has to accept or reject."
+                 + _SETTLE_FIRST)
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
 

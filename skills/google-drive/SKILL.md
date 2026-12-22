@@ -143,6 +143,8 @@ with `includeComments: true`, the comments; it is for reading.
 - **Comments in a Doc**: `comment_on_doc` comments on passages quoted from the listing, replies in a thread,
   resolves or reopens it and gives a post a new text, many in one call. `read_doc` with `threads: true` lists
   the threads with their IDs.
+- **Suggestions**: `settle_doc_suggestions` accepts or rejects open suggestions by the IDs `read_doc` with
+  `threads: true` lists, many in one call.
 - **Change the smallest piece.** Keep the wording nobody asked to change, above all in a contract.
 - **New text follows the document**: its language, its style, its numbering. Where a list numbers the
   headings, a new heading gets its number where Google's tools allow it, and the result says when it has

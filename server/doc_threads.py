@@ -1,4 +1,4 @@
-"""Listing and commenting on Google Docs threads."""
+"""Listing Google Docs threads, commenting and settling suggestions."""
 import json
 from dataclasses import dataclass
 
@@ -243,3 +243,22 @@ def result(plan: ThreadPlan, replies: list, edits: list, receipt: dict) -> dict:
     return {"comments": comments, "replies": sum("reply" in reply for reply in replies),
             "resolved": sum(reply.get("action") == "resolve" for reply in replies),
             "reopened": sum(reply.get("action") == "reopen" for reply in replies), "edited": len(edits)}
+
+
+GIVE_IDS = f"Give 1 to {MOST} suggestion IDs in accept and reject together."
+NAMED_TWICE = "{id} is named twice."
+
+
+def plan_settling(accept: list[str], reject: list[str]) -> list[dict]:
+    """Each suggestion is named once, with all accepts before all rejects."""
+    if not 1 <= len(accept) + len(reject) <= MOST:
+        raise DocRefused(GIVE_IDS + NOTHING_SENT)
+    seen = set()
+    requests = []
+    for kind, ids in (("acceptSuggestion", accept), ("rejectSuggestion", reject)):
+        for name in ids:
+            if name in seen:
+                raise DocRefused(NAMED_TWICE.format(id=name) + NOTHING_SENT)
+            seen.add(name)
+            requests.append({kind: {"suggestionId": name}})
+    return requests

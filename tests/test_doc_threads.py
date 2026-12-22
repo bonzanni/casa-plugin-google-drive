@@ -243,3 +243,23 @@ def test_a_receipt_without_a_new_threads_id_is_no_receipt(thread):
     replies = [{"insertComment": {"commentThread": t}} for t in ({"commentId": "a"}, thread)]
     assert judge({"replies": [{"errors": [], "api_replies": replies}],
                   "writeControl": {"requiredRevisionId": "after"}}) == ""
+
+
+def test_accepts_come_before_rejects_each_in_the_order_given():
+    assert doc_threads.plan_settling(["s.4", "s.2"], ["s.3", "s.1"]) == [
+        {"acceptSuggestion": {"suggestionId": "s.4"}}, {"acceptSuggestion": {"suggestionId": "s.2"}},
+        {"rejectSuggestion": {"suggestionId": "s.3"}}, {"rejectSuggestion": {"suggestionId": "s.1"}}]
+
+
+@pytest.mark.parametrize("accept,reject", [(["s", "s"], []), ([], ["s", "s"]), (["s"], ["s"])])
+def test_an_id_named_twice_or_in_both_lists_is_refused(accept, reject):
+    with pytest.raises(doc_edits.DocRefused) as refused:
+        doc_threads.plan_settling(accept, reject)
+    assert str(refused.value) == "s is named twice. Nothing was sent."
+
+
+@pytest.mark.parametrize("accept,reject", [([], []), ([str(i) for i in range(50)], ["50"])])
+def test_no_id_and_fifty_one_ids_are_refused(accept, reject):
+    with pytest.raises(doc_edits.DocRefused) as refused:
+        doc_threads.plan_settling(accept, reject)
+    assert str(refused.value) == "Give 1 to 50 suggestion IDs in accept and reject together. Nothing was sent."
