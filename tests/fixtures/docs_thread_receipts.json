@@ -1,0 +1,170 @@
+{
+  "comments": {
+    "replies": [
+      {
+        "api_replies": [
+          {
+            "insertComment": {
+              "commentThread": {
+                "anchorId": "kix.ch0c13sgxbu0",
+                "commentId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+                "headPost": {
+                  "author": {
+                    "displayName": "Jo Example",
+                    "me": true,
+                    "user": "users/100"
+                  },
+                  "commentAction": "NO_COMMENT_ACTION_CHANGE",
+                  "content": "Note 1.",
+                  "createTime": "2026-12-22T11:38:56.167Z",
+                  "postId": "doco.rp9PoumzQDw2q3Kti1VgWw",
+                  "updateTime": "2026-12-22T11:38:56.167Z"
+                },
+                "plainTextQuote": "Line 1 has",
+                "status": "OPEN"
+              }
+            }
+          },
+          {
+            "insertComment": {
+              "commentThread": {
+                "anchorId": "kix.tg9uogrpu4n9",
+                "commentId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+                "headPost": {
+                  "author": {
+                    "displayName": "Jo Example",
+                    "me": true,
+                    "user": "users/100"
+                  },
+                  "commentAction": "NO_COMMENT_ACTION_CHANGE",
+                  "content": "Note 2.",
+                  "createTime": "2026-12-22T11:38:56.167Z",
+                  "postId": "doco.mHSAOefxFJ-Y4-Vd95A6Bw",
+                  "updateTime": "2026-12-22T11:38:56.167Z"
+                },
+                "plainTextQuote": "Line 2 has",
+                "status": "OPEN"
+              }
+            }
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs5_q3pWB1aHTrqHA_cjAJzLIOTV7-lnluosiufW_1kM-pwztDmSY3iNRjBhAlHJIrPldWdMxKO4zQSvuWWiuIXpHRRBx3jC4sEA3Wgdv"
+    }
+  },
+  "reply": {
+    "replies": [
+      {
+        "api_replies": [
+          {
+            "addCommentReply": {
+              "post": {
+                "author": {
+                  "displayName": "Jo Example",
+                  "me": true,
+                  "user": "users/100"
+                },
+                "commentAction": "NO_COMMENT_ACTION_CHANGE",
+                "content": "Probe reply one",
+                "createTime": "2026-12-22T10:31:13.716Z",
+                "postId": "doco.94_g5tPN_2Gw7W8YZBRz3w",
+                "updateTime": "2026-12-22T10:31:13.716Z"
+              }
+            }
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs5991uIDKfsOmx8siezgqyXnAcWiHpCYK6brAAa9MvHUfta26op-s2ZPDAY8bx2JvfCMfNSdFDhE_3lvQVJY9dCEij9bTmVTC5kXHc3J"
+    }
+  },
+  "resolve": {
+    "replies": [
+      {
+        "api_replies": [
+          {
+            "addCommentReply": {
+              "post": {
+                "author": {
+                  "displayName": "Jo Example",
+                  "me": true,
+                  "user": "users/100"
+                },
+                "commentAction": "RESOLVE",
+                "createTime": "2026-12-22T10:31:14.443Z",
+                "postId": "doco.abSfbJlGCHHquvjW6a4eWw",
+                "updateTime": "2026-12-22T10:31:14.443Z"
+              }
+            }
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs5-02SSeulEZlsiK6187WQli3pDUpPHJcRkGOUuy_SxnDfD_BvSfxJrmD2owSiMMPlvfjo4wbwqWpzsIiKMFe9mVClk-w4-hkjk4NaWu"
+    }
+  },
+  "edit": {
+    "replies": [
+      {
+        "api_replies": [
+          {}
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs5_aFWj5w2IvrfmhU_MJqVq3d01Kg2BFiVMtuCWlrO6pSS5K0qflI_E1oPxKM4FPS7-EV-XhGrzhTp3j1P3HtFY-55Bx-o5_ZPm8t7q1"
+    }
+  },
+  "settle": {
+    "replies": [
+      {
+        "api_replies": [
+          {},
+          {},
+          {}
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs58ilvfwiEyAL8tITd1F2hkeRbd8bmTGIBxpl6kEDzgkLwTGZSEknTRiLbIXm1F7CaFSus3EMyqU_JRsDxFmWBqrqaZz8EcWMyRBIeaC"
+    }
+  },
+  "suggest": {
+    "replies": [
+      {
+        "api_replies": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    ],
+    "writeControl": {
+      "requiredRevisionId": "AIABs58EFSCUCt_TlvS8o-JmGw4E1KoqN_xX76iyntA09xJkSUU-CbdDiaiX_wkev9mIWuV6MfEeCoZPSiIVyYlaEotqefngjySDLDqticzP"
+    }
+  }
+}

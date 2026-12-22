@@ -254,6 +254,13 @@ def test_a_suggested_write_is_the_same_requests_in_suggest_mode_tied_to_the_read
         docs_tools.LAST_PARAGRAPH_NOTE if tool == "add_to_doc" else ""))
 
 
+def test_a_suggested_write_is_done_on_googles_recorded_receipt(served, fakes):
+    set_answers(fakes, "update_doc", receipt=recorded("docs_thread_receipts.json")["suggest"])
+    got = json.loads(sdk("update_doc", dict(documentId=DOC_ID, requests=[INSERT] * 11, revision=REVISION,
+                                            suggest=True)))
+    assert got["status"] == "done" and got["suggested"] is True
+
+
 def test_the_suggestion_note_leads_and_a_plans_own_note_follows(served, fakes):
     paragraphs = [{"text": "Notices", "style": "heading 2"}, {"text": "Text.", "style": "body"}]
     plan = doc_edits.plan_paragraphs(doc_of(CLAUSES), paragraphs, after_text="Last para.")
@@ -613,6 +620,44 @@ def test_read_doc_lists_the_document_marked_and_answers_nobody(served, fakes):
     assert fakes["drive"].calls == [details_call(DOC_ID)] and fakes["sheets"].calls == []
 
 
+def with_threads():
+    answer = copy.deepcopy(READ)
+    answer["content"].update(recorded("docs_threads.json")["pending"])
+    return answer
+
+
+def test_read_doc_with_threads_asks_google_for_them_and_adds_them(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert fakes["docs"].calls == [("read_doc", {"documentId": DOC_ID, "commentsIncluded": True}, "none")]
+    assert len(got.pop("comments")) == 6 and len(got.pop("suggestions")) == 5 and got.pop("settled") == 0
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+
+
+def test_read_doc_without_threads_sends_and_gives_what_it_did_before(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
+    assert fakes["docs"].calls == [READ_CALL]
+    assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
+
+
+def test_a_later_part_has_no_threads_and_asks_for_none(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True, from_line=3, revision=REVISION)))
+    rest = doc_model.listing(doc_of(READ), from_line=3)
+    del rest["title"]
+    assert got == {"content_origin": server.THIRD_PARTY, **rest}
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_allow_reading_takes_threads_for_read_doc(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    arguments = dict(documentId=DOC_ID, threads=True)
+    got = json.loads(sdk("allow_reading", dict(tool="read_doc", arguments=arguments)))
+    assert fakes["docs"].calls == [("read_doc", {"documentId": DOC_ID, "commentsIncluded": True}, "once")]
+    assert len(got["comments"]) == 6 and len(got["suggestions"]) == 5 and got["settled"] == 0
+
+
 def test_read_doc_of_one_tab_with_styles(served, fakes):
     fakes["docs"].answers["read_doc"] = copy.deepcopy(TWO_TABS)
     document = TWO_TABS["content"]["documentId"]
@@ -723,7 +768,7 @@ def test_a_read_google_asks_about_is_relayed_then_allowed_once(served, fakes):
                                                               "Google asks first."), copy.deepcopy(READ)]
     relayed = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
     assert relayed == {"status": "needs_permission", "message": server.NEEDS_PERMISSION, "tool": "read_doc",
-                       "arguments": {"documentId": DOC_ID, "styles": False, "from_line": 0}}
+                       "arguments": {"documentId": DOC_ID, "styles": False, "from_line": 0, "threads": False}}
     assert fakes["docs"].calls == [READ_CALL] and fakes["drive"].calls == []
 
     got = json.loads(sdk("allow_reading", dict(tool=relayed["tool"], arguments=relayed["arguments"])))

@@ -19,6 +19,7 @@ from typing_extensions import NotRequired, TypedDict
 
 import doc_edits
 import doc_model
+import doc_threads
 import raw_edits
 from drive_shape import GOOGLE_DOC
 from google_args import ARGUMENTS as GOOGLE_ARGUMENTS
@@ -93,18 +94,24 @@ async def _details(documentId: str, *, confirm: str):
 
 
 async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False,
-                        from_line: Annotated[int, Field(ge=0)] = 0, revision: str | None = None, *,
-                        confirm: str) -> str:
+                        from_line: Annotated[int, Field(ge=0)] = 0, revision: str | None = None,
+                        threads: bool = False, *, confirm: str) -> str:
     """read_doc's call to Google and its listing, marked. A part after the first is refused unless the document is
     still at the revision of the first, which is not empty. The first part reads the file's details too: Drive's
     title, which Google's read can give as "Untitled" for a document just made, and whether it is a Word file. A later
     part has no title."""
-    doc = _doc(await _app._call("read_doc", {"documentId": documentId}, confirm=confirm, service="docs"))
+    arguments = {"documentId": documentId}
+    if threads and not from_line:
+        arguments["commentsIncluded"] = True
+    answer = await _app._call("read_doc", arguments, confirm=confirm, service="docs")
+    doc = _doc(answer)
     if from_line and (not doc.revision or revision != doc.revision):
         raise ValueError(CHANGED)
     result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
     if from_line:
         del result["title"]
+    elif threads:
+        result.update(doc_threads.listed(answer, doc))
     facts = None if from_line else await _details(documentId, confirm=confirm)
     if facts:
         result["title"] = facts.title
@@ -122,8 +129,20 @@ async def read_doc(
         from_line: Annotated[int, Field(ge=0, description=(
             "Where to read on, as more.from_line of the part before gave it; with its revision."))] = 0,
         revision: Annotated[str | None, Field(description=(
-            "With from_line: more.revision of the part before."))] = None) -> str:
-    """Read a Google Doc, or a Word file, as a listing: per tab its body, then its headers, footers and footnotes, one line per paragraph as start-end [kind] text, with Google's positions (UTF-16 code units, the end excluded) and kinds such as body, heading 2, bullet, numbered, or "heading 2, numbered" for a heading that a list numbers; table cells are labelled by row and column; tables, section breaks and a table of contents have lines of their own. Marks in ⟦ ⟧ stand for what is not text: an image with its ID, a chip, a footnote mark, a page break, and text in a suggestion somebody still has to accept or reject. Quote text from here for replace_in_doc and add_to_doc. The positions and the revision are for update_doc and hold for this revision only. A long document comes in parts: more says how to read on. If Google asks the user first, the result says how: allow_reading."""
+            "With from_line: more.revision of the part before."))] = None,
+        threads: Annotated[bool, Field(description=(
+            "true: also the comment threads and the open suggestions, with their IDs."))] = False) -> str:
+    ("Read a Google Doc, or a Word file, as a listing: per tab its body, then its headers, footers and footnotes,"
+     " one line per paragraph as start-end [kind] text, with Google's positions (UTF-16 code units, the end"
+     " excluded) and kinds such as body, heading 2, bullet, numbered, or \"heading 2, numbered\" for a heading that a"
+     " list numbers; table cells are labelled by row and column; tables, section breaks and a table of contents"
+     " have lines of their own. Marks in ⟦ ⟧ stand for what is not text: an image with its ID, a chip, a footnote"
+     " mark, a page break, and text in a suggestion somebody still has to accept or reject. Quote text from here"
+     " for replace_in_doc and add_to_doc. The positions and the revision are for update_doc and hold for this"
+     " revision only. A long document comes in parts: more says how to read on. With threads, the first part also"
+     " lists the whole document's comment threads and open suggestions with their IDs for comment_on_doc and"
+     " settle_doc_suggestions. An author name ending in the app's name marks a post made through this plugin. If"
+     " Google asks the user first, the result says how: allow_reading.")
     return await _app._read_or_relay("read_doc", _app._given(locals()))
 
 
