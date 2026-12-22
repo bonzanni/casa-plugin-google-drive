@@ -1,5 +1,5 @@
-"""Google Docs' five tools (Docs design 2 to 6a): read_doc, replace_in_doc, add_to_doc, add_image_to_doc behind the
-tap, and update_doc.
+"""Google Docs' seven tools (Docs design 2 to 6a): read_doc, replace_in_doc, add_to_doc, add_image_to_doc behind the
+tap, update_doc, comment_on_doc and settle_doc_suggestions.
 
 Google's Docs server is `fakes["docs"]`; Drive is `Drive` (tests/test_server_writes.py), which answers the details
 and the permissions by file ID, behind the real sign-in (`served`). What is checked is where a call leaves the plugin:
@@ -26,8 +26,8 @@ from docs_made import made, paragraph, tab, text
 from drive_shape import GOOGLE_DOC
 from helpers import run
 from outcomes import CHECK, NotConfirmed, NotDone
-from test_server_writes import (DOC, EVERYONE, NO_ANSWER, PERSON, SHARED_OUTSIDE, Drive, details_call, people_call,
-                                plain, recorded)
+from test_server_writes import (DOC, EVERYONE, MD, NO_ANSWER, PERSON, SHARED_OUTSIDE, Drive, asked, details_call,
+                                people_call, plain, recorded)
 
 READ = recorded("docs_read_footer_table.json")          # "stage3-plan", revision rev-1, one tab
 WORD = recorded("docs_read_word.json")                  # a Word file read_doc reads
@@ -450,6 +450,16 @@ NOT_APPROVED = {
     "in the bin": ({"trashed": True}, {}, server.IN_THE_BIN.format(nothing="nothing was added")),
     "an empty title on the card": ({}, {"current_title": ""},
                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    # The title is compared exactly: another case, a space more or an extension is another title.
+    "the title in another case": ({}, {"current_title": TITLE.upper()},
+                                  server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    "the title with a space more": ({}, {"current_title": TITLE + " "},
+                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    "the title with an extension": ({}, {"current_title": TITLE + ".docx"},
+                                    server.TITLE_CHANGED.format(title=TITLE, nothing="nothing was added")),
+    # The bin is looked at before the title.
+    "in the bin, renamed since": ({"trashed": True, "title": "Old"}, {},
+                                  server.IN_THE_BIN.format(nothing="nothing was added")),
 }
 
 
@@ -460,6 +470,28 @@ def test_an_image_for_a_document_that_is_not_the_one_approved_is_not_sent(served
     fakes["drive"].files[DOC_ID].update(now)
     set_answers(fakes, case)
     assert sdk_error("add_image_to_doc", {**CASES[case][1], **changed}) == f"Not done: {said}"
+    assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
+
+
+# The details read the title check needs, failing: (what Google's client gives, the text after "Not done: ").
+FAILED_DETAILS = {
+    "Google did not answer": (lambda: GoogleUnavailable("Google did not answer."), "Google did not answer."),
+    "Google asks first": (asked, "Google asks first."),
+    "an answer that is not data": (lambda: {"text": "not data"}, server.UNREADABLE.format(tool=MD)),
+    "the read breaks": (lambda: RuntimeError("broken"), "broken"),
+    "no sign-in": (lambda: GoogleSignInNeeded("Sign in again."), "Sign in again."),
+    "details of another file of that title": (lambda: plain(DOC, id=WORD_ID, title=TITLE),
+                                              server.WRONG_FILE.format(fileId=DOC_ID)),
+}
+
+
+@pytest.mark.parametrize("case", IMAGES)
+@pytest.mark.parametrize("failure", list(FAILED_DETAILS))
+def test_an_image_whose_document_details_cannot_be_read_is_not_sent(served, fakes, case, failure):
+    fails, words = FAILED_DETAILS[failure]
+    fakes["drive"].files[DOC_ID] = fails()
+    set_answers(fakes, case)
+    assert sdk_error("add_image_to_doc", CASES[case][1]) == f"Not done: {words}"
     assert update_doc_calls(fakes) == [] and fakes["drive"].calls == [details_call(DOC_ID)]
 
 
