@@ -272,7 +272,7 @@ def test_the_skill_and_the_readme_say_that_googles_text_of_an_uploaded_file_come
     assert "that is not one of Google's own kinds" in late and "in the first part of a Word file's listing" in late
     assert "The note is a help, not a guarantee" in late and "a read without it can still be late" in late
     assert "read without `includeComments`" in late and "does not wait and read again" in late
-    assert "within their size limits" in late
+    assert "within their size limits" in late and "`textFormattingNotSupported`, not seen in a measurement" in late
     assert "how long Google can take to make its text of a changed file" in unmeasured.split("## ")[0]
     skill = " ".join(SKILL.read_text().split())
     told = skill.split("- **A file just uploaded or replaced.**")[1].split(" - **")[0]

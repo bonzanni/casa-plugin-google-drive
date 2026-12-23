@@ -722,6 +722,8 @@ def test_the_sentences_about_googles_late_text():
         " its size limit.")
     assert server.NO_TEXT == ("Google gave no text for this file: it holds none that Google can read, or Google has"
                               " not read it yet. download_file gets the file itself, within its size limit.")
+    assert server.NOT_SUPPORTED == ("Google says it makes no text of this file (textFormattingNotSupported)."
+                                    " download_file gets the file itself, within its size limit.")
     assert server.LAG_MINUTES == 10
 
 
@@ -764,6 +766,26 @@ def test_a_pdf_without_text_keeps_the_note_on_its_80_pages(served, fake, at_now,
     fake.answers[RFC] = {**RENDERED_PDF, "fileContent": ""}
     note = result_of("read_file_content", fileId=PDF["id"])["note"]
     assert note == getattr(server, first[0]).format(ago=first[1]) + " " + server.PDF_LIMIT
+
+
+@pytest.mark.parametrize("seconds_ago", [4, 86_400], ids=["just changed", "old"])
+@pytest.mark.parametrize("text", ["", "words all the same"])
+def test_a_file_google_says_it_makes_no_text_of_is_not_called_late(served, fake, at_now, seconds_ago, text):
+    """Google's own reason stands: the file is not waited for, whenever it changed."""
+    meta = changed(WORD_META, seconds_ago, mimeType="image/heic")
+    rendered = {"fileContent": text, "textFormattingNotSupported": True, "title": "Photo.heic"}
+    fake.answers[MD] = meta
+    fake.answers[RFC] = copy.deepcopy(rendered)
+    got = result_of("read_file_content", fileId=meta["id"])
+    assert got == {"content_origin": server.THIRD_PARTY, **rendered, "note": server.NOT_SUPPORTED,
+                   "replaceable": NoToken.RENDERING.value}
+
+
+def test_googles_flag_set_to_false_changes_nothing(served, fake, at_now):
+    fake.answers[MD] = changed(WORD_META, 4)
+    fake.answers[RFC] = {**RENDERED_WORD, "fileContent": "", "textFormattingNotSupported": False}
+    note = result_of("read_file_content", fileId=PDF["id"])["note"]
+    assert note == server.NOT_READ_YET.format(ago="4 seconds")
 
 
 def test_the_files_age_is_its_age_when_google_is_asked(served, fake, monkeypatch):

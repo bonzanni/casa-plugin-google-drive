@@ -449,6 +449,9 @@ NOT_READ_YET = ("Google gave no text. This file was changed {ago} before this re
                 " likely not read this version yet: read again later." + BYTES_NOW)
 NO_TEXT = ("Google gave no text for this file: it holds none that Google can read, or Google has not read it yet."
            " download_file gets the file itself, within its size limit.")
+# Google's own flag on a read (its schema: "If true, fileContent will be empty"); never seen in a measurement.
+NOT_SUPPORTED = ("Google says it makes no text of this file (textFormattingNotSupported). download_file gets the file"
+                 " itself, within its size limit.")
 OFFSET_WITH_COMMENTS = ("offset and find work on a text file's own text, and includeComments gives Google's"
                         " rendering instead, so nothing was read. Ask without includeComments, or without them.")
 OFFSET_NOT_TEXT = ("This file is {mime_type}: offset and find are only for a text file (text/*, JSON), so nothing was"
@@ -555,7 +558,9 @@ async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken,
     result = await _read("read_file_content", arguments, confirm=confirm)
     no_text = _is_uploaded(facts) and "fileContent" in result and not str(result["fileContent"] or "").strip()
     notes = []
-    if no_text:
+    if _is_uploaded(facts) and result.get("textFormattingNotSupported") is True:
+        notes.append(NOT_SUPPORTED)             # Google's reason comes before any guess about lateness
+    elif no_text:
         notes.append(NOT_READ_YET.format(ago=ago) if ago else NO_TEXT)
     elif ago:
         notes.append(JUST_CHANGED.format(ago=ago))
