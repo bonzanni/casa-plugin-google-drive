@@ -8,6 +8,7 @@ import os
 import secrets
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Callable, Literal, NamedTuple
@@ -432,6 +433,25 @@ SHEET_SAMPLE = "This is a description of the spreadsheet with a sample of its da
 TEXT_TOO_LARGE = "This text file is {size} bytes, more than a tool call can download (Google's limit is about 10 MB)."
 BY_DOWNLOAD = " download_file gets it whole."
 BY_LINK = " Its link: {link}"
+# Google makes the text it gives for an uploaded file (Word, Excel, PDF) some time after the file's bytes change,
+# and until then answers as if nothing were pending: no text after an upload, the text of the version before after a
+# replacement, with no sign of either. Measured on 2026-12-23 on a personal account (issue #33): 2 to 21 seconds for
+# files of 1 to 170 KB, over 11 seconds for small files in another run the same day; a Google Doc and a Google Sheet
+# showed a change in the first read after it. How long it can take is not known, so the plugin does not wait: a
+# rendering of an uploaded file changed less than LAG_MINUTES ago says so, and one without text says that.
+LAG_MINUTES = 10
+_LATE = ("Google makes its text of an uploaded file some time after a change (seconds when measured; how long it can"
+         " take is not known)")
+BYTES_NOW = " download_file gets the file's bytes as they are now, within its size limit."
+JUST_CHANGED = ("This file was changed {ago} before this read. " + _LATE + " and gives the text of the version before"
+                " until then, so this may not be the file as it is now." + BYTES_NOW)
+NOT_READ_YET = ("Google gave no text. This file was changed {ago} before this read. " + _LATE + ", so it has most"
+                " likely not read this version yet: read again later." + BYTES_NOW)
+NO_TEXT = ("Google gave no text for this file: it holds none that Google can read, or Google has not read it yet."
+           " download_file gets the file itself, within its size limit.")
+# Google's own flag on a read (its schema: "If true, fileContent will be empty"); never seen in a measurement.
+NOT_SUPPORTED = ("Google says it makes no text of this file (textFormattingNotSupported). download_file gets the file"
+                 " itself, within its size limit.")
 OFFSET_WITH_COMMENTS = ("offset and find work on a text file's own text, and includeComments gives Google's"
                         " rendering instead, so nothing was read. Ask without includeComments, or without them.")
 OFFSET_NOT_TEXT = ("This file is {mime_type}: offset and find are only for a text file (text/*, JSON), so nothing was"
@@ -502,14 +522,55 @@ async def _read_content(fileId: str, includeComments: bool = False, offset: Offs
                                why_not=why_not, again=again)
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _is_uploaded(facts: FileFacts) -> bool:
+    """Whether a file is known not to be one of Google's own kinds, however its type is spelled (MIME types are
+    case-insensitive): a file whose kind Google did not give gets no note about uploaded files."""
+    kind = facts.mime_type.strip().lower() if isinstance(facts.mime_type, str) else ""
+    return bool(kind) and not drive_shape.is_google_file(kind)
+
+
+def _changed_ago(facts: FileFacts) -> str | None:
+    """How long before now an uploaded file was changed, in words, when that is less than LAG_MINUTES; None for one
+    of Google's own kinds, which show a change at once, and for a time that cannot be read. Drive's time and the
+    plugin's clock: a time a little ahead of the clock counts as now."""
+    if not _is_uploaded(facts):
+        return None
+    try:
+        seconds = (_now() - datetime.fromisoformat(facts.modified)).total_seconds()
+    except (TypeError, ValueError):             # no time, not a time, or one without a zone
+        return None
+    if abs(seconds) >= LAG_MINUTES * 60:
+        return None
+    seconds = max(0, round(seconds))
+    if seconds >= 120:
+        return f"{seconds // 60} minutes"
+    return f"{seconds} second{'' if seconds == 1 else 's'}"
+
+
 async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:
-    """Google's read_file_content, marked, saying what it is."""
+    """Google's read_file_content, marked, saying what it is, and for an uploaded file when Google's text may be of
+    the version before or is missing. The file's age is its age when Google is asked."""
     arguments = {"fileId": facts.id, **({"includeComments": True} if include_comments else {})}
+    ago = _changed_ago(facts)
     result = await _read("read_file_content", arguments, confirm=confirm)
+    no_text = _is_uploaded(facts) and "fileContent" in result and not str(result["fileContent"] or "").strip()
+    notes = []
+    if _is_uploaded(facts) and result.get("textFormattingNotSupported") is True:
+        notes.append(NOT_SUPPORTED)             # Google's reason comes before any guess about lateness
+    elif no_text:
+        notes.append(NOT_READ_YET.format(ago=ago) if ago else NO_TEXT)
+    elif ago:
+        notes.append(JUST_CHANGED.format(ago=ago))
     if facts.mime_type == "application/pdf":
-        result["note"] = PDF_LIMIT
+        notes.append(PDF_LIMIT)
     elif facts.mime_type == GOOGLE_SHEET:
-        result["note"] = SHEET_SAMPLE
+        notes.append(SHEET_SAMPLE)
+    if notes:
+        result["note"] = " ".join(notes)
     return content.result_with_token(result, etag=None, why_not=why_not)
 
 

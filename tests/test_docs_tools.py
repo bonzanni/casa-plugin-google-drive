@@ -10,6 +10,7 @@ sends are its plan's (`doc_edits`, tested on its own), made from the same read.
 import copy
 import inspect
 import json
+from datetime import datetime, timezone
 
 import anyio
 import pytest
@@ -788,6 +789,32 @@ def test_a_word_file_is_read_and_said_not_to_be_editable_here(served, fakes):
     assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(WORD)),
                    "note": "This is a Word file: it can be read here but not edited in place."}
     assert fakes["drive"].calls == [details_call(WORD_ID)]
+
+
+def test_a_word_file_just_changed_says_googles_reading_may_be_of_the_version_before(served, fakes, monkeypatch):
+    monkeypatch.setattr(server, "_now", lambda: datetime(2026, 12, 23, 9, 14, 12, 600_000, tzinfo=timezone.utc))
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID]["modifiedTime"] = "2026-12-23T09:14:12.000Z"
+    note = json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["note"]
+    assert note == ("This is a Word file: it can be read here but not edited in place. It was changed 1 second before"
+                    " this read, and Google's reading of a Word file gave the version before in the first seconds after"
+                    " a change when measured, so this may still be the version before. download_file gets the file's"
+                    " bytes as they are now, within its size limit.")
+
+
+@pytest.mark.parametrize("kind", [None, "", "Application/VND.Google-Apps.Document"])
+def test_a_file_whose_kind_google_does_not_give_is_listed_as_before(served, fakes, monkeypatch, kind):
+    monkeypatch.setattr(server, "_now", lambda: datetime(2026, 12, 23, 9, 14, 12, tzinfo=timezone.utc))
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID].update(mimeType=kind, modifiedTime="2026-12-23T09:14:11.000Z")
+    assert json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["note"] == docs_tools.WORD_FILE
+
+
+def test_a_google_doc_just_changed_has_no_such_note(served, fakes, monkeypatch):
+    monkeypatch.setattr(server, "_now", lambda: datetime(2026, 12, 23, 9, 14, 12, tzinfo=timezone.utc))
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
+    fakes["drive"].files[DOC_ID]["modifiedTime"] = "2026-12-23T09:14:11.000Z"
+    assert "note" not in json.loads(sdk("read_doc", dict(documentId=DOC_ID)))
 
 
 def test_a_long_document_comes_in_parts_of_one_revision(served, fakes, monkeypatch):
