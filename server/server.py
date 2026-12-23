@@ -527,9 +527,10 @@ def _now() -> datetime:
 
 
 def _is_uploaded(facts: FileFacts) -> bool:
-    """Whether a file is known not to be one of Google's own kinds: a file whose kind Google did not give gets no
-    note about uploaded files."""
-    return isinstance(facts.mime_type, str) and not drive_shape.is_google_file(facts.mime_type)
+    """Whether a file is known not to be one of Google's own kinds, however its type is spelled (MIME types are
+    case-insensitive): a file whose kind Google did not give gets no note about uploaded files."""
+    kind = facts.mime_type.strip().lower() if isinstance(facts.mime_type, str) else ""
+    return bool(kind) and not drive_shape.is_google_file(kind)
 
 
 def _changed_ago(facts: FileFacts) -> str | None:
