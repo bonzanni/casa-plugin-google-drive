@@ -442,12 +442,13 @@ BY_LINK = " Its link: {link}"
 LAG_MINUTES = 10
 _LATE = ("Google makes its text of an uploaded file some time after a change (seconds when measured; how long it can"
          " take is not known)")
+BYTES_NOW = " download_file gets the file's bytes as they are now, within its size limit."
 JUST_CHANGED = ("This file was changed {ago} before this read. " + _LATE + " and gives the text of the version before"
-                " until then, so this may not be the file as it is now. download_file gets the file as it is now.")
+                " until then, so this may not be the file as it is now." + BYTES_NOW)
 NOT_READ_YET = ("Google gave no text. This file was changed {ago} before this read. " + _LATE + ", so it has most"
-                " likely not read this version yet: read again later. download_file gets the file as it is now.")
+                " likely not read this version yet: read again later." + BYTES_NOW)
 NO_TEXT = ("Google gave no text for this file: it holds none that Google can read, or Google has not read it yet."
-           " download_file gets the file itself.")
+           " download_file gets the file itself, within its size limit.")
 OFFSET_WITH_COMMENTS = ("offset and find work on a text file's own text, and includeComments gives Google's"
                         " rendering instead, so nothing was read. Ask without includeComments, or without them.")
 OFFSET_NOT_TEXT = ("This file is {mime_type}: offset and find are only for a text file (text/*, JSON), so nothing was"

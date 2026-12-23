@@ -40,7 +40,7 @@ WORD_FILE = "This is a Word file: it can be read here but not edited in place."
 # the first part carries this.
 WORD_JUST_CHANGED = (" It was changed {ago} before this read, and Google's reading of a Word file gave the version before"
                      " in the first seconds after a change when measured, so this may still be the version before."
-                     " download_file gets the file as it is now.")
+                     " download_file gets the file's bytes as they are now, within its size limit.")
 REPLACES_ALONE = ("Give replaces without after_text, before_text, at_end, at_index, segment, width and height: a"
                   " replaced image keeps its place and its size.")
 REVISION_WITH_INDEX = "Give revision with at_index: the revision of the read_doc the position comes from."

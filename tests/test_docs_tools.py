@@ -798,8 +798,8 @@ def test_a_word_file_just_changed_says_googles_reading_may_be_of_the_version_bef
     note = json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["note"]
     assert note == ("This is a Word file: it can be read here but not edited in place. It was changed 1 second before"
                     " this read, and Google's reading of a Word file gave the version before in the first seconds after"
-                    " a change when measured, so this may still be the version before. download_file gets the file as"
-                    " it is now.")
+                    " a change when measured, so this may still be the version before. download_file gets the file's"
+                    " bytes as they are now, within its size limit.")
 
 
 def test_a_google_doc_just_changed_has_no_such_note(served, fakes, monkeypatch):

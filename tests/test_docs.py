@@ -263,23 +263,27 @@ def test_the_readme_names_googles_daily_request_limit():
 
 
 def test_the_skill_and_the_readme_say_that_googles_text_of_an_uploaded_file_comes_late():
-    """Issue #33: what the skill and the README say the results tell is what they tell."""
+    """Issue #33: what the skill and the README say the results tell is what they tell, and no more."""
     readme = " ".join(README.read_text().split())
     limits, unmeasured = readme.split("## Measured limits")[1].split("**Not measured**")
     late = limits.split("- **Google's text of an uploaded file comes late.**")[1].split(" - **")[0]
-    assert f"less than {server.LAG_MINUTES} minutes before the read" in late and "does not wait and read again" in late
+    assert f"is less than {server.LAG_MINUTES} minutes before the read" in late
     assert "the text may be of the version before" in late and "has most likely not read this version yet" in late
     assert "that is not one of Google's own kinds" in late and "in the first part of a Word file's listing" in late
-    assert "when Drive gives the file's details" in late and "A text file's own text is read from its bytes" in late
+    assert "The note is a help, not a guarantee" in late and "a read without it can still be late" in late
+    assert "read without `includeComments`" in late and "does not wait and read again" in late
+    assert "within their size limits" in late
     assert "how long Google can take to make its text of a changed file" in unmeasured.split("## ")[0]
     skill = " ".join(SKILL.read_text().split())
     told = skill.split("- **A file just uploaded or replaced.**")[1].split(" - **")[0]
     assert f"changed in the last {server.LAG_MINUTES} minutes" in told and "`get_file_checksums`" in told
-    assert "neither a text file nor one of Google's own kinds" in told and "a later read may have" in told
-    assert "how long it can take is not known" in told and "in its first part, when Drive gives" in told
+    assert "when they are UTF-8 and you do not ask for comments" in told and "a later read may have" in told
+    assert "how long it can take is not known" in told and "a read without the note is no proof either" in told
+    assert "Measured with Word, Excel and PDF files" in told and "(within their size limits)" in told
     for sentence in (server.JUST_CHANGED, server.NOT_READ_YET):
         assert "(seconds when measured; how long it can take is not known)" in sentence
-        assert sentence.endswith("download_file gets the file as it is now.")
+    for sentence in (server.JUST_CHANGED, server.NOT_READ_YET, docs_tools.WORD_JUST_CHANGED):
+        assert sentence.endswith(server.BYTES_NOW) and server.BYTES_NOW.endswith("within its size limit.")
     assert "the text of the version before" in server.JUST_CHANGED
     assert "most likely not read this version yet" in server.NOT_READ_YET
     assert "may still be the version before" in docs_tools.WORD_JUST_CHANGED

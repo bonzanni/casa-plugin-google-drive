@@ -63,16 +63,17 @@ said about the connection. An update does not by itself end a sign-in.
   copy: `download_file`, then `create_file` with the `handoff_path` and `convertToGoogleType` (`became`
   says what it turned into). A Google copy of a Word file is a Google Doc, and of an Excel file a Google
   Sheet; either you can then edit. Say which of the two you did.
-- **A file just uploaded or replaced.** For a Word, Excel or PDF file, and any other file that is
-  neither a text file nor one of Google's own kinds, `read_file_content` gives the text Google has
-  made of it, and Google makes that text some time after a change without saying that it is still to
-  come: seconds when measured, more for the larger files, and how long it can take is not known. Until
-  then the read has no text after an upload, and the text of the version before after a replacement;
-  `read_doc` on a Word file gave the version before too. The result says so when the file changed in
-  the last 10 minutes (`read_doc` in its first part, when Drive gives the file's details). Do not
-  take such a read as proof that an upload failed, or of what the file holds now: the result of the
-  upload says what was written, `get_file_checksums` and `download_file` take the file as it is, and
-  a later read may have Google's text. A text file is read from its own bytes. A Google Doc and a
+- **A file just uploaded or replaced.** `read_file_content` gives a text file's own bytes as text
+  (when they are UTF-8 and you do not ask for comments); for any other uploaded file it gives the text
+  Google has made of the file. Google makes that text some time after a change and does not say that
+  it is still to come. Measured with Word, Excel and PDF files: seconds, more for the larger files,
+  and how long it can take is not known. Until then the read has no text after an upload, and the text
+  of the version before after a replacement; `read_doc` on a Word file gave the version before too.
+  A note in the result says so when the plugin can tell that the file changed in the last 10 minutes
+  (`read_doc` in its first part), and a read without the note is no proof either. So do not take a
+  read soon after a change as proof that an upload failed, or of what the file holds now: the result
+  of the upload says what was written, `get_file_checksums` and `download_file` take the file's bytes
+  as they are (within their size limits), and a later read may have Google's text. A Google Doc and a
   Google Sheet showed a change in the first read after it.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.

@@ -713,13 +713,15 @@ def test_the_sentences_about_googles_late_text():
     assert server.JUST_CHANGED == (
         "This file was changed {ago} before this read. Google makes its text of an uploaded file some time after a"
         " change (seconds when measured; how long it can take is not known) and gives the text of the version before"
-        " until then, so this may not be the file as it is now. download_file gets the file as it is now.")
+        " until then, so this may not be the file as it is now. download_file gets the file's bytes as they are now,"
+        " within its size limit.")
     assert server.NOT_READ_YET == (
         "Google gave no text. This file was changed {ago} before this read. Google makes its text of an uploaded file"
         " some time after a change (seconds when measured; how long it can take is not known), so it has most likely"
-        " not read this version yet: read again later. download_file gets the file as it is now.")
+        " not read this version yet: read again later. download_file gets the file's bytes as they are now, within"
+        " its size limit.")
     assert server.NO_TEXT == ("Google gave no text for this file: it holds none that Google can read, or Google has"
-                              " not read it yet. download_file gets the file itself.")
+                              " not read it yet. download_file gets the file itself, within its size limit.")
     assert server.LAG_MINUTES == 10
 
 
@@ -820,14 +822,23 @@ def test_the_clock_is_the_systems_in_utc():
     assert now.tzinfo is timezone.utc and abs((datetime.now(timezone.utc) - now).total_seconds()) < 5
 
 
-@pytest.mark.parametrize("how", ["comments asked for", "text that is not UTF-8"])
-def test_every_way_to_a_rendering_of_an_uploaded_file_carries_the_note(served, fake, at_now, how):
-    fake.answers[MD] = changed(TEXT, 30, **({"fileSize": "3"} if how.startswith("text") else {}))
+def test_comments_asked_of_a_text_file_just_changed_carry_the_note(served, fake, at_now):
+    """With comments the text is Google's, not the file's bytes, so it can be late."""
+    fake.answers[MD] = changed(TEXT, 30)
+    fake.answers[DL] = bytes_of(NOTES)              # never asked for
+    fake.answers[RFC] = copy.deepcopy(RENDERED_TEXT)
+    got = result_of("read_file_content", fileId=TEXT["id"], includeComments=True)
+    assert got["note"] == server.JUST_CHANGED.format(ago="30 seconds")
+    assert fake.calls == [details_call(TEXT), rendering_call(TEXT, includeComments=True)]
+
+
+def test_text_that_is_not_utf8_and_just_changed_carries_the_note(served, fake, at_now):
+    fake.answers[MD] = changed(TEXT, 30, fileSize="3")
     fake.answers[DL] = bytes_of(b"\xff\xfe\x00")
     fake.answers[RFC] = copy.deepcopy(RENDERED_TEXT)
-    arguments = {"includeComments": True} if how.startswith("comments") else {}
-    got = result_of("read_file_content", fileId=TEXT["id"], **arguments)
-    assert got["note"] == server.JUST_CHANGED.format(ago="30 seconds")
+    got = result_of("read_file_content", fileId=TEXT["id"])
+    assert got["note"] == server.JUST_CHANGED.format(ago="30 seconds") and got["replaceable"] == NoToken.NOT_UTF8.value
+    assert fake.calls == [details_call(TEXT), bytes_call(TEXT), rendering_call(TEXT)]
 
 
 # ── A text file too large for a tool call ──────────────────────────────────────────────────────
