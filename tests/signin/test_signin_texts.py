@@ -22,6 +22,7 @@ RUNTIME = {
     "mcp_dead": {"detail"},
     "mcp_client": {"detail"},
     "mcp_refresh_later": {"detail"},
+    "mcp_quota_said": {"detail"},
     "mcp_no_answer": {"detail"},
     "mcp_unavailable": {"status"},
     "mcp_tool_refused": {"tool", "status", "detail"},

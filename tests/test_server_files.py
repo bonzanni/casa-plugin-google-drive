@@ -34,6 +34,7 @@ import file_bytes
 import server
 from cli_builds import NO_PLATFORM, NO_START
 from content import WHOLE_TEXT_LIMIT, NoToken
+from drive_config import CONFIG
 from drive_shape import METADATA_ARGS
 from file_bytes import FALLBACK_NOTE, TOOL_CALL_TEXT_DOWNLOAD_LIMIT, TOOL_CALL_UPLOAD_LIMIT, DownloadFailed
 from helpers import ASKED, run, without_help
@@ -789,6 +790,24 @@ def test_three_files_in_a_row_that_could_not_be_read_stop_the_run(served, fake, 
     assert got == {"content_origin": server.THIRD_PARTY, "checked": 0, "stopped": True, "more": FAILING,
                    "files": failed + [{"fileId": name, "status": "not attempted"} for name in "de"]}
     assert len(fake.calls) == 3
+
+
+# What Google's Drive server said on 2026-12-23 once the Cloud project's 5,000 requests of the day were used (its
+# number replaced).
+DAILY_LIMIT = ("Quota exceeded for quota metric 'Daily Free Requests' and limit 'Requests per day' of service "
+               "'drivemcp.googleapis.com' for consumer 'project_number:1234567890'.")
+
+
+def test_a_request_limit_refusal_reaches_the_agent_with_googles_words_and_how_the_limits_differ(served, fake):
+    """Nothing but Google's words says whether it is the limit of a minute or of a day, and an agent that takes
+    the daily one for a short one waits and tries again to no end (#31)."""
+    whole = CONFIG.texts.mcp_quota_said.format(detail=DAILY_LIMIT)
+    fake.answers[MD] = GoogleQuotaExceeded(whole)
+    assert refusal("get_file_metadata", fileId="a") == whole
+    assert whole.endswith(DAILY_LIMIT) and "A limit per day lifts at midnight Pacific Time" in whole
+    assert "no try before then can work" in whole and "Try again later" not in whole
+    got = result_of("get_file_checksums", fileIds=["a"])
+    assert got["files"] == [{"fileId": "a", "status": "unavailable", "message": whole}]
 
 
 def test_three_failures_at_the_end_of_the_list_stop_nothing(served, fake):
