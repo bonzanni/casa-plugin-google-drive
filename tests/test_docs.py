@@ -249,6 +249,18 @@ def test_the_skill_and_the_readme_tell_docs_as_they_are():
     assert "on a private document nobody is asked" in deleting and "otherwise nobody is asked" not in docs
 
 
+def test_the_readme_names_googles_daily_request_limit():
+    readme = " ".join(README.read_text().split())
+    limits, unmeasured = readme.split("## Measured limits")[1].split("**Not measured**")
+    assert "**Google's request limits**" in limits and "5,000 requests a day" in limits
+    assert "midnight Pacific Time" in limits and "the plugin does not wait and try again" in limits
+    assert "Google's limit per minute" in unmeasured.split("## ")[0]
+    # What the README says the refusal tells is what it tells.
+    for text in (CONFIG.texts.mcp_quota, CONFIG.texts.mcp_quota_said):
+        assert "A limit per minute lifts within a minute." in text
+        assert "A limit per day lifts at midnight Pacific Time" in text
+
+
 def test_the_chain_to_a_signed_pdf_stands_once():
     """From a Doc to a signed PDF filed in Drive: one chain in the skill, every step of it named once."""
     skill = SKILL.read_text()
