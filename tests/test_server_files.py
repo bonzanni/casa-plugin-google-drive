@@ -18,6 +18,7 @@ import socketserver
 import tempfile
 import threading
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import anyio
@@ -688,6 +689,114 @@ def test_text_that_is_not_utf8_is_googles_rendering(served, fake):
     got = result_of("read_file_content", fileId=TEXT["id"])
     assert got == {"content_origin": server.THIRD_PARTY, **RENDERED_TEXT, "replaceable": NoToken.NOT_UTF8.value}
     assert fake.calls == [details_call(TEXT), bytes_call(TEXT), rendering_call(TEXT)]
+
+
+# ── Google's text of an uploaded file follows a change late (issue #33) ───────────────────────
+
+NOW = datetime(2026, 12, 23, 9, 9, 40, tzinfo=timezone.utc)
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+RENDERED_WORD = recorded("read_file_content_docx.json")
+
+
+def changed(meta: dict, seconds_ago: float, **more) -> dict:
+    """`meta` as Google would give it for a file changed `seconds_ago` before NOW."""
+    at = (NOW - timedelta(seconds=seconds_ago)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return {**meta, "modifiedTime": at, **more}
+
+
+@pytest.fixture
+def at_now(monkeypatch):
+    monkeypatch.setattr(server, "_now", lambda: NOW)
+
+
+def test_the_sentences_about_googles_late_text():
+    assert server.JUST_CHANGED == (
+        "This file was changed {ago} before this read. Google makes its text of an uploaded file some seconds after a"
+        " change, longer for a larger file, and gives the text of the version before until then, so this may not be"
+        " the file as it is now. download_file gets the file as it is now.")
+    assert server.NOT_READ_YET == (
+        "Google gave no text. This file was changed {ago} before this read. Google makes its text of an uploaded file"
+        " some seconds after a change, longer for a larger file, so it has most likely not read this version yet: read"
+        " again a little later. download_file gets the file as it is now.")
+    assert server.NO_TEXT == ("Google gave no text for this file: it holds none that Google can read, or Google has"
+                              " not read it yet. download_file gets the file itself.")
+    assert server.LAG_MINUTES == 10
+
+
+WORD_META = {**PDF, "mimeType": DOCX, "title": "Letter.docx"}
+NO_WORDS = {**RENDERED_WORD, "fileContent": ""}
+
+
+@pytest.mark.parametrize("meta, rendered, note", [
+    (changed(WORD_META, 12), RENDERED_WORD, ("JUST_CHANGED", "12 seconds")),
+    (changed(WORD_META, 12), NO_WORDS, ("NOT_READ_YET", "12 seconds")),
+    (changed(WORD_META, 12), {**RENDERED_WORD, "fileContent": " \n\t"}, ("NOT_READ_YET", "12 seconds")),
+    (changed(WORD_META, 86_400), NO_WORDS, ("NO_TEXT", "")),
+    (changed(WORD_META, 86_400), RENDERED_WORD, None),
+    (changed(WORD_META, 86_400), {"title": "Letter.docx"}, None),         # no fileContent at all: nothing is claimed
+    (changed(PDF, 12), {**RENDERED_PDF, "fileContent": ""}, ("NOT_READ_YET", "12 seconds")),
+    (changed(DOC, 5), RENDERED_DOC, None),
+    (changed(DOC, 5), {**RENDERED_DOC, "fileContent": ""}, None),         # an empty Google Doc is empty
+], ids=["Word just changed", "Word just changed, no text", "Word just changed, blanks only", "old Word, no text",
+        "old Word", "old Word, no fileContent", "PDF just changed, no text", "Doc just changed",
+        "Doc just changed, empty"])
+def test_a_rendering_of_an_uploaded_file_says_when_googles_text_may_be_late_or_is_missing(served, fake, at_now, meta,
+                                                                                          rendered, note):
+    fake.answers[MD] = meta
+    fake.answers[RFC] = copy.deepcopy(rendered)
+    got = result_of("read_file_content", fileId=meta["id"])
+    said = {"note": getattr(server, note[0]).format(ago=note[1])} if note else {}
+    assert got == {"content_origin": server.THIRD_PARTY, **rendered, **said, "replaceable": NoToken.RENDERING.value}
+    assert fake.calls == [details_call(meta), rendering_call(meta)]
+
+
+def test_a_pdf_just_changed_says_so_before_its_80_pages(served, fake, at_now):
+    fake.answers[MD] = changed(PDF, 200)
+    fake.answers[RFC] = copy.deepcopy(RENDERED_PDF)
+    note = result_of("read_file_content", fileId=PDF["id"])["note"]
+    assert note == server.JUST_CHANGED.format(ago="3 minutes") + " " + server.PDF_LIMIT
+
+
+def test_a_google_sheet_just_changed_keeps_its_own_note_alone(served, fake, at_now):
+    fake.answers[MD] = changed(SHEET, 5)
+    fake.answers[RFC] = copy.deepcopy(RENDERED_SHEET)
+    assert result_of("read_file_content", fileId=SHEET["id"])["note"] == server.SHEET_SAMPLE
+
+
+@pytest.mark.parametrize("seconds_ago, ago", [
+    (0, "0 seconds"), (1, "1 second"), (1.4, "1 second"), (119, "119 seconds"), (120, "2 minutes"), (599, "9 minutes"),
+    (600, None), (3_600, None),
+    (-5, "0 seconds"),          # the plugin's clock a little behind Google's
+    (-600, None),               # a time far ahead says nothing about a change just made
+])
+def test_how_long_ago_counts_as_just_changed(served, fake, at_now, seconds_ago, ago):
+    fake.answers[MD] = changed(WORD_META, seconds_ago)
+    fake.answers[RFC] = copy.deepcopy(RENDERED_WORD)
+    got = result_of("read_file_content", fileId=PDF["id"])
+    assert got.get("note") == (server.JUST_CHANGED.format(ago=ago) if ago else None)
+
+
+@pytest.mark.parametrize("modified", [None, "", "yesterday", 5, "2026-12-23T09:09:30"],
+                         ids=["none", "empty", "words", "a number", "no zone"])
+def test_a_time_that_cannot_be_read_is_not_a_change_just_made(served, fake, at_now, modified):
+    fake.answers[MD] = {**WORD_META, "modifiedTime": modified}
+    fake.answers[RFC] = copy.deepcopy(RENDERED_WORD)
+    assert "note" not in result_of("read_file_content", fileId=PDF["id"])
+
+
+def test_the_clock_is_the_systems_in_utc():
+    now = server._now()
+    assert now.tzinfo is timezone.utc and abs((datetime.now(timezone.utc) - now).total_seconds()) < 5
+
+
+@pytest.mark.parametrize("how", ["comments asked for", "text that is not UTF-8"])
+def test_every_way_to_a_rendering_of_an_uploaded_file_carries_the_note(served, fake, at_now, how):
+    fake.answers[MD] = changed(TEXT, 30, **({"fileSize": "3"} if how.startswith("text") else {}))
+    fake.answers[DL] = bytes_of(b"\xff\xfe\x00")
+    fake.answers[RFC] = copy.deepcopy(RENDERED_TEXT)
+    arguments = {"includeComments": True} if how.startswith("comments") else {}
+    got = result_of("read_file_content", fileId=TEXT["id"], **arguments)
+    assert got["note"] == server.JUST_CHANGED.format(ago="30 seconds")
 
 
 # ── A text file too large for a tool call ──────────────────────────────────────────────────────

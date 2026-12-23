@@ -1,6 +1,6 @@
 {
   "name": "google-drive",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Google Drive integration for the agent — find, read, file, tidy and share the user's files via per-user OAuth 2.0 through Google's hosted Drive MCP server, with file bytes moved by Google's Workspace CLI. Consent completes through casa's authorization-callback endpoint; the refresh token is persisted in plugin data.",
   "author": {
     "name": "Nicola Bonzanni",

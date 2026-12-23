@@ -63,6 +63,14 @@ said about the connection. An update does not by itself end a sign-in.
   copy: `download_file`, then `create_file` with the `handoff_path` and `convertToGoogleType` (`became`
   says what it turned into). A Google copy of a Word file is a Google Doc, and of an Excel file a Google
   Sheet; either you can then edit. Say which of the two you did.
+- **A file just uploaded or replaced** (Word, Excel, PDF: any file that is not one of Google's own
+  kinds): Google makes the text `read_file_content` gives some seconds after the change, longer for a
+  larger file, and does not say when it is still to come. Until then the read has no text after an
+  upload, and the text of the version before after a replacement; `read_doc` on a Word file can show
+  the version before too. The result says so when the file changed in the last 10 minutes. Do not
+  take such a read as proof that an upload failed, or of what the file holds now: the result of the
+  upload says what was written, `get_file_checksums` and `download_file` take the file as it is, and
+  a read a little later has Google's text. A Google Doc or Sheet shows a change at once.
 - **PDFs.** Google's reading stops at 80 pages without saying so, and its search does not look beyond
   them. For a long PDF, `download_file` it, or say which part you did not see.
 - **Scans and photos** are read by OCR and can be misread; check figures and names that matter. A

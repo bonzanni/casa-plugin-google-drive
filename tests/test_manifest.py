@@ -47,7 +47,7 @@ def _protected() -> list[str]:
 
 def test_the_manifest_is_google_drives():
     manifest = _manifest()
-    assert (manifest["name"], manifest["version"]) == ("google-drive", "0.8.1")
+    assert (manifest["name"], manifest["version"]) == ("google-drive", "0.8.2")
     casa = manifest["casa"]
     assert casa["callbacks"] == [{"name": "oauth"}]
     # The names the sign-in library tells the user and Casa about (pinned in test_signin_config_drive.py).
