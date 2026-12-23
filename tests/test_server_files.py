@@ -832,6 +832,15 @@ def test_comments_asked_of_a_text_file_just_changed_carry_the_note(served, fake,
     assert fake.calls == [details_call(TEXT), rendering_call(TEXT, includeComments=True)]
 
 
+@pytest.mark.parametrize("rendered", [RENDERED_TEXT, {**RENDERED_TEXT, "fileContent": ""}], ids=["text", "no text"])
+def test_a_file_whose_kind_google_does_not_give_is_read_as_before(served, fake, at_now, rendered):
+    """Comments asked for never needed the file's kind, so details without one still give Google's read, with no note."""
+    fake.answers[MD] = changed(TEXT, 30, mimeType=None)
+    fake.answers[RFC] = copy.deepcopy(rendered)
+    got = result_of("read_file_content", fileId=TEXT["id"], includeComments=True)
+    assert got == {"content_origin": server.THIRD_PARTY, **rendered, "replaceable": NoToken.RENDERING.value}
+
+
 def test_text_that_is_not_utf8_and_just_changed_carries_the_note(served, fake, at_now):
     fake.answers[MD] = changed(TEXT, 30, fileSize="3")
     fake.answers[DL] = bytes_of(b"\xff\xfe\x00")

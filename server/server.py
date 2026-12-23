@@ -523,11 +523,17 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _is_uploaded(facts: FileFacts) -> bool:
+    """Whether a file is known not to be one of Google's own kinds: a file whose kind Google did not give gets no
+    note about uploaded files."""
+    return isinstance(facts.mime_type, str) and not drive_shape.is_google_file(facts.mime_type)
+
+
 def _changed_ago(facts: FileFacts) -> str | None:
     """How long before now an uploaded file was changed, in words, when that is less than LAG_MINUTES; None for one
     of Google's own kinds, which show a change at once, and for a time that cannot be read. Drive's time and the
     plugin's clock: a time a little ahead of the clock counts as now."""
-    if drive_shape.is_google_file(facts.mime_type):
+    if not _is_uploaded(facts):
         return None
     try:
         seconds = (_now() - datetime.fromisoformat(facts.modified)).total_seconds()
@@ -547,8 +553,7 @@ async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken,
     arguments = {"fileId": facts.id, **({"includeComments": True} if include_comments else {})}
     ago = _changed_ago(facts)
     result = await _read("read_file_content", arguments, confirm=confirm)
-    no_text = (not drive_shape.is_google_file(facts.mime_type) and "fileContent" in result
-               and not str(result["fileContent"] or "").strip())
+    no_text = _is_uploaded(facts) and "fileContent" in result and not str(result["fileContent"] or "").strip()
     notes = []
     if no_text:
         notes.append(NOT_READ_YET.format(ago=ago) if ago else NO_TEXT)

@@ -802,6 +802,13 @@ def test_a_word_file_just_changed_says_googles_reading_may_be_of_the_version_bef
                     " bytes as they are now, within its size limit.")
 
 
+def test_a_file_whose_kind_google_does_not_give_is_listed_as_before(served, fakes, monkeypatch):
+    monkeypatch.setattr(server, "_now", lambda: datetime(2026, 12, 23, 9, 14, 12, tzinfo=timezone.utc))
+    fakes["docs"].answers["read_doc"] = copy.deepcopy(WORD)
+    fakes["drive"].files[WORD_ID].update(mimeType=None, modifiedTime="2026-12-23T09:14:11.000Z")
+    assert json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["note"] == docs_tools.WORD_FILE
+
+
 def test_a_google_doc_just_changed_has_no_such_note(served, fakes, monkeypatch):
     monkeypatch.setattr(server, "_now", lambda: datetime(2026, 12, 23, 9, 14, 12, tzinfo=timezone.utc))
     fakes["docs"].answers["read_doc"] = copy.deepcopy(READ)
