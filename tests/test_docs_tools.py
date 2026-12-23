@@ -797,8 +797,9 @@ def test_a_word_file_just_changed_says_googles_reading_may_be_of_the_version_bef
     fakes["drive"].files[WORD_ID]["modifiedTime"] = "2026-12-23T09:14:12.000Z"
     note = json.loads(sdk("read_doc", dict(documentId=WORD_ID)))["note"]
     assert note == ("This is a Word file: it can be read here but not edited in place. It was changed 1 second before"
-                    " this read, and Google's reading of an uploaded file follows a change by some seconds, so this may"
-                    " still be the version before. download_file gets the file as it is now.")
+                    " this read, and Google's reading of a Word file gave the version before in the first seconds after"
+                    " a change when measured, so this may still be the version before. download_file gets the file as"
+                    " it is now.")
 
 
 def test_a_google_doc_just_changed_has_no_such_note(served, fakes, monkeypatch):

@@ -35,10 +35,12 @@ TWICE = "Read the document first: sent again, the change could land twice."
 CHANGED = ("The document has changed since the first part, so positions have moved. Read it again from the"
            " start.")
 WORD_FILE = "This is a Word file: it can be read here but not edited in place."
-# Measured on 2026-12-23 (issue #33): 0.6 seconds after a Word file's content was replaced, Google's read_doc still gave
-# the version before; 3.3 seconds after, the new one.
-WORD_JUST_CHANGED = (" It was changed {ago} before this read, and Google's reading of an uploaded file follows a change by"
-                     " some seconds, so this may still be the version before. download_file gets the file as it is now.")
+# Measured on 2026-12-23 (issue #33), once: 0.6 seconds after a Word file's content was replaced, Google's read_doc still
+# gave the version before; 3.3 seconds after, the new one. A later part of a listing is of the first part's revision, and
+# the first part carries this.
+WORD_JUST_CHANGED = (" It was changed {ago} before this read, and Google's reading of a Word file gave the version before"
+                     " in the first seconds after a change when measured, so this may still be the version before."
+                     " download_file gets the file as it is now.")
 REPLACES_ALONE = ("Give replaces without after_text, before_text, at_end, at_index, segment, width and height: a"
                   " replaced image keeps its place and its size.")
 REVISION_WITH_INDEX = "Give revision with at_index: the revision of the read_doc the position comes from."

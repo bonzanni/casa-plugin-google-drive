@@ -436,15 +436,16 @@ BY_LINK = " Its link: {link}"
 # Google makes the text it gives for an uploaded file (Word, Excel, PDF) some time after the file's bytes change,
 # and until then answers as if nothing were pending: no text after an upload, the text of the version before after a
 # replacement, with no sign of either. Measured on 2026-12-23 on a personal account (issue #33): 2 to 21 seconds for
-# files of 5 to 170 KB, over 11 seconds for small files in another run the same day; a Google Doc and a Google Sheet
+# files of 1 to 170 KB, over 11 seconds for small files in another run the same day; a Google Doc and a Google Sheet
 # showed a change in the first read after it. How long it can take is not known, so the plugin does not wait: a
 # rendering of an uploaded file changed less than LAG_MINUTES ago says so, and one without text says that.
 LAG_MINUTES = 10
-_LATE = "Google makes its text of an uploaded file some seconds after a change, longer for a larger file,"
+_LATE = ("Google makes its text of an uploaded file some time after a change (seconds when measured; how long it can"
+         " take is not known)")
 JUST_CHANGED = ("This file was changed {ago} before this read. " + _LATE + " and gives the text of the version before"
                 " until then, so this may not be the file as it is now. download_file gets the file as it is now.")
-NOT_READ_YET = ("Google gave no text. This file was changed {ago} before this read. " + _LATE + " so it has most likely"
-                " not read this version yet: read again a little later. download_file gets the file as it is now.")
+NOT_READ_YET = ("Google gave no text. This file was changed {ago} before this read. " + _LATE + ", so it has most"
+                " likely not read this version yet: read again later. download_file gets the file as it is now.")
 NO_TEXT = ("Google gave no text for this file: it holds none that Google can read, or Google has not read it yet."
            " download_file gets the file itself.")
 OFFSET_WITH_COMMENTS = ("offset and find work on a text file's own text, and includeComments gives Google's"
@@ -541,10 +542,10 @@ def _changed_ago(facts: FileFacts) -> str | None:
 
 async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken, *, confirm: str) -> str:
     """Google's read_file_content, marked, saying what it is, and for an uploaded file when Google's text may be of
-    the version before or is missing."""
+    the version before or is missing. The file's age is its age when Google is asked."""
     arguments = {"fileId": facts.id, **({"includeComments": True} if include_comments else {})}
-    result = await _read("read_file_content", arguments, confirm=confirm)
     ago = _changed_ago(facts)
+    result = await _read("read_file_content", arguments, confirm=confirm)
     no_text = (not drive_shape.is_google_file(facts.mime_type) and "fileContent" in result
                and not str(result["fileContent"] or "").strip())
     notes = []
@@ -552,7 +553,7 @@ async def _rendering(facts: FileFacts, include_comments: bool, why_not: NoToken,
         notes.append(NOT_READ_YET.format(ago=ago) if ago else NO_TEXT)
     elif ago:
         notes.append(JUST_CHANGED.format(ago=ago))
-    if facts.mime_type == "application/pdf" and not no_text:
+    if facts.mime_type == "application/pdf":
         notes.append(PDF_LIMIT)
     elif facts.mime_type == GOOGLE_SHEET:
         notes.append(SHEET_SAMPLE)

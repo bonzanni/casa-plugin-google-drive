@@ -711,13 +711,13 @@ def at_now(monkeypatch):
 
 def test_the_sentences_about_googles_late_text():
     assert server.JUST_CHANGED == (
-        "This file was changed {ago} before this read. Google makes its text of an uploaded file some seconds after a"
-        " change, longer for a larger file, and gives the text of the version before until then, so this may not be"
-        " the file as it is now. download_file gets the file as it is now.")
+        "This file was changed {ago} before this read. Google makes its text of an uploaded file some time after a"
+        " change (seconds when measured; how long it can take is not known) and gives the text of the version before"
+        " until then, so this may not be the file as it is now. download_file gets the file as it is now.")
     assert server.NOT_READ_YET == (
         "Google gave no text. This file was changed {ago} before this read. Google makes its text of an uploaded file"
-        " some seconds after a change, longer for a larger file, so it has most likely not read this version yet: read"
-        " again a little later. download_file gets the file as it is now.")
+        " some time after a change (seconds when measured; how long it can take is not known), so it has most likely"
+        " not read this version yet: read again later. download_file gets the file as it is now.")
     assert server.NO_TEXT == ("Google gave no text for this file: it holds none that Google can read, or Google has"
                               " not read it yet. download_file gets the file itself.")
     assert server.LAG_MINUTES == 10
@@ -734,11 +734,10 @@ NO_WORDS = {**RENDERED_WORD, "fileContent": ""}
     (changed(WORD_META, 86_400), NO_WORDS, ("NO_TEXT", "")),
     (changed(WORD_META, 86_400), RENDERED_WORD, None),
     (changed(WORD_META, 86_400), {"title": "Letter.docx"}, None),         # no fileContent at all: nothing is claimed
-    (changed(PDF, 12), {**RENDERED_PDF, "fileContent": ""}, ("NOT_READ_YET", "12 seconds")),
     (changed(DOC, 5), RENDERED_DOC, None),
     (changed(DOC, 5), {**RENDERED_DOC, "fileContent": ""}, None),         # an empty Google Doc is empty
 ], ids=["Word just changed", "Word just changed, no text", "Word just changed, blanks only", "old Word, no text",
-        "old Word", "old Word, no fileContent", "PDF just changed, no text", "Doc just changed",
+        "old Word", "old Word, no fileContent", "Doc just changed",
         "Doc just changed, empty"])
 def test_a_rendering_of_an_uploaded_file_says_when_googles_text_may_be_late_or_is_missing(served, fake, at_now, meta,
                                                                                           rendered, note):
@@ -755,6 +754,38 @@ def test_a_pdf_just_changed_says_so_before_its_80_pages(served, fake, at_now):
     fake.answers[RFC] = copy.deepcopy(RENDERED_PDF)
     note = result_of("read_file_content", fileId=PDF["id"])["note"]
     assert note == server.JUST_CHANGED.format(ago="3 minutes") + " " + server.PDF_LIMIT
+
+
+@pytest.mark.parametrize("seconds_ago, first", [(12, ("NOT_READ_YET", "12 seconds")), (3_600, ("NO_TEXT", ""))])
+def test_a_pdf_without_text_keeps_the_note_on_its_80_pages(served, fake, at_now, seconds_ago, first):
+    fake.answers[MD] = changed(PDF, seconds_ago)
+    fake.answers[RFC] = {**RENDERED_PDF, "fileContent": ""}
+    note = result_of("read_file_content", fileId=PDF["id"])["note"]
+    assert note == getattr(server, first[0]).format(ago=first[1]) + " " + server.PDF_LIMIT
+
+
+def test_the_files_age_is_its_age_when_google_is_asked(served, fake, monkeypatch):
+    """A read that Google answers after the 10 minutes are over is still a read of a file just changed."""
+    clock = [NOW]
+    monkeypatch.setattr(server, "_now", lambda: clock[0])
+    read = server._read
+
+    async def slow(*args, **kwargs):
+        got = await read(*args, **kwargs)
+        clock[0] = NOW + timedelta(seconds=2)
+        return got
+    monkeypatch.setattr(server, "_read", slow)
+    fake.answers[MD] = changed(WORD_META, 599)
+    fake.answers[RFC] = copy.deepcopy(RENDERED_WORD)
+    assert result_of("read_file_content", fileId=PDF["id"])["note"] == server.JUST_CHANGED.format(ago="9 minutes")
+
+
+def test_a_text_files_own_text_has_no_such_note(served, fake, at_now):
+    """Its text is read from its bytes, which Google does not make late."""
+    fake.answers[MD] = changed(TEXT, 5)
+    fake.answers[DL] = bytes_of(NOTES)
+    got = result_of("read_file_content", fileId=TEXT["id"])
+    assert got["text"] == NOTES.decode() and "note" not in got
 
 
 def test_a_google_sheet_just_changed_keeps_its_own_note_alone(served, fake, at_now):

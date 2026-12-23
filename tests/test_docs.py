@@ -269,13 +269,16 @@ def test_the_skill_and_the_readme_say_that_googles_text_of_an_uploaded_file_come
     late = limits.split("- **Google's text of an uploaded file comes late.**")[1].split(" - **")[0]
     assert f"less than {server.LAG_MINUTES} minutes before the read" in late and "does not wait and read again" in late
     assert "the text may be of the version before" in late and "has most likely not read this version yet" in late
+    assert "that is not one of Google's own kinds" in late and "in the first part of a Word file's listing" in late
+    assert "when Drive gives the file's details" in late and "A text file's own text is read from its bytes" in late
     assert "how long Google can take to make its text of a changed file" in unmeasured.split("## ")[0]
     skill = " ".join(SKILL.read_text().split())
-    told = skill.split("- **A file just uploaded or replaced**")[1].split(" - **")[0]
+    told = skill.split("- **A file just uploaded or replaced.**")[1].split(" - **")[0]
     assert f"changed in the last {server.LAG_MINUTES} minutes" in told and "`get_file_checksums`" in told
-    assert "some seconds after the change, longer for a larger file" in told
+    assert "neither a text file nor one of Google's own kinds" in told and "a later read may have" in told
+    assert "how long it can take is not known" in told and "in its first part, when Drive gives" in told
     for sentence in (server.JUST_CHANGED, server.NOT_READ_YET):
-        assert "some seconds after a change, longer for a larger file" in sentence
+        assert "(seconds when measured; how long it can take is not known)" in sentence
         assert sentence.endswith("download_file gets the file as it is now.")
     assert "the text of the version before" in server.JUST_CHANGED
     assert "most likely not read this version yet" in server.NOT_READ_YET
