@@ -63,6 +63,11 @@ _SETTLE_FIRST = (" Settle it with settle_doc_suggestions (read_doc with threads 
                  " settled: a suggestion left for somebody to see is not accepted to get past this. Otherwise reject"
                  " your own and suggest the whole change again in one call, or leave it and say so.")
 SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject." + _SETTLE_FIRST
+_TOUCHES = (" right beside one somebody still has to accept or reject. Beside a pending insertion or deletion Google"
+            " makes one suggestion of the two; a pending look stays a suggestion of its own, but new words right"
+            " after it can take it on." + _SETTLE_FIRST)
+BESIDE_SUGGESTED = "{text}: as a suggestion it would stand" + _TOUCHES
+ADDED_BESIDE_SUGGESTED = "As a suggestion the new paragraphs would stand" + _TOUCHES
 SAME = "old_text and new_text: they are the same."
 LEFT_OUT = "{what}: Google leaves out this character without a word: U+{code:04X}. Use an ordinary one."
 LEFT_ONE = "{text}: 1 more is inside {marks}, left as it is."
@@ -360,7 +365,7 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "", sugg
     taken, edits, notes, places_changed = {}, [], [], 0
     for number, replacement in enumerate(replacements, 1):
         try:
-            per_place, left = _replace(doc, replacement, tab, taken, number)
+            per_place, left = _replace(doc, replacement, tab, taken, number, suggest)
         except DocRefused as refused:
             raise DocRefused(f"Replacement {number}: {refused}{NOTHING}") from None
         places_changed += sum(1 for place in per_place if place)
@@ -375,10 +380,11 @@ def plan_replacements(doc: Doc, replacements: list[dict], *, tab: str = "", sugg
     return Plan(_in_order(doc, edits, suggest), {"places_changed": places_changed, **_result(doc, edits, notes)})
 
 
-def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
-             number: int) -> tuple[list[list[_Edit]], list[Match]]:
+def _replace(doc: Doc, replacement: dict, tab: str, taken: dict, number: int,
+             suggest: bool) -> tuple[list[list[_Edit]], list[Match]]:
     """One replacement's edits, place by place, and the places that stay because they are inside a mark. `taken`: per
-    paragraph the passages of the replacements before it, each after its replacement's number; this one's are added."""
+    paragraph the passages of the replacements before it, each after its replacement's number; this one's are added.
+    `suggest`: the edits are to be sent as a suggestion."""
     old_text, new_text = replacement["old_text"], replacement["new_text"]
     if not old_text:
         raise DocRefused(NO_OLD_TEXT)
@@ -394,7 +400,8 @@ def _replace(doc: Doc, replacement: dict, tab: str, taken: dict,
                 raise DocRefused(OVERLAP.format(text=_quoted(old_text), other=other))
     for match in matches:
         taken.setdefault(_key(match.paragraph), []).append((number, match.first, match.last))
-    return ([_edits(match, old_text, new_text, _gap(doc, match.paragraph, after=False)[0]) for match in matches],
+    return ([_edits(match, old_text, new_text, _gap(doc, match.paragraph, after=False)[0],
+                    _gap(doc, match.paragraph, after=True)[1], suggest) for match in matches],
             [match for match in found if match.cut])
 
 
@@ -402,9 +409,11 @@ def _key(paragraph: Paragraph) -> tuple:
     return paragraph.tab, paragraph.segment, paragraph.start
 
 
-def _edits(match: Match, old_text: str, new_text: str, above: Paragraph | None) -> list[_Edit]:
+def _edits(match: Match, old_text: str, new_text: str, above: Paragraph | None, below: Paragraph | None,
+           suggest: bool) -> list[_Edit]:
     """What changes in one place: the edits of each stretch between its marks. `above`: the paragraph whose line end
-    stands right before the passage's paragraph."""
+    stands right before the passage's paragraph; `below`: the one that starts right after its line end. `suggest`: the
+    edits are to be sent as a suggestion."""
     units = match.paragraph.units
     if any(unit.text == "⟦" for unit in units[match.first:match.last]):
         raise DocRefused(OWN_SIGN)
@@ -419,6 +428,8 @@ def _edits(match: Match, old_text: str, new_text: str, above: Paragraph | None) 
             check_text(edit.text, "new_text")
             if _touches_a_suggestion(edit, above) or "\n" in edit.text and edit.paragraph.style_suggested:
                 raise DocRefused(SUGGESTED.format(text=_quoted(old_text)))   # a cut hands a suggested style or list on
+            if suggest and _beside_a_suggestion(edit, above, below):
+                raise DocRefused(BESIDE_SUGGESTED.format(text=_quoted(old_text)))
             edits.append(edit)
     return edits
 
@@ -652,15 +663,45 @@ def _end_holds_a_suggestion(paragraph: Paragraph) -> bool:
     return paragraph.end_suggested or paragraph.style_suggested
 
 
-def _inside_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int) -> bool:
-    """Whether the place before unit `at` of a paragraph has pending-suggestion content right on both sides: a unit
-    or a line end, the line end of `above` at the paragraph's start (None where nothing stands there). Such a place is
-    inside a suggestion, whatever the IDs: Google keeps one suggestion across neighbouring runs and paragraphs, and
-    text put in there becomes part of it."""
+def _beside_a_suggestion(edit: _Edit, above: Paragraph | None, below: Paragraph | None) -> bool:
+    """Whether an edit sent as a suggestion would touch a pending one: pending-suggestion content stands right
+    before what it adds and deletes, or right after it. Google gives a suggested insertion or deletion the ID of a
+    pending one it touches, on either side and across a line end (measured 2026-12-25, issue #35), so the two could
+    only be settled together; with one ordinary character between them each keeps its own. A suggested look does not
+    join, but words suggested right after one take it on; the model does not tell the kinds apart, and no side of one
+    is planned. `below`: the paragraph that starts right after this one's line end, which a whole paragraph is deleted
+    with."""
+    paragraph = edit.paragraph
+    before, _ = _suggested_beside(above, paragraph, edit.first)
+    if edit.line_end:
+        after = bool(below) and _suggested_beside(paragraph, below, 0)[1]
+    else:
+        _, after = _suggested_beside(above, paragraph, edit.last)
+    return before or after
+
+
+def _suggested_beside(above: Paragraph | None, paragraph: Paragraph, at: int) -> tuple[bool, bool]:
+    """Whether pending-suggestion content stands right before, and right after, the place before unit `at` of a
+    paragraph: a unit or a line end, the line end of `above` at the paragraph's start (None where nothing stands
+    there)."""
     units = paragraph.units
-    left = units[at - 1].suggested if at else bool(above and above.end_suggested)
-    right = units[at].suggested if at < len(units) else paragraph.end_suggested
-    return left and right
+    before = units[at - 1].suggested if at else bool(above and above.end_suggested)
+    after = units[at].suggested if at < len(units) else paragraph.end_suggested
+    return before, after
+
+
+def _inside_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int) -> bool:
+    """Whether the place before unit `at` of a paragraph has pending-suggestion content right on both sides. Such a
+    place is inside a suggestion, whatever the IDs: Google keeps one suggestion across neighbouring runs and
+    paragraphs, and text put in there becomes part of it."""
+    return all(_suggested_beside(above, paragraph, at))
+
+
+def _joins_a_suggestion(above: Paragraph | None, paragraph: Paragraph, at: int, suggest: bool) -> bool:
+    """Whether text put at the place before unit `at` of a paragraph becomes part of a pending suggestion: put there
+    directly, inside one; as a suggestion, also right beside one (see `_beside_a_suggestion`)."""
+    sides = _suggested_beside(above, paragraph, at)
+    return any(sides) if suggest else all(sides)
 
 
 # --- the requests ---
@@ -807,16 +848,17 @@ def _up_to_limit(changed: list[dict]) -> list:
 # --- adding paragraphs and images ---
 
 def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", before_text: str = "",
-                    at_end: bool = False, tab: str = "") -> Plan:
+                    at_end: bool = False, tab: str = "", suggest: bool = False) -> Plan:
     """The requests that add paragraphs (`text`, and `style` from STYLES) after or before the one a passage is in, or
-    at the end of the body. The result names the headings left without the number those like them have."""
+    at the end of the body. The result names the headings left without the number those like them have. `suggest`: the
+    requests are sent as a suggestion."""
     if not 1 <= len(paragraphs) <= MOST_PARAGRAPHS:
         raise DocRefused(HOW_MANY_PARAGRAPHS)
     new = [(each["style"], each["text"]) for each in paragraphs]
     for number, (style, text) in enumerate(new, 1):
         _check_paragraph(style, text, f"Paragraph {number}")
     new = [(style, text.replace(SHOWN_BREAK, LINE_BREAK)) for style, text in new]
-    groups, where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS)
+    groups, where = _groups(doc, new, after_text, before_text, at_end, tab, MORE_WORDS, suggest)
     if groups[0].side == "into" and not new[0][1]:          # an empty one cannot fill it: it goes after it
         groups = [replace(groups[0], side="after")]
     additions = [_addition(doc, group) for group in groups]
@@ -909,11 +951,12 @@ def _check_address(url: str) -> None:
         raise DocRefused(OPEN_ADDRESS)
 
 
-def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str,
-            advice: str) -> tuple[list[_Group], str]:
+def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str, advice: str,
+            suggest: bool = False) -> tuple[list[_Group], str]:
     """The new paragraphs in groups, each with its carrier, the later one in the document first, so that none moves
     the other's positions; and in words where they go. An empty last paragraph takes the first of those added at the
-    end, unless the paragraph right before it numbers one of them: then they go between the two."""
+    end, unless the paragraph right before it numbers one of them: then they go between the two. `suggest`: they are
+    to be sent as a suggestion, which is put nowhere it would touch a pending one."""
     if [bool(after_text), bool(before_text), bool(at_end)].count(True) != 1:
         raise DocRefused(SAY_WHERE)
     if at_end:
@@ -925,17 +968,20 @@ def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool
             left, right = before, left
     else:
         (match,) = find(doc, after_text or before_text, tab=tab, advice=advice)
-        return _beside(doc, match.paragraph, new, after=bool(after_text))
+        return _beside(doc, match.paragraph, new, after=bool(after_text), suggest=suggest)
     if right or left.units:
-        return _hung(doc, new, left, right), where
+        return _hung(doc, new, left, right, suggest), where
     _check_end(left)
+    if _joins_a_suggestion(before, left, 0, suggest):
+        raise DocRefused(ADDED_BESIDE_SUGGESTED)
     return [_Group(left, "into", new)], where
 
 
-def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool) -> tuple[list[_Group], str]:
+def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool,
+            suggest: bool = False) -> tuple[list[_Group], str]:
     """The new paragraphs in the gap after, or before, this one, and where that is."""
     words = _quoted("".join(_shown(unit) for unit in anchor.units))
-    return _hung(doc, new, *_gap(doc, anchor, after=after)), f"{'after' if after else 'before'} {words}"
+    return _hung(doc, new, *_gap(doc, anchor, after=after), suggest), f"{'after' if after else 'before'} {words}"
 
 
 def _check_end(paragraph: Paragraph) -> None:
@@ -979,18 +1025,23 @@ def _is_body(paragraph: Paragraph) -> bool:
     return not paragraph.segment and not paragraph.place
 
 
-def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None) -> list[_Group]:
+def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
+          suggest: bool = False) -> list[_Group]:
     """The new paragraphs on their carriers: the first of them on the one before the gap, the rest on the one after
     it. The cut is where most headings get a number, each from a carrier that numbers its kind; then
     where most items join a list beside them; then where all have one carrier; then the one before the gap. One whose
-    line end holds a suggestion (its own text, or the paragraph's style or list) carries none, nor does the one after a
-    gap inside a suggestion. So a gap gives the same requests from whichever side it is named."""
+    line end holds a suggestion (its own text, or the paragraph's style or list) carries none, nor does one whose
+    place for them joins a pending suggestion: put there directly, the one after a gap inside a suggestion; as a
+    suggestion (`suggest`), either one where pending-suggestion content stands right beside that place. So a gap
+    gives the same requests from whichever side it is named."""
     styles = [style for style, _ in new]
-    cuts = [at for at in range(len(new) + 1) if (at == 0 or left and not _end_holds_a_suggestion(left))
-            and (at == len(new) or right and not _end_holds_a_suggestion(right)
-                 and not _inside_a_suggestion(left, right, 0))]
+    on_the_left = left and not _end_holds_a_suggestion(left) and not _joins_a_suggestion(
+        _gap(doc, left, after=False)[0], left, len(left.units), suggest)
+    on_the_right = right and not _end_holds_a_suggestion(right) and not _joins_a_suggestion(left, right, 0, suggest)
+    cuts = [at for at in range(len(new) + 1) if (at == 0 or on_the_left) and (at == len(new) or on_the_right)]
     if not cuts:
         _check_end(left or right)
+        raise DocRefused(ADDED_BESIDE_SUGGESTED)
 
     on_left, on_right = ({style for style in set(styles) if neighbour and _numbers(doc, neighbour, style)}
                          for neighbour in (left, right))

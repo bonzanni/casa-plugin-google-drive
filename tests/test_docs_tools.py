@@ -343,6 +343,37 @@ def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
         "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
 
 
+TOUCHES = "Beside a pending insertion or deletion Google makes one suggestion of the two"
+
+
+def test_a_suggestion_that_touches_a_pending_suggestion_is_refused_and_nothing_is_written(served, fakes):
+    """Issue #35: Google gives it the pending one's ID, so the two can only be settled together."""
+    set_answers(fakes, "replace_in_doc", read=PENDING)
+    replacements = [{"old_text": " words", "new_text": ""}]
+    said = sdk_error("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements, suggest=True))
+    assert said.startswith('Not done: Replacement 1: " words": as a suggestion it would stand') and TOUCHES in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
+def test_the_same_change_made_directly_is_written(served, fakes):
+    replacements = [{"old_text": " words", "new_text": ""}]
+    plan = doc_edits.plan_replacements(doc_of(PENDING), replacements)
+    set_answers(fakes, "replace_in_doc", receipt=done(len(plan.requests)), read=PENDING)
+    sdk("replace_in_doc", dict(documentId=DOC_ID, replacements=replacements))
+    assert [tool for tool, _, _ in fakes["docs"].calls] == ["read_doc", "update_doc"]
+
+
+ENDS_IN_ONE = made(tab(TAB, "Tab 1", paragraph("Keep", text(" new", inserted="s.1"))))
+
+
+def test_suggested_paragraphs_that_would_touch_a_pending_suggestion_are_refused_and_not_written(served, fakes):
+    set_answers(fakes, "add_to_doc", read=ENDS_IN_ONE)
+    said = sdk_error("add_to_doc", dict(documentId=DOC_ID, paragraphs=[{"text": "Mine", "style": "body"}],
+                                        after_text="Keep", suggest=True))
+    assert said.startswith("Not done: As a suggestion the new paragraphs would stand") and TOUCHES in said
+    assert fakes["docs"].calls == [READ_CALL]
+
+
 @pytest.mark.parametrize("key", ["suggestedParagraphStyleChanges", "suggestedBulletChanges"])
 @pytest.mark.parametrize("suggest", [False, True])
 def test_splitting_a_paragraph_with_a_suggested_style_or_list_is_refused_and_not_written(served, fakes, key,
