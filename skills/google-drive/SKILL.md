@@ -191,11 +191,12 @@ somebody accepts it.
   included, so put everything that belongs together in one suggested call. A suggestion left for somebody to
   see is not accepted to get past this: reject your own and suggest the whole change again, or leave it and
   say so. Settle it with `settle_doc_suggestions` only when it is due to be settled. A suggestion is refused
-  too where it would only touch a pending one, with no ordinary character between them: Google makes one
-  suggestion of the two, which can then only be accepted or rejected together, and new words right after a
-  suggested look take that look on. A direct change there is made.
+  too where it would only touch a pending one, with no ordinary character between them: beside a pending
+  insertion or deletion Google makes one suggestion of the two, which can then only be accepted or rejected
+  together; a pending look stays a suggestion of its own, but new words right after it can take that look on.
+  A direct change there is made.
   `update_doc` does not look: deleting text that carries a suggestion rejects it, text put inside a suggested
-  insertion becomes part of it, and a suggestion that touches a pending one joins it.
+  insertion becomes part of it, and a suggested insertion or deletion that touches a pending one joins it.
 - **Google lets no agent delete a comment, a reply or a suggestion.** Resolve the thread, reject the
   suggestion, or give the post a new text.
 - **Copies and PDFs.** A copy made while suggestions are open has no comments, no suggestions and the text as

@@ -343,7 +343,7 @@ def test_a_suggestion_beside_a_pending_suggestion_is_written(served, fakes):
         "writeControl": {"requiredRevisionId": REVISION, "writeMode": "SUGGEST"}}, "once")]
 
 
-TOUCHES = "Google makes one suggestion of two that touch"
+TOUCHES = "Beside a pending insertion or deletion Google makes one suggestion of the two"
 
 
 def test_a_suggestion_that_touches_a_pending_suggestion_is_refused_and_nothing_is_written(served, fakes):

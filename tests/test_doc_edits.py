@@ -846,8 +846,10 @@ def test_an_addition_beside_a_suggestion_is_made(parts_, old, new, left):
     assert shape(after) == shape(one(paragraph(*left), "next"))
 
 
-BESIDE = ("as a suggestion it would stand right beside one somebody still has to accept or reject: Google makes one"
-          " suggestion of two that touch, and new words right after a suggested look take it on." + SETTLE_FIRST)
+TOUCHES = (" right beside one somebody still has to accept or reject. Beside a pending insertion or deletion Google"
+           " makes one suggestion of the two; a pending look stays a suggestion of its own, but new words right after"
+           " it can take it on." + SETTLE_FIRST)
+BESIDE = "as a suggestion it would stand" + TOUCHES
 # Measured on 2026-12-25 (issue #35): a suggested insertion or deletion that touches a pending one, on either side
 # and across a line end, gets that one's ID.
 TOUCHING = [
@@ -2585,9 +2587,7 @@ def test_suggested_paragraphs_that_would_touch_a_pending_suggestion_on_either_ca
     doc = dm.read(one(*body))
     with pytest.raises(de.DocRefused) as refused:
         de.plan_paragraphs(doc, new(("a", "body")), suggest=True, **where)
-    assert str(refused.value) == ("As a suggestion the new paragraphs would stand right beside one somebody still has"
-                                  " to accept or reject: Google makes one suggestion of two that touch, and new words"
-                                  " right after a suggested look take it on." + SETTLE_FIRST + ".")
+    assert str(refused.value) == "As a suggestion the new paragraphs would stand" + TOUCHES + "."
     assert de.plan_paragraphs(doc, new(("a", "body")), **where).requests
 
 
