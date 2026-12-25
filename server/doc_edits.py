@@ -63,8 +63,8 @@ _SETTLE_FIRST = (" Settle it with settle_doc_suggestions (read_doc with threads 
                  " settled: a suggestion left for somebody to see is not accepted to get past this. Otherwise reject"
                  " your own and suggest the whole change again in one call, or leave it and say so.")
 SUGGESTED = "{text}: it is in a suggestion somebody still has to accept or reject." + _SETTLE_FIRST
-_TOUCHES = (" right beside one somebody still has to accept or reject, and Google makes one suggestion of two that"
-            " touch." + _SETTLE_FIRST)
+_TOUCHES = (" right beside one somebody still has to accept or reject: Google makes one suggestion of two that touch,"
+            " and new words right after a suggested look take it on." + _SETTLE_FIRST)
 BESIDE_SUGGESTED = "{text}: as a suggestion it would stand" + _TOUCHES
 ADDED_BESIDE_SUGGESTED = "As a suggestion the new paragraphs would stand" + _TOUCHES
 SAME = "old_text and new_text: they are the same."
