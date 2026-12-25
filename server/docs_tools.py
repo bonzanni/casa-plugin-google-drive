@@ -222,8 +222,8 @@ async def add_to_doc(
         suggest: Annotated[bool, Field(description=D_SUGGEST)] = False) -> str:
     """Add paragraphs to a Google Doc: after or before the paragraph that holds after_text or before_text (in a table cell, in that cell), or at_end of the body; give one of the three. Each paragraph is a text and a style: body, heading 1 to heading 6, bullet or numbered, and gets the look of the document's nearest paragraph of its style. Bullets or numbers beside a list of their kind join it. Where a list numbers the headings, a new one gets its number where Google's tools allow it, and the result says when it has none. Text is plain: looks, links and tables are update_doc's. The result gives how many were added and where. With suggest: true the change is a suggestion and nothing changes until it is accepted. An error that begins "Not done:" changed nothing. One that begins "Not confirmed:" may have made the change: read the document before trying again, or it could land twice."""
     return await _planned(documentId, lambda doc: doc_edits.plan_paragraphs(
-        doc, paragraphs, after_text=after_text or "", before_text=before_text or "", at_end=at_end, tab=tabId or ""),
-        what="Adding the text", suggest=suggest, more_note=LAST_PARAGRAPH_NOTE)
+        doc, paragraphs, after_text=after_text or "", before_text=before_text or "", at_end=at_end, tab=tabId or "",
+        suggest=suggest), what="Adding the text", suggest=suggest, more_note=LAST_PARAGRAPH_NOTE)
 
 
 async def add_image_to_doc(
@@ -280,7 +280,8 @@ async def update_doc(
         suggest: Annotated[bool, Field(description=(
             D_SUGGEST + " Google's guide says some kinds cannot be made as suggestions (tabs, named ranges, deleting"
             " a header or footer, table column properties, some document style); Google refuses a batch with one,"
-            " and nothing is done."))] = False) -> str:
+            " and nothing is done. A suggested insertion or deletion that touches a pending one becomes part of"
+            " it."))] = False) -> str:
     pairs = []      # each request as its kind and its object, once checked
     with _app._nothing_sent():
         pairs += doc_edits.check_edits(requests)

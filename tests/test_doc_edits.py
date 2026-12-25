@@ -846,6 +846,63 @@ def test_an_addition_beside_a_suggestion_is_made(parts_, old, new, left):
     assert shape(after) == shape(one(paragraph(*left), "next"))
 
 
+BESIDE = ("as a suggestion it would stand right beside one somebody still has to accept or reject, and Google makes one"
+          " suggestion of two that touch." + SETTLE_FIRST)
+# Measured on 2026-12-25 (issue #35): a suggested insertion or deletion that touches a pending one, on either side
+# and across a line end, gets that one's ID.
+TOUCHING = [
+    # a pure insertion at the left and at the right edge of an insertion, and of a deletion
+    (["2027", text(" by bank transfer", inserted="s.1"), "."], "2027", "2027 at the latest"),
+    ([TWO[1], "b"], f"{INS}six{END}b", f"{INS}six{END}, b"),
+    (["b", TWO[0]], f"b{DEL}twelve{END}", f"b, {DEL}twelve{END}"),
+    ([TWO[0], "b"], f"{DEL}twelve{END}b", f"{DEL}twelve{END}, b"),
+    # the word right before and right after one, replaced or deleted
+    (["total amount", text(" net", inserted="s.1"), " due"], "amount", "sum"),
+    (["total ", text("net ", inserted="s.1"), "amount due"], "amount", "sum"),
+    (["total amount", text(" net", inserted="s.1"), " due"], " amount", ""),
+    (["total", text(" net", deleted="s.1"), " amount due"], " amount", ""),
+    # beside a suggested look, which new words right after it would take on
+    ([text("a", style_change=BOLD), " b"], "a b", "a, b"),
+    (["a ", text("b", style_change=BOLD)], "a b", "a new b"),
+]
+
+
+@pytest.mark.parametrize("parts_, old, new", TOUCHING)
+def test_a_suggestion_that_touches_a_pending_one_is_refused(parts_, old, new):
+    assert refusal(one(paragraph(*parts_), "next"), change(old, new), suggest=True) == (
+        f"Replacement 1: {de._quoted(old)}: {BESIDE}. Nothing was changed.")
+
+
+@pytest.mark.parametrize("parts_, old, new", TOUCHING)
+def test_the_same_change_made_directly_is_planned(parts_, old, new):
+    """Ordinary text put beside a suggestion stays ordinary."""
+    assert checked_plan(one(paragraph(*parts_), "next"), change(old, new)).requests
+
+
+@pytest.mark.parametrize("body, old, new", [
+    # the line end after the place is in a suggestion, and the one before it
+    ([paragraph("carrier.", text("\n", inserted="s.1")), paragraph(text("new", inserted="s.1"))], "carrier.",
+     "carrier. More"),
+    ([paragraph(text("new\n", inserted="s.1")), "carrier."], "carrier.", "Now carrier."),
+    # a whole paragraph goes with its line end, which stands right before the next paragraph's first words
+    (["Whole line.", paragraph(text("New", inserted="s.1"), " words.")], "Whole line.", ""),
+])
+def test_a_suggestion_that_touches_a_pending_one_across_a_line_end_is_refused(body, old, new):
+    assert refusal(one(*body, "next"), change(old, new), suggest=True) == (
+        f"Replacement 1: {de._quoted(old)}: {BESIDE}. Nothing was changed.")
+    assert checked_plan(one(*body, "next"), change(old, new)).requests
+
+
+@pytest.mark.parametrize("old, new", [("a", "the"), ("b", "c"), ("a new", "a, new"), ("new b", "new b, c")])
+def test_a_suggestion_one_ordinary_character_from_a_pending_one_is_planned(old, new):
+    """Measured: with one ordinary character between them the two keep their own IDs."""
+    parts_ = ["a ", text("new", inserted="s.1"), " b"]
+    old, new = (words.replace("new", f"{INS}new{dm.END_OF_SUGGESTION}") for words in (old, new))
+    before = one(paragraph(*parts_), "next")
+    assert checked_plan(before, change(old, new), suggest=True).requests == checked_plan(
+        before, change(old, new)).requests
+
+
 def test_several_places_are_each_listed_with_what_is_around_them():
     before = made(
         tab("t.0", "Main", "x" * 50 + " a term b " + "y" * 50, table(["-", cell("term")]),
@@ -2498,6 +2555,40 @@ def test_nothing_is_added_between_paragraphs_of_one_suggested_insertion(where):
         with pytest.raises(de.DocRefused) as refused:
             planning()
         assert str(refused.value) == de.END_SUGGESTED.format(text=f'"{INS}First{dm.END_OF_SUGGESTION}"')
+
+
+ENDS_IN_ONE, BEGINS_WITH_ONE = paragraph("Old", text(" new", inserted="s.1")), paragraph(text("New", inserted="s.2"),
+                                                                                         " old.")
+
+
+def test_suggested_paragraphs_are_not_hung_where_they_would_touch_a_pending_suggestion():
+    """Measured on 2026-12-25 (issue #35): a paragraph suggested right after a pending insertion gets its ID. The
+    other side of the gap carries them, where ordinary text stands on both sides."""
+    for body, where, direct, suggested in (
+            ([ENDS_IN_ONE, "Next."], {"after_text": "Old"}, 8, 9),
+            (["First.", BEGINS_WITH_ONE], {"before_text": "old."}, 7, 7),
+            ([paragraph("x", text("\n", inserted="s.1")), "", "z"], {"before_text": "z"}, 3, 4)):
+        for suggest, index in ((False, direct), (True, suggested)):
+            plan = addition(one(*body), new(("a", "body")), suggest=suggest, **where)
+            assert [r["insertText"]["location"]["index"] for r in plan.requests if "insertText" in r] == [index]
+
+
+@pytest.mark.parametrize("body, where", [
+    (["x", ENDS_IN_ONE], {"after_text": "Old"}),
+    (["x", ENDS_IN_ONE], END),
+    ([BEGINS_WITH_ONE, "x"], {"before_text": "old."}),
+    ([ENDS_IN_ONE, BEGINS_WITH_ONE], {"after_text": "Old"}),
+    ([ENDS_IN_ONE, BEGINS_WITH_ONE], {"before_text": "old."}),
+    ([paragraph("x", text("\n", inserted="s.1")), ""], END),         # into the empty last paragraph
+])
+def test_suggested_paragraphs_that_would_touch_a_pending_suggestion_on_either_carrier_are_refused(body, where):
+    doc = dm.read(one(*body))
+    with pytest.raises(de.DocRefused) as refused:
+        de.plan_paragraphs(doc, new(("a", "body")), suggest=True, **where)
+    assert str(refused.value) == ("As a suggestion the new paragraphs would stand right beside one somebody still has"
+                                  " to accept or reject, and Google makes one suggestion of two that touch."
+                                  + SETTLE_FIRST + ".")
+    assert de.plan_paragraphs(doc, new(("a", "body")), **where).requests
 
 
 def test_an_item_is_not_put_into_a_list_whose_next_line_end_is_suggested():
