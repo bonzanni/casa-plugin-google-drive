@@ -2219,12 +2219,14 @@ def test_the_requests_of_a_suggested_bullet_after_an_item_of_another_list():
 def test_the_spare_note_says_what_is_true_of_every_case_measured():
     """No count of suggestions (Google made one of some additions with a spare paragraph and two of others), and not
     that the paragraph starts its list (the second of two bullets does not). What to do with it afterwards was measured
-    on 2026-12-26: both deletions left the new item in its list."""
+    on 2026-12-26: that one deletion left the new item in its list in the middle of a list, before a table, at the end
+    of the document and at the end of a table cell; the empty paragraph's own line end Google refuses to delete in the
+    last three."""
     assert spare_note("B") == ('An empty paragraph follows "B". It takes the line end that was there: on that one, a'
                                " suggested paragraph that leaves one list for another can end with no list once"
-                               " accepted. Leave it until the suggestions are accepted. It can be deleted then with"
-                               " update_doc: deleteContentRange over its one position, or, before a table, where"
-                               " Google refuses that, over the line end of the paragraph before it.")
+                               " accepted. Leave it until the suggestions are accepted. It can go then: with"
+                               " update_doc, deleteContentRange from the position before its start to its start (the"
+                               " line end of the paragraph it follows, which keeps its list).")
 
 
 @pytest.mark.parametrize("paragraphs", [
