@@ -168,7 +168,7 @@ def test_a_passage_is_the_renderings_text_between_the_comments_start_and_end():
     assert doc_threads.passages(RENDERING, ids) == {
         "doco.title": "An agreement", "doco.c-1_A": "The cap is twelve months of fees.",
         "doco.outer": "to the court of the place", "doco.inner": "the court", "doco.cell": "Name: A. Example",
-        "doco.two": "the end of one line 3. and the start of the next"}
+        "doco.two": "the end of one line 3.  and the start of the next"}
 
 
 def test_only_the_comments_asked_for_are_looked_up_and_one_without_a_whole_passage_has_none():
@@ -207,6 +207,12 @@ def test_a_comment_the_budget_leaves_out_or_shows_by_its_id_alone_is_not_looked_
     posts_left_out = listed(answer, doc_model.read(answer))
     assert doc_threads.POSTS_LEFT_OUT in posts_left_out["threads_note"]
     assert len(doc_threads.unquoted(posts_left_out)) == 60
+
+
+def test_the_spaces_within_a_line_of_a_passage_stay_and_a_line_end_becomes_one_space():
+    """Astra, round 2: "a  b" is not "a b", which the document can hold too."""
+    rendering = 'Replace "a b" with <comment_start id=doco.c>"a  b",   \n    4.  then\tgo  on <comment_end id=doco.c>.'
+    assert doc_threads.passages(rendering, ["doco.c"]) == {"doco.c": '"a  b", 4.  then\tgo  on'}
 
 
 def test_a_sign_the_rendering_escaped_is_given_as_the_document_has_it():

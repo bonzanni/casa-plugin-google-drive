@@ -142,7 +142,9 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
         listing = doc_threads.listed(answer, doc)
         unquoted = doc_threads.unquoted(listing)
         passages = await _passages(documentId, unquoted, confirm=confirm) if unquoted and _is_doc(facts) else {}
-        result.update(doc_threads.listed(answer, doc, passages) if passages else listing)
+        fuller = doc_threads.listed(answer, doc, passages) if passages else listing
+        # passages that push the listing past its budget down to the IDs alone would cost what it showed without them
+        result.update(listing if doc_threads.ONLY_IDS in fuller.get("threads_note", "") else fuller)
     if facts:
         result["title"] = facts.title
         if facts.mime_type != GOOGLE_DOC:

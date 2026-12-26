@@ -19,6 +19,7 @@ from casa_google_signin import ConfirmationRequired, GoogleSignInNeeded, GoogleT
 
 import doc_edits
 import doc_model
+import doc_threads
 import docs_tools
 import google_args
 import raw_edits
@@ -808,6 +809,27 @@ def test_a_comment_without_a_passage_gets_it_from_one_read_of_googles_rendering(
     assert from_file(got)["on"] == "The cap is twelve months."
     assert fakes["drive"].calls == [details_call(DOC_ID), RENDERING_CALL]
     assert len(got["comments"]) == 7 and "threads_note" not in got
+
+
+def test_passages_that_would_leave_only_the_ids_are_not_put_in(served, fakes):
+    """Astra, round 2: a listing a few characters under its budget keeps what it shows without them."""
+    answer = with_a_comment_from_a_file()
+    post = {"postId": "p", "author": {"displayName": "Jo Example"}, "content": "w" * 290}
+    quoted = [{"commentId": f"doco.q{number:03}", "plainTextQuote": "w" * (30 if number else 1), "status": "OPEN",
+               "headPost": post} for number in range(174)]
+    answer["content"].update(comments=[*quoted, copy.deepcopy(FROM_FILE)], suggestions=[])
+    fakes["docs"].answers["read_doc"] = answer
+    fakes["drive"].answers["read_file_content"] = {"fileContent": "No marks."}
+    without = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert without["threads_note"].startswith(doc_threads.POSTS_LEFT_OUT) and without["comments"][1]["on"] == "w" * 30
+    with_one = doc_threads.listed(answer, doc_model.read(answer), {"doco.c-1_A": "p"})
+    assert doc_threads.ONLY_IDS in with_one["threads_note"]         # one character more than fits
+    fakes["drive"].calls.clear()
+    fakes["drive"].answers["read_file_content"] = {
+        "fileContent": "<comment_start id=doco.c-1_A>p<comment_end id=doco.c-1_A>"}
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert RENDERING_CALL in fakes["drive"].calls
+    assert got["comments"] == without["comments"] and got["threads_note"] == without["threads_note"]
 
 
 def test_when_every_comment_has_googles_passage_the_rendering_is_not_read(served, fakes):
