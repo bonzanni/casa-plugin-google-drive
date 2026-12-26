@@ -212,7 +212,13 @@ def test_a_comment_the_budget_leaves_out_or_shows_by_its_id_alone_is_not_looked_
 def test_the_spaces_within_a_line_of_a_passage_stay_and_a_line_end_becomes_one_space():
     """Astra, round 2: "a  b" is not "a b", which the document can hold too."""
     rendering = 'Replace "a b" with <comment_start id=doco.c>"a  b",   \n    4.  then\tgo  on <comment_end id=doco.c>.'
-    assert doc_threads.passages(rendering, ["doco.c"]) == {"doco.c": '"a  b", 4.  then\tgo  on'}
+    assert doc_threads.passages(rendering, ["doco.c"]) == {"doco.c": '"a  b", 4.  then\tgo  on '}
+
+
+def test_the_spaces_at_the_ends_of_a_passage_stay_and_a_passage_of_spaces_alone_is_none():
+    """Astra and Terra, round 3: in "A = B and C=D" the passage " = " is one place, "=" two."""
+    rendering = "A<comment_start id=doco.c> = <comment_end id=doco.c>B and C=D<comment_start id=doco.s>  \n <comment_end id=doco.s>"
+    assert doc_threads.passages(rendering, ["doco.c", "doco.s"]) == {"doco.c": " = "}
 
 
 def test_a_sign_the_rendering_escaped_is_given_as_the_document_has_it():

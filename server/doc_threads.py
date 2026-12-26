@@ -210,7 +210,7 @@ def unquoted(listing: dict) -> list[str]:
 def passages(rendering, ids: list[str]) -> dict:
     """The passage of each of these comments in Google's text rendering of the document, which marks it with a start
     and an end that name the comment. Other comments' marks inside it are taken out, a passage across lines is made
-    one line (the spaces within a line stay as they are), and a sign the rendering put a backslash before is given as it is in the document (measured
+    one line (the other spaces stay as they are, those at its ends too), and a sign the rendering put a backslash before is given as it is in the document (measured
     2026-12-26: `<`, `>`, `_` and a backtick typed in a document come as `\\<`, `\\>`, `\\_` and a backslash before
     the backtick, so text in a document is never read as a mark). The rendering's own Markdown, such as `**`, stays."""
     found = {}
@@ -222,8 +222,8 @@ def passages(rendering, ids: list[str]) -> dict:
         ends = rendering.find(end, begins + len(start)) if begins >= 0 else -1
         if ends < 0:
             continue
-        passage = _ESCAPED.sub(r"\1", _LINE_END.sub(" ", _MARK.sub("", rendering[begins + len(start):ends]))).strip()
-        if passage:
+        passage = _ESCAPED.sub(r"\1", _LINE_END.sub(" ", _MARK.sub("", rendering[begins + len(start):ends])))
+        if passage.strip():
             found[name] = passage
     return found
 

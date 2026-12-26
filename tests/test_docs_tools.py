@@ -839,7 +839,8 @@ def test_when_every_comment_has_googles_passage_the_rendering_is_not_read(served
 
 
 @pytest.mark.parametrize("rendering", [GoogleToolError("File not found."), GoogleUnavailable("Google did not answer."),
-                                       {"text": "not data"}, {"fileContent": None}, {"fileContent": "No marks."}])
+                                       {"text": "not data"}, {"fileContent": None}, {"fileContent": "No marks."},
+                                       None, "plain text", ["a list"]])
 def test_a_rendering_that_cannot_be_read_or_marks_nothing_leaves_the_listing_as_it_was(served, fakes, rendering):
     fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
     fakes["drive"].answers["read_file_content"] = rendering

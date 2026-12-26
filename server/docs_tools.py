@@ -109,15 +109,15 @@ def _is_doc(facts) -> bool:
 async def _passages(documentId: str, comments: list[str], *, confirm: str) -> dict:
     """The passages of comments the listing shows without one (those that came in with an uploaded file), from
     Google's text rendering of the document: one more read. Unless Google asks first or the sign-in has ended, a
-    rendering that cannot be read leaves them without one."""
+    rendering that cannot be read or made sense of leaves them without one."""
     try:
         rendering = await _app._call("read_file_content", {"fileId": documentId, "includeComments": True},
                                      confirm=confirm)
+        return doc_threads.passages(rendering.get("fileContent"), comments)
     except (ConfirmationRequired, GoogleSignInNeeded):
         raise
-    except Exception:
+    except Exception:           # the read refused or failed, or an answer that is not Google's usual one
         return {}
-    return doc_threads.passages(rendering.get("fileContent"), comments)
 
 
 async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False,
