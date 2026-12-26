@@ -1,5 +1,6 @@
 """Listing Google Docs threads, commenting and settling suggestions."""
 import json
+import re
 from dataclasses import dataclass
 
 import doc_edits
@@ -20,18 +21,19 @@ POSTS_LEFT_OUT_TEXTS_CUT = "The posts are left out and the other texts cut short
 ONLY_IDS = "Only the IDs fit;" + _WHOLE
 
 
-def _suggested(value, inside=False):
-    """IDs can be list entries or keys of change maps, anywhere under a suggested… key."""
+def _suggested(value, under=""):
+    """Each ID with the suggested… key it stands under: IDs can be list entries or keys of change maps, anywhere
+    under such a key."""
     if isinstance(value, dict):
         for key, child in value.items():
-            if inside:
-                yield key
-            yield from _suggested(child, inside or key.startswith("suggested"))
+            if under:
+                yield key, under
+            yield from _suggested(child, under or (key if key.startswith("suggested") else ""))
     elif isinstance(value, list):
         for child in value:
-            yield from _suggested(child, inside)
-    elif inside and isinstance(value, str):
-        yield value
+            yield from _suggested(child, under)
+    elif under and isinstance(value, str):
+        yield value, under
 
 
 def _paragraphs(content, contents_start=None):
@@ -54,21 +56,38 @@ def _tabs(tabs):
         yield from _tabs(tab.get("childTabs", []))
 
 
-def _lines(document, doc, suggestions):
-    """The first ten distinct body lines per open suggestion, across all tabs."""
-    found = {s["suggestionId"]: [] for s in suggestions}
+def _marked(document, doc, suggestions):
+    """Per open suggestion, from the bodies of all tabs: its first ten distinct lines, and the suggested… keys it
+    stands under."""
+    lines = {s["suggestionId"]: [] for s in suggestions}
+    keys = {s["suggestionId"]: set() for s in suggestions}
     for tab in _tabs(document.get("tabs", [])):
         name = tab.get("tabProperties", {}).get("tabId", "")
         body = tab.get("documentTab", {}).get("body", {})
         starts = {}
         for start, paragraph in _paragraphs(body.get("content", [])):
-            for key in _suggested(paragraph):
-                if key in found:
+            for key, under in _suggested(paragraph):
+                if key in lines:
                     starts.setdefault(key, set()).add(start)
+                    keys[key].add(under)
         for key, positions in starts.items():
-            for start in sorted(positions)[:10 - len(found[key])]:
-                found[key].append(f"{name} {start}" if len(doc.tabs) > 1 else start)
-    return found
+            for start in sorted(positions)[:10 - len(lines[key])]:
+                lines[key].append(f"{name} {start}" if len(doc.tabs) > 1 else start)
+    return lines, keys
+
+
+# What a suggestion is when Google gives no words for it, by the key the document holds it under, in this order.
+MARKS = {"suggestedInsertionIds": "something added", "suggestedDeletionIds": "something deleted",
+         "suggestedTextStyleChanges": "the look or the link of text", "suggestedParagraphStyleChanges": "a paragraph's style",
+         "suggestedBulletChanges": "a list item's bullet or number"}
+NO_WORDS = "Google gives no description of this one."
+NO_WORDS_BUT = NO_WORDS + " The document marks it as: {marks}."
+
+
+def _undescribed(keys) -> str:
+    """`what` for a suggestion Google describes in no words: what the document marks it as, if it does."""
+    marks = [words for key, words in MARKS.items() if key in keys] + sorted(set(keys) - set(MARKS))
+    return NO_WORDS_BUT.format(marks=", ".join(marks)) if marks else NO_WORDS
 
 
 def _author(post):
@@ -88,14 +107,15 @@ def _post(post):
     return _given({"postId": post.get("postId"), **_author(post), "text": text})
 
 
-def _comment(thread):
+def _comment(thread, passages):
     posts = [*([thread["headPost"]] if "headPost" in thread else []), *thread.get("replies", [])]
-    return _given({"commentId": thread["commentId"], "on": thread.get("plainTextQuote"),
+    return _given({"commentId": thread["commentId"],
+                   "on": thread.get("plainTextQuote") or passages.get(thread["commentId"]),
                    "resolved": thread.get("status") == "RESOLVED", "posts": [_post(post) for post in posts]})
 
 
-def _suggestion(thread, lines):
-    return _given({"suggestionId": thread["suggestionId"], "what": thread.get("summaryText"),
+def _suggestion(thread, lines, keys):
+    return _given({"suggestionId": thread["suggestionId"], "what": thread.get("summaryText") or _undescribed(keys),
                    **_author(thread.get("headPost", {})),
                    "replies": [_post(post) for post in thread.get("replies", [])], "lines": lines})
 
@@ -173,17 +193,65 @@ def _fit(result):
             return
 
 
-def listed(answer: dict, doc: Doc) -> dict:
-    """List comments and open suggestions for the whole document, even when only one tab is read."""
+START, END = "<comment_start id={id}>", "<comment_end id={id}>"
+_MARK = re.compile(r"<comment_(?:start|end) id=[^>\s]*>")
+_LINE_END = re.compile(r"\s*\n\s*")
+_ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")        # a backslash before an ASCII punctuation sign, as Markdown escapes
+
+
+def unquoted(listing: dict) -> list[str]:
+    """The comments this listing shows without a passage, which Google gave none for: those that came in with an
+    uploaded file. None when only the IDs fit: a passage would not be shown."""
+    if ONLY_IDS in listing.get("threads_note", ""):
+        return []
+    return [comment["commentId"] for comment in listing["comments"] if "on" not in comment]
+
+
+def passages(rendering, ids: list[str]) -> dict:
+    """The passage of each of these comments in Google's text rendering of the document, which marks it with a start
+    and an end that name the comment. Other comments' marks inside it are taken out, a passage across lines is made
+    one line (the other spaces stay as they are, those at its ends too), and a sign the rendering put a backslash before is given as it is in the document (measured
+    2026-12-26: `<`, `>`, `_` and a backtick typed in a document come as `\\<`, `\\>`, `\\_` and a backslash before
+    the backtick, so text in a document is never read as a mark). The rendering's own Markdown, such as `**`, stays."""
+    found = {}
+    if not isinstance(rendering, str):
+        return found
+    for name in ids:
+        start, end = START.format(id=name), END.format(id=name)
+        begins = rendering.find(start)
+        ends = rendering.find(end, begins + len(start)) if begins >= 0 else -1
+        if ends < 0:
+            continue
+        passage = _ESCAPED.sub(r"\1", _LINE_END.sub(" ", _MARK.sub("", rendering[begins + len(start):ends])))
+        if passage.strip():
+            found[name] = passage
+    return found
+
+
+PASSAGES_NOTE = ("Google gives no passage for a comment that came in with an uploaded file. Its \"on\" here is from"
+                 " Google's text of the document, read a moment later: close to the document's words, not always the"
+                 " same (Markdown signs such as ** around bold words can be in it). Find the words in the listing"
+                 " before you quote them.")
+
+
+def listed(answer: dict, doc: Doc, passages: dict | None = None) -> dict:
+    """List comments and open suggestions for the whole document, even when only one tab is read. `passages`: the
+    passage of a comment Google gives none for, by its ID, from Google's text rendering; `passages_note` says what
+    such a passage is, counts in the budget, and is there only when the listing shows one."""
     document = answer["content"]
-    comments = [_comment(thread) for thread in document.get("comments", [])]
+    comments = [_comment(thread, passages or {}) for thread in document.get("comments", [])]
     comments.sort(key=lambda thread: thread.get("resolved", False))
     suggestions = document.get("suggestions", [])
     pending = [s for s in suggestions if s.get("status") == "OPEN"]
-    lines = _lines(document, doc, pending) if pending else {}
-    result = {"comments": comments, "suggestions": [_suggestion(s, lines[s["suggestionId"]]) for s in pending],
+    lines, keys = _marked(document, doc, pending)
+    result = {"comments": comments,
+              "suggestions": [_suggestion(s, lines[s["suggestionId"]], keys[s["suggestionId"]]) for s in pending],
               "settled": len(suggestions) - len(pending)}
+    if passages:
+        result["passages_note"] = PASSAGES_NOTE
     _fit(result)
+    if passages and not any(comment.get("on") and comment["commentId"] in passages for comment in result["comments"]):
+        del result["passages_note"]
     return result
 
 

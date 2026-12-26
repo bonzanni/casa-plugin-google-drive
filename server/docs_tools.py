@@ -101,6 +101,25 @@ async def _details(documentId: str, *, confirm: str):
         return None
 
 
+def _is_doc(facts) -> bool:
+    """A Google Doc, as far as is known: Google's text rendering marks the comments of one, not of a Word file."""
+    return facts is None or facts.mime_type == GOOGLE_DOC
+
+
+async def _passages(documentId: str, comments: list[str], *, confirm: str) -> dict:
+    """The passages of comments the listing shows without one (those that came in with an uploaded file), from
+    Google's text rendering of the document: one more read. Unless Google asks first or the sign-in has ended, a
+    rendering that cannot be read or made sense of leaves them without one."""
+    try:
+        rendering = await _app._call("read_file_content", {"fileId": documentId, "includeComments": True},
+                                     confirm=confirm)
+        return doc_threads.passages(rendering.get("fileContent"), comments)
+    except (ConfirmationRequired, GoogleSignInNeeded):
+        raise
+    except Exception:           # the read refused or failed, or an answer that is not Google's usual one
+        return {}
+
+
 async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False,
                         from_line: Annotated[int, Field(ge=0)] = 0, revision: str | None = None,
                         threads: bool = False, *, confirm: str) -> str:
@@ -116,11 +135,16 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
     if from_line and (not doc.revision or revision != doc.revision):
         raise ValueError(CHANGED)
     result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
+    facts = None if from_line else await _details(documentId, confirm=confirm)
     if from_line:
         del result["title"]
     elif threads:
-        result.update(doc_threads.listed(answer, doc))
-    facts = None if from_line else await _details(documentId, confirm=confirm)
+        listing = doc_threads.listed(answer, doc)
+        unquoted = doc_threads.unquoted(listing)
+        passages = await _passages(documentId, unquoted, confirm=confirm) if unquoted and _is_doc(facts) else {}
+        fuller = doc_threads.listed(answer, doc, passages) if passages else listing
+        # a listing that, to fit with the passages, shows none of them would only cost what it showed without them
+        result.update(fuller if "passages_note" in fuller else listing)
     if facts:
         result["title"] = facts.title
         if facts.mime_type != GOOGLE_DOC:
