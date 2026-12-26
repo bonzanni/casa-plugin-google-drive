@@ -94,7 +94,9 @@ OPEN_ADDRESS = "Give the full https address of an image that opens without signi
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
 
 SPARE = ("An empty paragraph follows {text}. It takes the line end that was there: on that one, a suggested paragraph that"
-         " leaves one list for another can end with no list once accepted.")
+         " leaves one list for another can end with no list once accepted. Leave it until the suggestions are accepted."
+         " It can be deleted then with update_doc: deleteContentRange over its one position, or, where Google refuses"
+         " that (before a table, at the end), over the line end of the paragraph before it.")
 NO_NUMBER = ("The headings like {them} are numbered by a list, which Google's tools cannot put a new heading into here:"
              " {names} {have} no number.")
 
