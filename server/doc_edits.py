@@ -93,6 +93,8 @@ END_SUGGESTED = ("The end of the paragraph {text}, or its style or list, is in a
 OPEN_ADDRESS = "Give the full https address of an image that opens without signing in."
 NO_SUCH_IMAGE = 'The document has no image "{image}". Its images: {images}.'
 
+SPARE = ("An empty paragraph follows {text}. It takes the line end that was there: on that one, a suggested paragraph that"
+         " leaves one list for another can end with no list once accepted.")
 NO_NUMBER = ("The headings like {them} are numbered by a list, which Google's tools cannot put a new heading into here:"
              " {names} {have} no number.")
 
@@ -184,6 +186,7 @@ class _Group:
     carrier: Paragraph
     side: str           # "after" the carrier's text, "before" it, or "into" a carrier that is empty
     new: list           # (style, text) of each
+    spare: bool = False  # "after" or "into": an empty paragraph follows them and takes the carrier's line end
 
     @property
     def start(self) -> int:
@@ -864,10 +867,14 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
     additions = [_addition(doc, group) for group in groups]
     result = {"added": len(new), "where": where}
     unnumbered = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for _, texts in reversed(additions) for text in texts]
+    notes = [SPARE.format(text=_quoted(group.new[-1][1].replace(LINE_BREAK, SHOWN_BREAK)))
+             for group in groups if group.spare]
     if unnumbered:
         them, have = ("them", "have") if len(unnumbered) > 1 else ("it", "has")
         names = ", ".join(_and_more(unnumbered[:PLACES], len(unnumbered)))
-        result["note"] = NO_NUMBER.format(them=them, names=names, have=have)
+        notes.append(NO_NUMBER.format(them=them, names=names, have=have))
+    if notes:
+        result["note"] = " ".join(notes)
     return Plan([request for requests, _ in additions for request in requests], result)
 
 
@@ -974,7 +981,7 @@ def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool
     _check_end(left)
     if _joins_a_suggestion(before, left, 0, suggest):
         raise DocRefused(ADDED_BESIDE_SUGGESTED)
-    return [_Group(left, "into", new)], where
+    return [_Group(left, "into", new, spare=suggest and _leaves_for_a_list_of_its_own(left, new))], where
 
 
 def _beside(doc: Doc, anchor: Paragraph, new: list, *, after: bool,
@@ -1033,7 +1040,14 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
     line end holds a suggestion (its own text, or the paragraph's style or list) carries none, nor does one whose
     place for them joins a pending suggestion: put there directly, the one after a gap inside a suggestion; as a
     suggestion (`suggest`), either one where pending-suggestion content stands right beside that place. So a gap
-    gives the same requests from whichever side it is named."""
+    gives the same requests from whichever side it is named.
+
+    As a suggestion, the last paragraph cut from the one before the gap ends on that one's old line end. When it
+    would leave that one's list for a list of its own there, Google can make two suggestions of the two steps, and the
+    one accepted first wins (measured 2026-12-26, issue #38: the same requests came back as one suggestion or as
+    two). The group then gets a spare paragraph, which takes the old line end. The cut is the one of a direct plan:
+    hanging them on the one after the gap instead changed, in three review rounds, something else each time (which
+    heading has a number, which list numbers it, an image beside the text)."""
     styles = [style for style, _ in new]
     on_the_left = left and not _end_holds_a_suggestion(left) and not _joins_a_suggestion(
         _gap(doc, left, after=False)[0], left, len(left.units), suggest)
@@ -1052,7 +1066,18 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
         return len(numbered), _joining(left, before) + _joining(right, after[::-1]), at in (0, len(new)), at
 
     at = max(cuts, key=fit)
-    return [group for group in (_Group(right, "before", new[at:]), _Group(left, "after", new[:at])) if group.new]
+    spare = suggest and _leaves_for_a_list_of_its_own(left, new[:at])
+    return [group for group in (_Group(right, "before", new[at:]), _Group(left, "after", new[:at], spare=spare))
+            if group.new]
+
+
+def _leaves_for_a_list_of_its_own(carrier: Paragraph | None, new: list) -> bool:
+    """Whether the last of the paragraphs put after this carrier's text, or into it when it is empty, is taken out of
+    its list and put in a new one: it is a bullet or a number, the carrier is in a list, and the paragraphs are not
+    one run of the carrier's own kind, which stays in its list (as `_addition` decides it)."""
+    styles = [style for style, _ in new]
+    return bool(styles and carrier and carrier.list_id and styles[-1] in _PRESETS
+                and any(style != carrier.kind for style in styles))
 
 
 def _numbers(doc: Doc, neighbour: Paragraph, style: str) -> bool:
@@ -1082,7 +1107,8 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
     their style in the tab have one."""
     carrier, segment = group.carrier, _segment(group.carrier)
     text = "\n".join(text for _, text in group.new)
-    text = {"after": "\n" + text, "before": text + "\n", "into": text}[group.side]
+    spare = "\n" if group.spare else ""
+    text = {"after": "\n" + text + spare, "before": text + "\n", "into": text + spare}[group.side]
     at = carrier.end - 1 if group.side == "after" else carrier.start
     requests = [{"insertText": {"location": {"index": at, **segment}, "text": text}}] if text else []
     runs = [(style, [text for _, text in run]) for style, run in groupby(group.new, key=lambda each: each[0])]
@@ -1115,6 +1141,11 @@ def _addition(doc: Doc, group: _Group) -> tuple[list[dict], list[str]]:
             requests.append({"updateTextStyle": {"range": {**whole, "endIndex": end - 1}, "textStyle": look,
                                                  "fields": ",".join(TS)}})
         start, above = end, replace(carrier, kind=style) if stays else None
+    if group.spare:                             # the empty paragraph on the carrier's line end: plain, in no list
+        whole = {"startIndex": start, "endIndex": start + 1, **segment}
+        requests += [{"deleteParagraphBullets": {"range": whole}},
+                     {"updateParagraphStyle": {"range": whole, "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                                               "fields": ",".join(PS)}}]
     return requests + lists[::-1], unnumbered
 
 
