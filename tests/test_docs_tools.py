@@ -809,7 +809,7 @@ def test_a_comment_without_a_passage_gets_it_from_one_read_of_googles_rendering(
     assert from_file(got)["on"] == "The cap is twelve months."
     assert fakes["drive"].calls == [details_call(DOC_ID), RENDERING_CALL]
     assert len(got["comments"]) == 7 and "threads_note" not in got
-    assert got["passages_note"] == docs_tools.FROM_RENDERING
+    assert got["passages_note"] == doc_threads.PASSAGES_NOTE
 
 
 def test_the_listing_says_that_a_passage_from_the_rendering_is_not_always_the_documents_words(served, fakes):
@@ -846,6 +846,46 @@ def test_passages_that_would_leave_only_the_ids_are_not_put_in(served, fakes):
     assert RENDERING_CALL in fakes["drive"].calls
     assert got["comments"] == without["comments"] and got["threads_note"] == without["threads_note"]
     assert "passages_note" not in got
+
+
+def many_quoted(count, post_length, **from_file):
+    """An answer with this many comments Google quotes, each with one post, and the one from a file last."""
+    answer = with_a_comment_from_a_file()
+    post = {"postId": "p", "author": {"displayName": "Jo Example"}, "content": "w" * post_length}
+    quoted = [{"commentId": f"doco.q{number:03}", "plainTextQuote": "quoted", "status": "OPEN", "headPost": post}
+              for number in range(count)]
+    answer["content"].update(comments=[*quoted, dict(copy.deepcopy(FROM_FILE), **from_file)], suggestions=[])
+    return answer
+
+
+def test_a_passage_that_makes_the_listing_leave_its_comment_out_is_not_put_in(served, fakes):
+    """Astra and Terra, round 5: the resolved comment is shown without a passage, not left out with a note about one."""
+    answer = many_quoted(28, 296, status="RESOLVED")
+    fakes["docs"].answers["read_doc"] = answer
+    fakes["drive"].answers["read_file_content"] = {
+        "fileContent": f"<comment_start id=doco.c-1_A>{'p' * 300}<comment_end id=doco.c-1_A>"}
+    alone = doc_threads.listed(answer, doc_model.read(answer))
+    assert "threads_note" not in alone and len(alone["comments"]) == 29
+    with_it = doc_threads.listed(answer, doc_model.read(answer), {"doco.c-1_A": "p" * 300})
+    assert len(with_it["comments"]) == 28 and "passages_note" not in with_it
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert RENDERING_CALL in fakes["drive"].calls
+    assert got["comments"] == alone["comments"] and "passages_note" not in got and "threads_note" not in got
+
+
+def test_the_note_about_passages_counts_in_the_budget_of_the_threads(served, fakes):
+    """Astra and Terra, round 5: the listing and the passage fit, and with the note they have to be made to."""
+    answer = many_quoted(29, 292)
+    fakes["docs"].answers["read_doc"] = answer
+    fakes["drive"].answers["read_file_content"] = copy.deepcopy(RENDERING)
+    alone = doc_threads.listed(answer, doc_model.read(answer))
+    size = len(json.dumps(alone, ensure_ascii=False)) + len(', "on": "The cap is twelve months."')
+    note = len(', "passages_note": ' + json.dumps(doc_threads.PASSAGES_NOTE))
+    assert "threads_note" not in alone and size <= doc_threads.THREADS_LIMIT < size + note
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    threads = {key: got[key] for key in ("comments", "suggestions", "settled", "threads_note", "passages_note")}
+    assert from_file(got)["on"] == "The cap is twelve months." and got["passages_note"] == doc_threads.PASSAGES_NOTE
+    assert got["threads_note"] and len(json.dumps(threads, ensure_ascii=False)) <= doc_threads.THREADS_LIMIT
 
 
 def test_when_every_comment_has_googles_passage_the_rendering_is_not_read(served, fakes):

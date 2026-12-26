@@ -101,12 +101,6 @@ async def _details(documentId: str, *, confirm: str):
         return None
 
 
-FROM_RENDERING = ("Google gives no passage for a comment that came in with an uploaded file. Its \"on\" here is from"
-                  " Google's text of the document, read a moment later: close to the document's words, not always the"
-                  " same (Markdown signs such as ** around bold words can be in it). Find the words in the listing"
-                  " before you quote them.")
-
-
 def _is_doc(facts) -> bool:
     """A Google Doc, as far as is known: Google's text rendering marks the comments of one, not of a Word file."""
     return facts is None or facts.mime_type == GOOGLE_DOC
@@ -149,10 +143,8 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
         unquoted = doc_threads.unquoted(listing)
         passages = await _passages(documentId, unquoted, confirm=confirm) if unquoted and _is_doc(facts) else {}
         fuller = doc_threads.listed(answer, doc, passages) if passages else listing
-        # passages that push the listing past its budget down to the IDs alone would cost what it showed without them
-        if passages and doc_threads.ONLY_IDS not in fuller.get("threads_note", ""):
-            listing = {**fuller, "passages_note": FROM_RENDERING}
-        result.update(listing)
+        # a listing that, to fit with the passages, shows none of them would only cost what it showed without them
+        result.update(fuller if "passages_note" in fuller else listing)
     if facts:
         result["title"] = facts.title
         if facts.mime_type != GOOGLE_DOC:

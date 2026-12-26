@@ -78,7 +78,7 @@ def _marked(document, doc, suggestions):
 
 # What a suggestion is when Google gives no words for it, by the key the document holds it under, in this order.
 MARKS = {"suggestedInsertionIds": "something added", "suggestedDeletionIds": "something deleted",
-         "suggestedTextStyleChanges": "the look of text", "suggestedParagraphStyleChanges": "a paragraph's style",
+         "suggestedTextStyleChanges": "the look or the link of text", "suggestedParagraphStyleChanges": "a paragraph's style",
          "suggestedBulletChanges": "a list item's bullet or number"}
 NO_WORDS = "Google gives no description of this one."
 NO_WORDS_BUT = NO_WORDS + " The document marks it as: {marks}."
@@ -228,9 +228,16 @@ def passages(rendering, ids: list[str]) -> dict:
     return found
 
 
+PASSAGES_NOTE = ("Google gives no passage for a comment that came in with an uploaded file. Its \"on\" here is from"
+                 " Google's text of the document, read a moment later: close to the document's words, not always the"
+                 " same (Markdown signs such as ** around bold words can be in it). Find the words in the listing"
+                 " before you quote them.")
+
+
 def listed(answer: dict, doc: Doc, passages: dict | None = None) -> dict:
     """List comments and open suggestions for the whole document, even when only one tab is read. `passages`: the
-    passage of a comment Google gives none for, by its ID."""
+    passage of a comment Google gives none for, by its ID, from Google's text rendering; `passages_note` says what
+    such a passage is, counts in the budget, and is there only when the listing shows one."""
     document = answer["content"]
     comments = [_comment(thread, passages or {}) for thread in document.get("comments", [])]
     comments.sort(key=lambda thread: thread.get("resolved", False))
@@ -240,7 +247,11 @@ def listed(answer: dict, doc: Doc, passages: dict | None = None) -> dict:
     result = {"comments": comments,
               "suggestions": [_suggestion(s, lines[s["suggestionId"]], keys[s["suggestionId"]]) for s in pending],
               "settled": len(suggestions) - len(pending)}
+    if passages:
+        result["passages_note"] = PASSAGES_NOTE
     _fit(result)
+    if passages and not any(comment.get("on") and comment["commentId"] in passages for comment in result["comments"]):
+        del result["passages_note"]
     return result
 
 

@@ -133,8 +133,8 @@ def test_the_marks_of_a_suggestion_without_words_come_in_one_order_and_an_unknow
     changed["paragraph"]["suggestedBulletChanges"] = {"s.style": {}}
     other["paragraph"]["suggestedPositionedObjectIds"] = {"kix.box": ["s.style"]}
     assert what(tab("t.0", "One", other, changed, styled, inserted, "s.style"), summaryText="") == (
-        "Google gives no description of this one. The document marks it as: something added, something deleted, the look of"
-        " text, a paragraph's style, a list item's bullet or number, suggestedPositionedObjectIds.")
+        "Google gives no description of this one. The document marks it as: something added, something deleted, the"
+        " look or the link of text, a paragraph's style, a list item's bullet or number, suggestedPositionedObjectIds.")
 
 
 def test_a_suggestion_without_words_that_the_body_does_not_mark_says_only_that():
