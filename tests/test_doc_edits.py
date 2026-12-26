@@ -2226,7 +2226,8 @@ def test_the_spare_note_says_what_is_true_of_every_case_measured():
                                " suggested paragraph that leaves one list for another can end with no list once"
                                " accepted. Leave it until the suggestions are accepted. It can go then: with"
                                " update_doc, deleteContentRange from the position before its start to its start (the"
-                               " line end of the paragraph it follows, which keeps its list).")
+                               " line end of the paragraph it follows, which keeps its list; measured in the body"
+                               " and in a table cell).")
 
 
 @pytest.mark.parametrize("paragraphs", [
