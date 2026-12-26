@@ -809,6 +809,21 @@ def test_a_comment_without_a_passage_gets_it_from_one_read_of_googles_rendering(
     assert from_file(got)["on"] == "The cap is twelve months."
     assert fakes["drive"].calls == [details_call(DOC_ID), RENDERING_CALL]
     assert len(got["comments"]) == 7 and "threads_note" not in got
+    assert got["passages_note"] == docs_tools.FROM_RENDERING
+
+
+def test_the_listing_says_that_a_passage_from_the_rendering_is_not_always_the_documents_words(served, fakes):
+    """Three review rounds found ways the rendering's text differs from the document's (spaces, Markdown signs, a
+    change made between the two reads): the result says what the passage is, and nothing else carries the note."""
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
+    fakes["drive"].answers["read_file_content"] = {
+        "fileContent": "<comment_start id=doco.c-1_A>The **cap** is twelve months.<comment_end id=doco.c-1_A>"}
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert from_file(got)["on"] == "The **cap** is twelve months." and "Markdown signs" in got["passages_note"]
+    fakes["drive"].answers["read_file_content"] = {"fileContent": "No marks."}
+    assert "passages_note" not in json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    fakes["docs"].answers["read_doc"] = with_threads()
+    assert "passages_note" not in json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
 
 
 def test_passages_that_would_leave_only_the_ids_are_not_put_in(served, fakes):
@@ -830,6 +845,7 @@ def test_passages_that_would_leave_only_the_ids_are_not_put_in(served, fakes):
     got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
     assert RENDERING_CALL in fakes["drive"].calls
     assert got["comments"] == without["comments"] and got["threads_note"] == without["threads_note"]
+    assert "passages_note" not in got
 
 
 def test_when_every_comment_has_googles_passage_the_rendering_is_not_read(served, fakes):
