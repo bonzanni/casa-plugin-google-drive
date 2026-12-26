@@ -107,9 +107,9 @@ def _is_doc(facts) -> bool:
 
 
 async def _passages(documentId: str, comments: list[str], *, confirm: str) -> dict:
-    """The passages of comments that Google's read gives none for (those that came in with an uploaded file), from
-    its text rendering of the document: one more read. Unless Google asks first or the sign-in has ended, a rendering
-    that cannot be read leaves them without one."""
+    """The passages of comments the listing shows without one (those that came in with an uploaded file), from
+    Google's text rendering of the document: one more read. Unless Google asks first or the sign-in has ended, a
+    rendering that cannot be read leaves them without one."""
     try:
         rendering = await _app._call("read_file_content", {"fileId": documentId, "includeComments": True},
                                      confirm=confirm)
@@ -139,9 +139,10 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
     if from_line:
         del result["title"]
     elif threads:
-        unquoted = doc_threads.unquoted(answer)
+        listing = doc_threads.listed(answer, doc)
+        unquoted = doc_threads.unquoted(listing)
         passages = await _passages(documentId, unquoted, confirm=confirm) if unquoted and _is_doc(facts) else {}
-        result.update(doc_threads.listed(answer, doc, passages))
+        result.update(doc_threads.listed(answer, doc, passages) if passages else listing)
     if facts:
         result["title"] = facts.title
         if facts.mime_type != GOOGLE_DOC:

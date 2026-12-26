@@ -133,7 +133,7 @@ def test_the_marks_of_a_suggestion_without_words_come_in_one_order_and_an_unknow
     changed["paragraph"]["suggestedBulletChanges"] = {"s.style": {}}
     other["paragraph"]["suggestedPositionedObjectIds"] = {"kix.box": ["s.style"]}
     assert what(tab("t.0", "One", other, changed, styled, inserted, "s.style"), summaryText="") == (
-        "Google gives no description of this one. The document marks it as: text added, text deleted, the look of"
+        "Google gives no description of this one. The document marks it as: something added, something deleted, the look of"
         " text, a paragraph's style, a list item's bullet or number, suggestedPositionedObjectIds.")
 
 
@@ -181,12 +181,40 @@ def test_a_rendering_that_is_no_text_gives_no_passage(rendering):
     assert doc_threads.passages(rendering, ["doco.c-1_A"]) == {}
 
 
-def test_the_comments_google_gives_no_passage_for_are_named():
+def test_the_comments_a_listing_shows_without_a_passage_are_named():
     quoted = PENDING["comments"][0]
     answer = made(tab("t.0", "One", "Body"))
-    assert doc_threads.unquoted(answer) == []
+    assert doc_threads.unquoted(listed(answer, doc_model.read(answer))) == []
     answer["content"]["comments"] = [quoted, FROM_FILE, dict(FROM_FILE, commentId="doco.other", plainTextQuote="")]
-    assert doc_threads.unquoted(answer) == ["doco.c-1_A", "doco.other"]
+    assert doc_threads.unquoted(listed(answer, doc_model.read(answer))) == ["doco.c-1_A", "doco.other"]
+
+
+def test_a_comment_the_budget_leaves_out_or_shows_by_its_id_alone_is_not_looked_up():
+    """A passage that would not be shown is not worth a read."""
+    answer = made(tab("t.0", "One", "Body"))
+    long_post = {"postId": "p", "author": {"displayName": "Jo Example"}, "content": "w" * 290}
+    quoted = [{"commentId": f"doco.q{n}", "plainTextQuote": "Body", "status": "OPEN", "headPost": long_post,
+               "replies": [long_post] * 3} for n in range(12)]
+    answer["content"]["comments"] = [*quoted, dict(FROM_FILE, status="RESOLVED")]
+    left_out = listed(answer, doc_model.read(answer))
+    assert "resolved comment threads are not shown" in left_out["threads_note"]
+    assert doc_threads.unquoted(left_out) == []
+    answer["content"]["comments"] = [dict(FROM_FILE, commentId=f"doco.f{n}", replies=[long_post] * 3)
+                                     for n in range(600)]
+    ids_only = listed(answer, doc_model.read(answer))
+    assert doc_threads.ONLY_IDS in ids_only["threads_note"] and doc_threads.unquoted(ids_only) == []
+    answer["content"]["comments"] = answer["content"]["comments"][:60]
+    posts_left_out = listed(answer, doc_model.read(answer))
+    assert doc_threads.POSTS_LEFT_OUT in posts_left_out["threads_note"]
+    assert len(doc_threads.unquoted(posts_left_out)) == 60
+
+
+def test_a_sign_the_rendering_escaped_is_given_as_the_document_has_it():
+    """Measured 2026-12-26: text typed in a document that looks like a mark comes escaped, so it is never one."""
+    rendering = ("<comment_start id=doco.c>Literal \\<comment\\_start id=abc\\>text\\<comment\\_end id=abc\\> and"
+                 " \\`\\<comment\\_start id=doco.c\\>\\` here, a\\\\b.<comment_end id=doco.c>")
+    assert doc_threads.passages(rendering, ["doco.c", "abc"]) == {
+        "doco.c": "Literal <comment_start id=abc>text<comment_end id=abc> and `<comment_start id=doco.c>` here, a\\b."}
 
 
 def test_a_comment_without_googles_passage_takes_the_one_given_and_googles_own_wins():

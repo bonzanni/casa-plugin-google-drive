@@ -77,7 +77,7 @@ def _marked(document, doc, suggestions):
 
 
 # What a suggestion is when Google gives no words for it, by the key the document holds it under, in this order.
-MARKS = {"suggestedInsertionIds": "text added", "suggestedDeletionIds": "text deleted",
+MARKS = {"suggestedInsertionIds": "something added", "suggestedDeletionIds": "something deleted",
          "suggestedTextStyleChanges": "the look of text", "suggestedParagraphStyleChanges": "a paragraph's style",
          "suggestedBulletChanges": "a list item's bullet or number"}
 NO_WORDS = "Google gives no description of this one."
@@ -195,17 +195,23 @@ def _fit(result):
 
 START, END = "<comment_start id={id}>", "<comment_end id={id}>"
 _MARK = re.compile(r"<comment_(?:start|end) id=[^>\s]*>")
+_ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")        # a backslash before an ASCII punctuation sign, as Markdown escapes
 
 
-def unquoted(answer: dict) -> list[str]:
-    """The comments Google gives no passage for: those that came in with an uploaded file."""
-    return [thread["commentId"] for thread in answer["content"].get("comments", []) if not thread.get("plainTextQuote")]
+def unquoted(listing: dict) -> list[str]:
+    """The comments this listing shows without a passage, which Google gave none for: those that came in with an
+    uploaded file. None when only the IDs fit: a passage would not be shown."""
+    if ONLY_IDS in listing.get("threads_note", ""):
+        return []
+    return [comment["commentId"] for comment in listing["comments"] if "on" not in comment]
 
 
 def passages(rendering, ids: list[str]) -> dict:
     """The passage of each of these comments in Google's text rendering of the document, which marks it with a start
-    and an end that name the comment. Other comments' marks inside it are taken out, and a passage across lines is
-    made one line. It is the rendering's text: Markdown marks in it stay."""
+    and an end that name the comment. Other comments' marks inside it are taken out, a passage across lines is made
+    one line, and a sign the rendering put a backslash before is given as it is in the document (measured
+    2026-12-26: `<`, `>`, `_` and a backtick typed in a document come as `\\<`, `\\>`, `\\_` and a backslash before
+    the backtick, so text in a document is never read as a mark). The rendering's own Markdown, such as `**`, stays."""
     found = {}
     if not isinstance(rendering, str):
         return found
@@ -215,7 +221,7 @@ def passages(rendering, ids: list[str]) -> dict:
         ends = rendering.find(end, begins + len(start)) if begins >= 0 else -1
         if ends < 0:
             continue
-        passage = " ".join(_MARK.sub("", rendering[begins + len(start):ends]).split())
+        passage = " ".join(_ESCAPED.sub(r"\1", _MARK.sub("", rendering[begins + len(start):ends])).split())
         if passage:
             found[name] = passage
     return found
