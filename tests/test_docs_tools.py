@@ -781,6 +781,90 @@ def test_read_doc_with_threads_asks_google_for_them_and_adds_them(served, fakes)
     assert got == {"content_origin": server.THIRD_PARTY, **doc_model.listing(doc_of(READ))}
 
 
+# A comment that came in with an uploaded file has no passage in Google's read; its text rendering marks it.
+FROM_FILE = {"commentId": "doco.c-1_A", "anchorId": "kix.cmt0", "status": "OPEN",
+             "headPost": {"postId": "doco.c-1_A", "author": {"displayName": "Jo Example"}, "content": "Why twelve?",
+                          "fromImportedDocument": True}}
+RENDERING_CALL = ("read_file_content", {"fileId": DOC_ID, "includeComments": True}, "none")
+RENDERING = {"fileContent": "1.  <comment_start id=doco.c-1_A>The cap is twelve months.<comment_end id=doco.c-1_A>\n",
+             "commentThreads": [], "title": TITLE}
+
+
+def with_a_comment_from_a_file(read=READ):
+    answer = copy.deepcopy(read)
+    answer["content"].update(copy.deepcopy(recorded("docs_threads.json")["pending"]))
+    answer["content"]["comments"].append(copy.deepcopy(FROM_FILE))
+    return answer
+
+
+def from_file(got: dict) -> dict:
+    return next(comment for comment in got["comments"] if comment["commentId"] == "doco.c-1_A")
+
+
+def test_a_comment_without_a_passage_gets_it_from_one_read_of_googles_rendering(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
+    fakes["drive"].answers["read_file_content"] = copy.deepcopy(RENDERING)
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert from_file(got)["on"] == "The cap is twelve months."
+    assert fakes["drive"].calls == [details_call(DOC_ID), RENDERING_CALL]
+    assert len(got["comments"]) == 7 and "threads_note" not in got
+
+
+def test_when_every_comment_has_googles_passage_the_rendering_is_not_read(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_threads()
+    json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert fakes["drive"].calls == [details_call(DOC_ID)]
+
+
+@pytest.mark.parametrize("rendering", [GoogleToolError("File not found."), GoogleUnavailable("Google did not answer."),
+                                       {"text": "not data"}, {"fileContent": None}, {"fileContent": "No marks."}])
+def test_a_rendering_that_cannot_be_read_or_marks_nothing_leaves_the_listing_as_it_was(served, fakes, rendering):
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
+    fakes["drive"].answers["read_file_content"] = rendering
+    got = json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True)))
+    assert "on" not in from_file(got) and from_file(got)["posts"][0]["text"] == "Why twelve?"
+    assert len(got["comments"]) == 7 and got["revision"] == REVISION
+
+
+def test_a_word_files_comments_are_not_looked_up_in_a_rendering(served, fakes):
+    """Google's rendering marks the comments of a Google Doc, not of a Word file."""
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file(WORD)
+    got = json.loads(sdk("read_doc", dict(documentId=WORD_ID, threads=True)))
+    assert "on" not in from_file(got) and fakes["drive"].calls == [details_call(WORD_ID)]
+
+
+def test_without_the_details_the_rendering_is_still_read(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
+    fakes["drive"].files[DOC_ID] = GoogleToolError("File not found.")
+    fakes["drive"].answers["read_file_content"] = copy.deepcopy(RENDERING)
+    assert from_file(json.loads(sdk("read_doc", dict(documentId=DOC_ID, threads=True))))["on"] == (
+        "The cap is twelve months.")
+
+
+def test_googles_question_at_the_rendering_is_relayed_and_allow_reading_answers_it(served, fakes):
+    fakes["docs"].answers["read_doc"] = [with_a_comment_from_a_file(), with_a_comment_from_a_file()]
+    fakes["drive"].answers["read_file_content"] = [
+        ConfirmationRequired("read_file_content", {}, ["ALLOW_ONCE"], "Google asks."), copy.deepcopy(RENDERING)]
+    arguments = dict(documentId=DOC_ID, threads=True)
+    assert json.loads(sdk("read_doc", arguments))["status"] == "needs_permission"
+    got = json.loads(sdk("allow_reading", dict(tool="read_doc", arguments=arguments)))
+    assert from_file(got)["on"] == "The cap is twelve months."
+    assert fakes["drive"].calls[-1] == ("read_file_content", {"fileId": DOC_ID, "includeComments": True}, "once")
+
+
+def test_an_ended_sign_in_at_the_rendering_still_shows(served, fakes):
+    fakes["docs"].answers["read_doc"] = with_a_comment_from_a_file()
+    fakes["drive"].answers["read_file_content"] = GoogleSignInNeeded("Sign in again: setup_google_drive.")
+    assert sdk_error("read_doc", dict(documentId=DOC_ID, threads=True)) == "Sign in again: setup_google_drive."
+
+
+def test_a_later_part_and_a_read_without_threads_read_no_rendering(served, fakes):
+    fakes["docs"].answers["read_doc"] = [with_a_comment_from_a_file(), with_a_comment_from_a_file()]
+    sdk("read_doc", dict(documentId=DOC_ID, threads=True, from_line=3, revision=REVISION))
+    sdk("read_doc", dict(documentId=DOC_ID))
+    assert fakes["drive"].calls == [details_call(DOC_ID)]
+
+
 def test_read_doc_without_threads_sends_and_gives_what_it_did_before(served, fakes):
     fakes["docs"].answers["read_doc"] = with_threads()
     got = json.loads(sdk("read_doc", dict(documentId=DOC_ID)))

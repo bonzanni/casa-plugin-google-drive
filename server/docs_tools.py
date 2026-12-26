@@ -101,6 +101,25 @@ async def _details(documentId: str, *, confirm: str):
         return None
 
 
+def _is_doc(facts) -> bool:
+    """A Google Doc, as far as is known: Google's text rendering marks the comments of one, not of a Word file."""
+    return facts is None or facts.mime_type == GOOGLE_DOC
+
+
+async def _passages(documentId: str, comments: list[str], *, confirm: str) -> dict:
+    """The passages of comments that Google's read gives none for (those that came in with an uploaded file), from
+    its text rendering of the document: one more read. Unless Google asks first or the sign-in has ended, a rendering
+    that cannot be read leaves them without one."""
+    try:
+        rendering = await _app._call("read_file_content", {"fileId": documentId, "includeComments": True},
+                                     confirm=confirm)
+    except (ConfirmationRequired, GoogleSignInNeeded):
+        raise
+    except Exception:
+        return {}
+    return doc_threads.passages(rendering.get("fileContent"), comments)
+
+
 async def _read_listing(documentId: str, tabId: str | None = None, styles: bool = False,
                         from_line: Annotated[int, Field(ge=0)] = 0, revision: str | None = None,
                         threads: bool = False, *, confirm: str) -> str:
@@ -116,11 +135,13 @@ async def _read_listing(documentId: str, tabId: str | None = None, styles: bool 
     if from_line and (not doc.revision or revision != doc.revision):
         raise ValueError(CHANGED)
     result = doc_model.listing(doc, tab=tabId or "", styles=styles, from_line=from_line)
+    facts = None if from_line else await _details(documentId, confirm=confirm)
     if from_line:
         del result["title"]
     elif threads:
-        result.update(doc_threads.listed(answer, doc))
-    facts = None if from_line else await _details(documentId, confirm=confirm)
+        unquoted = doc_threads.unquoted(answer)
+        passages = await _passages(documentId, unquoted, confirm=confirm) if unquoted and _is_doc(facts) else {}
+        result.update(doc_threads.listed(answer, doc, passages))
     if facts:
         result["title"] = facts.title
         if facts.mime_type != GOOGLE_DOC:

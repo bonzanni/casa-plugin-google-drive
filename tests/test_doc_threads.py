@@ -102,6 +102,110 @@ def test_a_suggestion_inside_a_table_of_contents_names_that_line():
     assert lines(tab("t.0", "One", contents("First", changed, copy.deepcopy(changed)))) == [1]
 
 
+def what(*tabs, **suggestion):
+    return shown({"suggestions": [{**SUGGESTION, **suggestion}]}, *tabs)["suggestions"][0]["what"]
+
+
+def test_googles_own_words_for_a_suggestion_are_given_as_they_are():
+    bullet = paragraph("e")
+    bullet["paragraph"]["suggestedBulletChanges"] = {"s.style": {}}
+    assert what(tab("t.0", "One", bullet)) == "Format: style"
+
+
+def test_a_suggestion_google_gives_no_words_for_says_what_the_document_marks_it_as():
+    """An uploaded Word file's change to a list number's look came with no summaryText (measured 2026-12-26)."""
+    bullet = paragraph("e")
+    bullet["paragraph"]["suggestedBulletChanges"] = {"s.style": {"bullet": {"textStyle": {"underline": False}}}}
+    for no_words in ({"summaryText": ""}, {"summaryText": None}):
+        assert what(tab("t.0", "One", bullet), **no_words) == (
+            "Google gives no description of this one. The document marks it as: a list item's bullet or number.")
+    without = {key: value for key, value in SUGGESTION.items() if key != "summaryText"}
+    assert shown({"suggestions": [without]}, tab("t.0", "One", bullet))["suggestions"][0] == {
+        "suggestionId": "s.style", "lines": [1],
+        "what": doc_threads.NO_WORDS_BUT.format(marks="a list item's bullet or number")}
+
+
+def test_the_marks_of_a_suggestion_without_words_come_in_one_order_and_an_unknown_one_by_googles_name():
+    inserted = paragraph(text("a", inserted="s.style"), text("b", deleted="s.style"))
+    styled = paragraph(text("c", style_change={"bold": True}))
+    changed, other = paragraph("d"), paragraph("e")
+    changed["paragraph"]["suggestedParagraphStyleChanges"] = {"s.style": {}}
+    changed["paragraph"]["suggestedBulletChanges"] = {"s.style": {}}
+    other["paragraph"]["suggestedPositionedObjectIds"] = {"kix.box": ["s.style"]}
+    assert what(tab("t.0", "One", other, changed, styled, inserted, "s.style"), summaryText="") == (
+        "Google gives no description of this one. The document marks it as: text added, text deleted, the look of"
+        " text, a paragraph's style, a list item's bullet or number, suggestedPositionedObjectIds.")
+
+
+def test_a_suggestion_without_words_that_the_body_does_not_mark_says_only_that():
+    in_header = paragraph(text("a", inserted="s.style"))
+    assert what(tab("t.0", "One", "Body", headers={"h": [in_header]}), summaryText="") == doc_threads.NO_WORDS
+
+
+def test_a_suggestion_without_words_keeps_its_id_past_the_budget():
+    bullet = paragraph("e")
+    bullet["paragraph"]["suggestedBulletChanges"] = {"s.style": {}}
+    threads = {"suggestions": [dict(SUGGESTION, summaryText="")], "comments": recorded_shape(400)}
+    assert shown(threads, tab("t.0", "One", bullet))["suggestions"] == [{"suggestionId": "s.style"}]
+
+
+# ── A comment that came in with an uploaded file: Google gives no passage, its text rendering marks it ──────────
+
+FROM_FILE = {"commentId": "doco.c-1_A", "anchorId": "kix.cmt0", "status": "OPEN",
+             "headPost": {"postId": "doco.c-1_A", "author": {"displayName": "Jo Example"}, "content": "Why twelve?",
+                          "fromImportedDocument": True}}
+RENDERING = ("# **<comment_start id=doco.title>An agreement<comment_end id=doco.title>**\n"
+             "    1.  <comment_start id=doco.c-1_A>The cap is twelve months of fees.<comment_end id=doco.c-1_A>\n"
+             "    2.  Disputes go <comment_start id=doco.outer>to <comment_start id=doco.inner>the court"
+             "<comment_end id=doco.inner> of the place<comment_end id=doco.outer> where it sits.\n"
+             "| <comment_start id=doco.cell>Name: A. Example<comment_end id=doco.cell> | Name: B. Example |\n"
+             "<comment_start id=doco.two>the end of one line\n    3.  and the start of the next<comment_end id=doco.two>\n"
+             "<comment_start id=doco.open>never closed\n<comment_start id=doco.empty><comment_end id=doco.empty>")
+
+
+def test_a_passage_is_the_renderings_text_between_the_comments_start_and_end():
+    ids = ["doco.title", "doco.c-1_A", "doco.outer", "doco.inner", "doco.cell", "doco.two"]
+    assert doc_threads.passages(RENDERING, ids) == {
+        "doco.title": "An agreement", "doco.c-1_A": "The cap is twelve months of fees.",
+        "doco.outer": "to the court of the place", "doco.inner": "the court", "doco.cell": "Name: A. Example",
+        "doco.two": "the end of one line 3. and the start of the next"}
+
+
+def test_only_the_comments_asked_for_are_looked_up_and_one_without_a_whole_passage_has_none():
+    assert doc_threads.passages(RENDERING, ["doco.inner", "doco.open", "doco.empty", "doco.absent", "doco.c"]) == {
+        "doco.inner": "the court"}
+
+
+@pytest.mark.parametrize("rendering", [None, "", {"text": "x"}, 7])
+def test_a_rendering_that_is_no_text_gives_no_passage(rendering):
+    assert doc_threads.passages(rendering, ["doco.c-1_A"]) == {}
+
+
+def test_the_comments_google_gives_no_passage_for_are_named():
+    quoted = PENDING["comments"][0]
+    answer = made(tab("t.0", "One", "Body"))
+    assert doc_threads.unquoted(answer) == []
+    answer["content"]["comments"] = [quoted, FROM_FILE, dict(FROM_FILE, commentId="doco.other", plainTextQuote="")]
+    assert doc_threads.unquoted(answer) == ["doco.c-1_A", "doco.other"]
+
+
+def test_a_comment_without_googles_passage_takes_the_one_given_and_googles_own_wins():
+    answer = made(tab("t.0", "One", "Body"))
+    quoted = PENDING["comments"][0]
+    answer["content"]["comments"] = [quoted, FROM_FILE]
+    given = {"doco.c-1_A": "The cap is twelve months of fees.", quoted["commentId"]: "something else"}
+    got = listed(answer, doc_model.read(answer), given)["comments"]
+    assert [c.get("on") for c in got] == ["Line 3 has", "The cap is twelve months of fees."]
+    assert "on" not in listed(answer, doc_model.read(answer))["comments"][1]
+
+
+def test_a_long_passage_from_the_rendering_is_cut_like_googles():
+    answer = made(tab("t.0", "One", "Body"))
+    answer["content"]["comments"] = [FROM_FILE]
+    got = listed(answer, doc_model.read(answer), {"doco.c-1_A": "w" * 400})["comments"][0]["on"]
+    assert len(got) == 300 and got.endswith(CUT)
+
+
 def test_a_document_without_threads_gives_empty_lists():
     assert shown({}) == {"comments": [], "suggestions": [], "settled": 0}
 

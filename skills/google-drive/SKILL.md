@@ -179,7 +179,9 @@ somebody accepts it.
 
 - **Read the threads first.** `read_doc` with `threads: true` lists the comment threads and the open
   suggestions, with their IDs. Read them before you rewrite a passage: a comment hangs on its words, and
-  replacing all of them takes its anchor away.
+  replacing all of them takes its anchor away. A comment's `on` is the passage it hangs on, also for a comment
+  that came in with an uploaded Word file. A suggestion's `what` is Google's description of it; where Google
+  gives none, it says what the document marks the suggestion as, and `lines` shows where.
 - **`comment_on_doc`** comments on passages quoted from the listing, replies in a comment's or a
   suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text
   (`edits`: a post in a comment's thread, named by its `commentId` and `postId`), up to 50 in one call.
