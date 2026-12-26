@@ -75,7 +75,7 @@ D_TAB_TO_ADD = D_TAB + " Where to look for the text, or whose end; at_end needs 
 D_SUGGEST = "true: make the change as a suggestion (tracked change) that somebody accepts or rejects in Docs."
 SUGGESTED_NOTE = ("These are suggestions: nothing in the document has changed, and this result describes it as it"
                   " will read once they are accepted. read_doc with threads lists them with their IDs.")
-LAST_PARAGRAPH_NOTE = " The style and the list of the last new paragraph show in Docs as suggestions of their own."
+LAST_PARAGRAPH_NOTE = " The style or the list of a new paragraph can show in Docs as a suggestion of its own."
 NOTHING_SUGGESTED = "Nothing matched, so no suggestion was made."
 # A suggested result must not read as a change made: the plan's result keys are renamed.
 SUGGESTED_KEYS = {"places_changed": "places_suggested", "changed": "would_read", "added": "paragraphs_suggested"}

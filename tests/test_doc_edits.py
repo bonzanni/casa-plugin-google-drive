@@ -4,7 +4,7 @@ import json
 import random
 import re
 from functools import cache
-from itertools import count, groupby, pairwise, takewhile
+from itertools import count, groupby, pairwise, takewhile, product
 from pathlib import Path
 
 import pytest
@@ -2092,6 +2092,249 @@ def test_the_requests_of_an_addition_with_lists():
         {"updateTextStyle": {**where_to(15, 16), "textStyle": {}, "fields": TS}},
         {"createParagraphBullets": {**where_to(11, 15), "bulletPreset": "BULLET_DISC_CIRCLE_SQUARE"}},
         {"createParagraphBullets": {**where_to(7, 10), "bulletPreset": "NUMBERED_DECIMAL_ALPHA_ROMAN"}}]
+
+
+# --- as a suggestion: no paragraph leaves a list for one of its own on a line end that is not new (issue #38) ---
+# Measured 2026-12-26: sent as a suggestion, deleteParagraphBullets and createParagraphBullets on a paragraph whose
+# line end was already there came back from Google as one suggestion or as two, for the same requests; of two, the
+# one accepted first wins, so the paragraph ended as a plain one when "remove from list" was accepted first. A
+# suggested plan is the direct plan, with a spare empty paragraph on that line end where the direct plan has both.
+
+def on_old_line_ends(before, plan):
+    """The list requests that reach a paragraph whose line end the document already had, followed through the
+    requests in their order: text put in at or before a line end moves it on."""
+    ends = [each.end - 1 for each in dm.read(before).paragraphs]
+    reached = []
+    for request in plan.requests:
+        ((kind, inner),) = request.items()
+        if kind == "insertText":
+            ends = [end + len(inner["text"]) if end >= inner["location"]["index"] else end for end in ends]
+        elif kind.endswith("ParagraphBullets") and any(
+                inner["range"]["startIndex"] <= end < inner["range"]["endIndex"] for end in ends):
+            reached.append(kind)
+    return reached
+
+
+def spare_note(words):
+    return de.SPARE.format(text=f'"{words}"')
+
+
+def has_spare(plan) -> bool:
+    return "An empty paragraph follows" in plan.result.get("note", "")
+
+
+def without_spare(plan):
+    """The requests with the spare paragraph taken out again, and where it stood: the line end added to the text, and
+    the two requests that make the paragraph after it a plain one in no list."""
+    requests = copy.deepcopy(plan.requests)
+    plain = {"paragraphStyle": {"namedStyleType": "NORMAL_TEXT"}, "fields": PS}
+    for at in reversed(range(len(requests) - 1)):
+        where = requests[at].get("deleteParagraphBullets", {}).get("range")
+        styled = requests[at + 1].get("updateParagraphStyle", {})
+        if where and where["endIndex"] == where["startIndex"] + 1 and styled == {"range": where, **plain}:
+            (text,) = [request["insertText"] for request in requests[:at] if "insertText" in request
+                       and request["insertText"]["location"]["index"] + len(request["insertText"]["text"])
+                       == where["startIndex"] and request["insertText"]["text"].endswith("\n")]
+            text["text"] = text["text"][:-1]
+            return requests[:at] + requests[at + 2:], where["startIndex"]
+    raise AssertionError("no spare paragraph in the plan")
+
+
+def as_direct(before, paragraphs, suggested, **where):
+    """Holds a suggested plan to the direct one: the same requests, but for the spare paragraph where the direct plan
+    takes a paragraph out of a list and into another on an old line end; and never both on one as a suggestion."""
+    direct = addition(before, paragraphs, **where)
+    both = {"deleteParagraphBullets", "createParagraphBullets"}
+    assert set(on_old_line_ends(before, suggested)) != both
+    assert has_spare(suggested) == (set(on_old_line_ends(before, direct)) == both)
+    assert "An empty paragraph follows" not in direct.result.get("note", "")
+    if not has_spare(suggested):
+        assert suggested.requests == direct.requests and suggested.result == direct.result
+        return None
+    requests, spare = without_spare(suggested)
+    assert requests == direct.requests
+    assert suggested.result == {**direct.result, "note": " ".join(filter(None, (
+        suggested.result["note"].split(" The headings like ")[0], direct.result.get("note"))))}
+    after = dm.read(applied(before, suggested.requests)).paragraphs
+    (empty,) = [each for each in after if each.start == spare]
+    assert (empty.text, empty.kind, empty.list_id, empty.image_beside) == ("", "body", "", False)
+    rest = [(each.text, each.kind, each.level, each.list_id, each.image_beside) for each in after if each is not empty]
+    assert rest == [(each.text, each.kind, each.level, each.list_id, each.image_beside)
+                    for each in dm.read(applied(before, direct.requests)).paragraphs]
+    return after[after.index(empty) - 1].text
+
+
+CARRIERS = {"text": lambda: paragraph("Here"), "bullet": lambda: item("Here"),
+            "nested number": lambda: item("Here", list_id="kix.n", level=1), "clause": lambda: clause("Here"),
+            "bulleted heading": lambda: item("Here", style="HEADING_1"), "empty item": lambda: item("")}
+FOLLOWERS = {"nothing": [], "text": ["After"], "bullet": [item("After")], "clause": [clause("After")],
+             "heading of another list": [item("After", style="HEADING_1", list_id="kix.b")],
+             "with an image": [item("After", positioned=["kix.p"])], "table": [table(["cell"])],
+             "suggested": [paragraph(text("new", inserted="s.1"), " text")]}
+STYLES = ("body", "bullet", "numbered", "heading 1")
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("follower", FOLLOWERS)
+def test_a_suggested_addition_is_the_direct_one_but_for_a_spare_paragraph(carrier, follower):
+    """Every one, two or three styles, after each kind of paragraph, before each kind and at the end. Three review
+    rounds found a way each in which a plan that hung the paragraphs elsewhere differed from the direct one."""
+    before = one(clause("Head"), CARRIERS[carrier](), *FOLLOWERS[follower], lists=MORE)
+    wheres = [{"at_end": True}] if carrier == "empty item" else [{"after_text": "Here"}]
+    wheres += [{"before_text": "After"}] if "After" in str(FOLLOWERS[follower]) else []
+    spares = 0
+    for styles in (styles for count in (1, 2, 3) for styles in product(STYLES, repeat=count)):
+        paragraphs = new(*((f"n{number}", style) for number, style in enumerate(styles)))
+        for where in wheres:
+            try:
+                suggested = addition(before, paragraphs, suggest=True, **where)
+            except de.DocRefused:
+                continue
+            last = as_direct(before, paragraphs, suggested, **where)
+            spares += last is not None
+            assert last is None or suggested.result["note"].startswith(spare_note(last)), (styles, where)
+    assert spares or carrier in ("text", "empty item")       # an empty item is the carrier only at the very end
+
+
+def test_the_requests_of_a_suggested_bullet_after_an_item_of_another_list():
+    before = one(item("one", list_id="kix.n"), lists=MORE)
+    plan = addition(before, new(("a", "bullet")), suggest=True, after_text="one")
+    assert plan.requests == [
+        {"insertText": {"location": {"index": 4, "tabId": "t.0"}, "text": "\na\n"}},
+        {"deleteParagraphBullets": where_to(5, 7)},
+        {"updateParagraphStyle": {**where_to(5, 7), "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                                  "fields": PS}},
+        {"updateTextStyle": {**where_to(5, 6), "textStyle": {}, "fields": TS}},
+        {"deleteParagraphBullets": where_to(7, 8)},
+        {"updateParagraphStyle": {**where_to(7, 8), "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                                  "fields": PS}},
+        {"createParagraphBullets": {**where_to(5, 7), "bulletPreset": "BULLET_DISC_CIRCLE_SQUARE"}}]
+    assert plan.result == {"added": 1, "where": 'after "one"', "note": spare_note("a")}
+    assert on_old_line_ends(before, plan) == ["deleteParagraphBullets"]
+    direct = addition(before, new(("a", "bullet")), after_text="one")
+    assert on_old_line_ends(before, direct) == ["deleteParagraphBullets", "createParagraphBullets"]
+    assert "note" not in direct.result
+
+
+def test_the_spare_note_says_what_is_true_of_every_case_measured():
+    """No count of suggestions (Google made one of some additions with a spare paragraph and two of others), and not
+    that the paragraph starts its list (the second of two bullets does not). What to do with it afterwards was measured
+    on 2026-12-26: that one deletion left the new item in its list in the middle of a list, before a table, at the end
+    of the document and at the end of a table cell; the empty paragraph's own line end Google refuses to delete in the
+    last three."""
+    assert spare_note("B") == ('An empty paragraph follows "B". It takes the line end that was there: on that one, a'
+                               " suggested paragraph that leaves one list for another can end with no list once"
+                               " accepted. Leave it until the suggestions are accepted. It can go then: with"
+                               " update_doc, deleteContentRange from the position before its start to its start (the"
+                               " line end of the paragraph it follows, which keeps its list; measured in the body"
+                               " and in a table cell).")
+
+
+@pytest.mark.parametrize("paragraphs", [
+    new(("a", "bullet")), new(("a", "bullet"), ("b", "bullet")), new(("x", "body"), ("a", "bullet")),
+    new(("Two", "heading 1"), ("first", "numbered")), new(("n", "numbered"), ("a", "bullet"))])
+@pytest.mark.parametrize("before, where", [
+    (one(clause("One"), item("x", list_id="kix.n", level=1), lists=MORE), {"after_text": "x"}),
+    (one(clause("One"), item("x", list_id="kix.n", level=1), table(["cell"]), lists=MORE), {"after_text": "x"}),
+    (one(table([item("x", list_id="kix.n", level=1)]), lists=MORE), {"after_text": "x"}),
+    (one(clause("One"), item("x", list_id="kix.n", level=1), lists=MORE), {"at_end": True}),
+    (one(clause("One"), item("x", list_id="kix.n", level=1), "Later", lists=MORE), {"after_text": "x"}),
+    (one(clause("One"), item("x", list_id="kix.n", level=1), "Later", lists=MORE), {"before_text": "Later"})])
+def test_suggested_a_spare_paragraph_takes_the_old_line_end_wherever_the_place_is(before, where, paragraphs):
+    """At the end of the document or of a cell, before a table, and before another paragraph alike."""
+    suggested = addition(before, paragraphs, suggest=True, **where)
+    assert as_direct(before, paragraphs, suggested, **where) == paragraphs[-1]["text"]
+    assert on_old_line_ends(before, suggested) == ["deleteParagraphBullets"]
+    assert spare_note(paragraphs[-1]["text"]) in suggested.result["note"]
+
+
+def test_the_spare_note_comes_before_the_one_about_a_heading_without_its_number():
+    before = one(clause("One"), item("x", list_id="kix.n", level=1), table(["cell"]), lists=MORE)
+    note = addition(before, new(("Two", "heading 1"), ("first", "numbered")), suggest=True,
+                    after_text="x").result["note"]
+    assert note.startswith(spare_note("first") + " The headings like it are numbered by a list")
+    assert '"Two" has no number' in note
+
+
+def test_suggested_into_an_empty_item_at_the_end_a_spare_paragraph_takes_its_line_end():
+    before = one("Text", item(""), lists=DASHES)
+    plan = addition(before, new(("a", "numbered")), suggest=True, at_end=True)
+    assert plan.requests[0] == {"insertText": {"location": {"index": 6, "tabId": "t.0"}, "text": "a\n"}}
+    assert as_direct(before, new(("a", "numbered")), plan, at_end=True) == "a"
+    assert [(each.text, each.kind, bool(each.list_id)) for each in dm.read(applied(before, plan.requests)).paragraphs] == [
+        ("Text", "body", False), ("a", "numbered", True), ("", "body", False)]
+
+
+@pytest.mark.parametrize("before, paragraphs, where", [
+    # an item of the carrier's own kind stays in its list
+    (one(item("one"), item("sub", level=1), "Text", lists=DASHES), new(("two", "bullet")), {"after_text": "one"}),
+    (one(item("one"), lists=DASHES), new(("two", "bullet"), ("three", "bullet")), {"after_text": "one"}),
+    # a paragraph that only leaves the list
+    (one(item("one"), lists=DASHES), new(("x", "body")), {"after_text": "one"}),
+    (one(item("one"), lists=DASHES), new(("a", "numbered"), ("Head", "heading 1")), {"after_text": "one"}),
+    # a carrier in no list
+    (one("Text"), new(("a", "bullet")), {"after_text": "Text"}),
+    (one("Text", "More"), new(("x", "body"), ("a", "numbered")), {"after_text": "Text"}),
+    # the last of them on the paragraph after the gap, whose line end stays its own
+    (one(item("one", list_id="kix.n"), item("two"), lists=MORE), new(("x", "body"), ("a", "bullet")),
+     {"after_text": "one"})])
+def test_suggested_what_makes_no_second_list_step_on_an_old_line_end_is_planned_as_it_is_directly(
+        before, paragraphs, where):
+    suggested = addition(before, paragraphs, suggest=True, **where)
+    assert as_direct(before, paragraphs, suggested, **where) is None and not has_spare(suggested)
+
+
+@pytest.mark.parametrize("before, paragraphs", [
+    # Astra, round 1: only one of two headings can have a number, and which one must not change
+    (one(clause("Left"), clause("Right", heading=2, level=1), lists=MORE),
+     new(("Second", "heading 2"), ("First", "heading 1"), ("Item", "bullet"))),
+    # Astra, round 1: an image beside the next paragraph's text stays with it
+    (one(item("Left"), paragraph("Right", positioned=["kix.p"]), lists=MORE), new(("a", "numbered"))),
+    # Astra, round 2: a new number does not join the list that numbers the headings
+    (one(item("Left", list_id="kix.n"), "Right", clause("Next"), lists=MORE),
+     new(("A", "heading 1"), ("B", "numbered"))),
+    # Astra, round 3: a new heading keeps the list that numbers it, and a heading its bullet
+    (one(clause("Left"), item("Right", style="HEADING_1", list_id="kix.b"), clause("Next"), lists=MORE),
+     new(("A", "heading 1"), ("B", "numbered"))),
+    (one(item("Left", style="HEADING_1"), "Right", lists=MORE), new(("A", "heading 1"), ("B", "numbered")))])
+def test_suggested_the_cases_three_review_rounds_found_are_the_direct_plan_and_a_spare_paragraph(before, paragraphs):
+    suggested = addition(before, paragraphs, suggest=True, after_text="Left")
+    assert as_direct(before, paragraphs, suggested, after_text="Left") == paragraphs[-1]["text"]
+
+
+def test_the_spare_note_names_the_paragraph_it_follows_when_others_come_after_it():
+    """Astra, round 2: with the last new one on the paragraph after the gap, the empty one is not after them all."""
+    before = one(clause("Left"), item("Right", positioned=["kix.p"]), lists=MORE)
+    paragraphs = new(("A", "heading 1"), ("B", "numbered"), ("C", "bullet"))
+    plan = addition(before, paragraphs, suggest=True, after_text="Left")
+    assert as_direct(before, paragraphs, plan, after_text="Left") == "B"
+    assert [each.text for each in dm.read(applied(before, plan.requests)).paragraphs] == [
+        "Left", "A", "B", "", "C", "Right"]
+    assert plan.result["note"].startswith(spare_note("B"))
+
+
+def test_suggested_beside_a_pending_suggestion_the_cut_is_the_one_it_was_and_the_spare_paragraph_is_added():
+    """Astra, round 4: a direct plan lets the new number join the list of the item after the gap. A suggestion
+    cannot hang on that item, whose start is a pending suggestion (Google would make the two one), so it was already
+    planned on the item before, where it starts a list of its own. Only the spare paragraph is new there."""
+    before = one(item("Old"), item(text("new", inserted="s.1"), "Next", list_id="kix.n", level=1), lists=MORE)
+    direct = addition(before, new(("A", "numbered")), after_text="Old")
+    assert [request["insertText"]["text"] for request in direct.requests if "insertText" in request] == ["A\n"]
+    plan = addition(before, new(("A", "numbered")), suggest=True, after_text="Old")
+    requests, _ = without_spare(plan)
+    (inserted,) = [request["insertText"] for request in requests if "insertText" in request]
+    assert inserted == {"location": {"index": 4, "tabId": "t.0"}, "text": "\nA"}
+    assert on_old_line_ends(before, plan) == ["deleteParagraphBullets"]
+    assert {"deleteParagraphBullets", "createParagraphBullets"} <= {kind for request in requests for kind in request}
+    assert plan.result["note"] == spare_note("A")
+
+
+def test_suggested_when_the_paragraph_after_the_gap_is_beside_a_pending_suggestion_the_spare_one_is_used_too():
+    before = one(item("one"), paragraph(text("new", inserted="s.1"), " text"), lists=DASHES)
+    plan = addition(before, new(("a", "numbered")), suggest=True, after_text="one")
+    (inserted,) = [request["insertText"] for request in plan.requests if "insertText" in request]
+    assert inserted == {"location": {"index": 4, "tabId": "t.0"}, "text": "\na\n"}
+    assert plan.result["note"] == spare_note("a")
 
 
 @pytest.mark.parametrize("before, where, first", [

@@ -190,7 +190,10 @@ somebody accepts it.
   A reply on a resolved thread reopens it; to answer and keep it resolved, send the reply with action `resolve`.
   **`settle_doc_suggestions`** accepts or rejects suggestions by their IDs.
 - **One change can be several suggestions**: its text, and the style or the list of a paragraph. To settle the
-  whole change, take every ID for it from `read_doc` with `threads: true`.
+  whole change, take every ID for it from `read_doc` with `threads: true`. A suggested bullet or number that
+  starts a list of its own right after an item of another list is `add_to_doc`'s work, not `update_doc`'s: it adds
+  an empty paragraph after it, without which the item can end with no list once accepted. The result says so,
+  and how to delete that paragraph once the suggestions are accepted. Leave it until then.
 - **A pending suggestion stops `replace_in_doc` and `add_to_doc`** where a change meets it, your own
   included, so put everything that belongs together in one suggested call. A suggestion left for somebody to
   see is not accepted to get past this: reject your own and suggest the whole change again, or leave it and
