@@ -2223,8 +2223,8 @@ def test_the_spare_note_says_what_is_true_of_every_case_measured():
     assert spare_note("B") == ('An empty paragraph follows "B". It takes the line end that was there: on that one, a'
                                " suggested paragraph that leaves one list for another can end with no list once"
                                " accepted. Leave it until the suggestions are accepted. It can be deleted then with"
-                               " update_doc: deleteContentRange over its one position, or, where Google refuses that"
-                               " (before a table, at the end), over the line end of the paragraph before it.")
+                               " update_doc: deleteContentRange over its one position, or, before a table, where"
+                               " Google refuses that, over the line end of the paragraph before it.")
 
 
 @pytest.mark.parametrize("paragraphs", [
