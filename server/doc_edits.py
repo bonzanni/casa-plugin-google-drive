@@ -1045,9 +1045,10 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
     As a suggestion, the last paragraph cut from the one before the gap ends on that one's old line end. When it
     would leave that one's list for a list of its own there, Google can make two suggestions of the two steps, and the
     one accepted first wins (measured 2026-12-26, issue #38: the same requests came back as one suggestion or as
-    two). The group then gets a spare paragraph, which takes the old line end. The cut is the one of a direct plan:
-    hanging them on the one after the gap instead changed, in three review rounds, something else each time (which
-    heading has a number, which list numbers it, an image beside the text)."""
+    two). The group then gets a spare paragraph, which takes the old line end. The cut is not moved for it (it is
+    the one of a direct plan, unless a pending suggestion beside the place leaves that one out, as above): hanging
+    them on the one after the gap instead changed, in three review rounds, something else each time (which heading
+    has a number, which list numbers it, an image beside the text)."""
     styles = [style for style, _ in new]
     on_the_left = left and not _end_holds_a_suggestion(left) and not _joins_a_suggestion(
         _gap(doc, left, after=False)[0], left, len(left.units), suggest)

@@ -2307,6 +2307,22 @@ def test_the_spare_note_names_the_paragraph_it_follows_when_others_come_after_it
     assert plan.result["note"].startswith(spare_note("B"))
 
 
+def test_suggested_beside_a_pending_suggestion_the_cut_is_the_one_it_was_and_the_spare_paragraph_is_added():
+    """Astra, round 4: a direct plan lets the new number join the list of the item after the gap. A suggestion
+    cannot hang on that item, whose start is a pending suggestion (Google would make the two one), so it was already
+    planned on the item before, where it starts a list of its own. Only the spare paragraph is new there."""
+    before = one(item("Old"), item(text("new", inserted="s.1"), "Next", list_id="kix.n", level=1), lists=MORE)
+    direct = addition(before, new(("A", "numbered")), after_text="Old")
+    assert [request["insertText"]["text"] for request in direct.requests if "insertText" in request] == ["A\n"]
+    plan = addition(before, new(("A", "numbered")), suggest=True, after_text="Old")
+    requests, _ = without_spare(plan)
+    (inserted,) = [request["insertText"] for request in requests if "insertText" in request]
+    assert inserted == {"location": {"index": 4, "tabId": "t.0"}, "text": "\nA"}
+    assert on_old_line_ends(before, plan) == ["deleteParagraphBullets"]
+    assert {"deleteParagraphBullets", "createParagraphBullets"} <= {kind for request in requests for kind in request}
+    assert plan.result["note"] == spare_note("A")
+
+
 def test_suggested_when_the_paragraph_after_the_gap_is_beside_a_pending_suggestion_the_spare_one_is_used_too():
     before = one(item("one"), paragraph(text("new", inserted="s.1"), " text"), lists=DASHES)
     plan = addition(before, new(("a", "numbered")), suggest=True, after_text="one")
