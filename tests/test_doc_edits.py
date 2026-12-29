@@ -2191,6 +2191,7 @@ def test_a_suggested_addition_is_the_direct_one_but_for_a_spare_paragraph(carrie
             except de.DocRefused:
                 continue
             last = as_direct(before, paragraphs, suggested, **where)
+            assert "added directly" not in suggested.result.get("note", "")     # no pending suggestion beside an item
             spares += last is not None
             assert last is None or suggested.result["note"].startswith(spare_note(last)), (styles, where)
     assert spares or carrier in ("text", "empty item")       # an empty item is the carrier only at the very end
@@ -2326,7 +2327,71 @@ def test_suggested_beside_a_pending_suggestion_the_cut_is_the_one_it_was_and_the
     assert inserted == {"location": {"index": 4, "tabId": "t.0"}, "text": "\nA"}
     assert on_old_line_ends(before, plan) == ["deleteParagraphBullets"]
     assert {"deleteParagraphBullets", "createParagraphBullets"} <= {kind for request in requests for kind in request}
-    assert plan.result["note"] == spare_note("A")
+    assert plan.result["note"] == apart_note("A", side="after") + " " + spare_note("A")
+    assert "note" not in direct.result
+
+
+def apart_note(*words, side):
+    one_ = len(words) == 1
+    return de.APART.format(names=", ".join(f'"{each}"' for each in words), side=side, they="it" if one_ else "they",
+                           them="it" if one_ else "them", are="is" if one_ else "are",
+                           they_get="it gets" if one_ else "they get")
+
+
+def test_the_note_of_a_suggested_item_that_cannot_be_hung_where_a_direct_one_would_reads_so():
+    """Issue #43, measured 2026-12-29: a bullet between a numbered item and a deeper one of the same list, a pending
+    insertion at the end of the item before; a number added before the bullet. Directly it stays in the list of the
+    item before. As a suggestion it is hung on the bullet and Google is asked a list for it."""
+    before = one(item("Old", text(" new", inserted="s.1"), list_id="kix.n", level=1), item("Bullet"),
+                 item("Next", list_id="kix.n", level=2), lists=MORE)
+    direct = addition(before, new(("A", "numbered")), before_text="Bullet")
+    assert "note" not in direct.result and not [r for r in direct.requests if "createParagraphBullets" in r]
+    plan = addition(before, new(("A", "numbered")), suggest=True, before_text="Bullet")
+    assert [r["createParagraphBullets"]["bulletPreset"] for r in plan.requests if "createParagraphBullets" in r] == [
+        "NUMBERED_DECIMAL_ALPHA_ROMAN"]
+    assert plan.result["note"] == (
+        '"A": added directly, it would stay in the list of the paragraph before the place. As a suggestion it cannot be'
+        " hung on that paragraph, where the new text would stand right beside a suggestion somebody still has to accept"
+        " or reject (beside a pending insertion or deletion Google makes one suggestion of the two), so it gets a list"
+        " made for it. Measured: Google put such a list into the list right before it where that was Docs' own list of"
+        " the kind asked for (numbers as 1., a., i.; bullets as ●, ○, ■), and left it a list of its own after a list"
+        " of the other kind and after a list from a Word file numbered 1., 1.1. If it must be in that list and is not,"
+        " reject this whole addition of yours and suggest it again once that suggestion is settled, which is done only"
+        " if it is due to be settled; otherwise leave it and say so.")
+    assert plan.result["note"] == apart_note("A", side="before")
+
+
+def test_only_the_items_a_direct_addition_would_keep_in_the_list_beside_the_pending_suggestion_are_named():
+    before = one(item("Old"), item(text("new", inserted="s.1"), "Next", list_id="kix.n", level=1), lists=MORE)
+    paragraphs = new(("a", "bullet"), ("x", "body"), ("b", "numbered"), ("c", "numbered"))
+    assert "note" not in addition(before, paragraphs, after_text="Old").result
+    plan = addition(before, paragraphs, suggest=True, after_text="Old")
+    assert plan.result["note"] == apart_note("b", "c", side="after") + " " + spare_note("c")
+    assert '"b", "c": added directly, they would stay' in plan.result["note"]
+    assert "so they get a list made for them" in plan.result["note"]
+    assert "If they must be in that list and are not" in plan.result["note"]
+
+
+@pytest.mark.parametrize("body, where", [
+    # an item of the new one's kind on both sides: it stays in a list either way, the one or the other
+    ([item("Old", list_id="kix.n"), item(text("new", inserted="s.1"), "Next", list_id="kix.n", level=1)],
+     {"after_text": "Old"}),
+    ([item("Old", text(" new", inserted="s.1"), list_id="kix.n"), item("Next", list_id="kix.n", level=1)],
+     {"before_text": "Next"}),
+    # the paragraph beside the pending suggestion is not of the new one's kind: a direct addition keeps it nowhere
+    ([item("Old"), paragraph(text("new", inserted="s.1"), " text")], {"after_text": "Old"}),
+    ([paragraph("Old", text(" new", inserted="s.1")), item("Next")], {"before_text": "Next"}),
+    # no pending suggestion beside the place
+    ([item("Old"), item("Next", list_id="kix.n", level=1)], {"after_text": "Old"})])
+def test_a_suggested_item_that_stays_in_a_list_as_a_direct_one_does_or_in_none_gets_no_such_note(body, where):
+    plan = addition(one(*body, lists=MORE), new(("A", "numbered")), suggest=True, **where)
+    assert "added directly" not in plan.result.get("note", "")
+
+
+def test_more_such_items_than_a_note_names_are_counted():
+    before = one(item("Old"), item(text("new", inserted="s.1"), "Next", list_id="kix.n", level=1), lists=MORE)
+    plan = addition(before, new(*((f"n{number}", "numbered") for number in range(12))), suggest=True, after_text="Old")
+    assert plan.result["note"].startswith(", ".join(f'"n{number}"' for number in range(10)) + ", and 2 more: added")
 
 
 def test_suggested_when_the_paragraph_after_the_gap_is_beside_a_pending_suggestion_the_spare_one_is_used_too():
