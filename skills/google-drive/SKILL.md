@@ -202,10 +202,11 @@ somebody accepts it.
   insertion or deletion Google makes one suggestion of the two, which can then only be accepted or rejected
   together; a pending look stays a suggestion of its own, but new words right after it can take that look on.
   A direct change there is made. Where only one side of the place for new paragraphs touches a pending
-  suggestion, a suggested addition is made from the other side. A new bullet or number that a direct addition
-  would have kept in the list of the item on the touched side then gets a list made for it; the result names
-  it and says when Google puts such a list into the one before it and when it stays a list of its own. Go by
-  that note, and tell the user when a number may have started again.
+  suggestion, a suggested addition is made from the other side, if there is a paragraph there that can carry
+  it (else it is refused). A new bullet or number that a direct addition would have kept in the list of the
+  item on the touched side then gets a list made for it; the result names it and says when Google puts such a
+  list into the one before it and when it stays a list of its own. Go by that note, and tell the user when a
+  number may have started again.
   `update_doc` does not look: deleting text that carries a suggestion rejects it, text put inside a suggested
   insertion becomes part of it, and a suggested insertion or deletion that touches a pending one joins it.
 - **Google lets no agent delete a comment, a reply or a suggestion.** Resolve the thread, reject the
