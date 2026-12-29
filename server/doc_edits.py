@@ -97,6 +97,14 @@ SPARE = ("An empty paragraph follows {text}. It takes the line end that was ther
          " leaves one list for another can end with no list once accepted. Leave it until the suggestions are accepted."
          " It can go then: with update_doc, deleteContentRange from the position before its start to its start (the line"
          " end of the paragraph it follows, which keeps its list; measured in the body and in a table cell).")
+APART = ("{names}: added directly, {they} would stay in the list of the paragraph {side} the place. As a suggestion {they}"
+         " cannot be hung on that paragraph, where the new text would stand right beside a suggestion somebody still has"
+         " to accept or reject (beside a pending insertion or deletion Google makes one suggestion of the two), so"
+         " {they_get} a list made for {them}. Measured: Google put such a list into the list right before it where that"
+         " was Docs' own list of the kind asked for (numbers as 1., a., i.; bullets as ●, ○, ■), and left it a list of its"
+         " own after a list of the other kind and after a list from a Word file numbered 1., 1.1. If {they} must be in"
+         " that list and {are} not, reject this whole addition of yours and suggest it again once that suggestion is"
+         " settled, which is done only if it is due to be settled; otherwise leave it and say so.")
 NO_NUMBER = ("The headings like {them} are numbered by a list, which Google's tools cannot put a new heading into here:"
              " {names} {have} no number.")
 
@@ -189,6 +197,8 @@ class _Group:
     side: str           # "after" the carrier's text, "before" it, or "into" a carrier that is empty
     new: list           # (style, text) of each
     spare: bool = False  # "after" or "into": an empty paragraph follows them and takes the carrier's line end
+    apart: int = 0      # how many of them, from the end away from the carrier, a direct addition would keep in the
+                        # list of the paragraph on the other side of the gap, which a suggestion cannot be hung on
 
     @property
     def start(self) -> int:
@@ -869,8 +879,9 @@ def plan_paragraphs(doc: Doc, paragraphs: list[dict], *, after_text: str = "", b
     additions = [_addition(doc, group) for group in groups]
     result = {"added": len(new), "where": where}
     unnumbered = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for _, texts in reversed(additions) for text in texts]
-    notes = [SPARE.format(text=_quoted(group.new[-1][1].replace(LINE_BREAK, SHOWN_BREAK)))
-             for group in groups if group.spare]
+    notes = [_apart_note(group) for group in groups if group.apart]
+    notes += [SPARE.format(text=_quoted(group.new[-1][1].replace(LINE_BREAK, SHOWN_BREAK)))
+              for group in groups if group.spare]
     if unnumbered:
         them, have = ("them", "have") if len(unnumbered) > 1 else ("it", "has")
         names = ", ".join(_and_more(unnumbered[:PLACES], len(unnumbered)))
@@ -958,6 +969,19 @@ def _check_address(url: str) -> None:
         good = False
     if not good or any(character.isspace() for character in url):
         raise DocRefused(OPEN_ADDRESS)
+
+
+def _apart_note(group: _Group) -> str:
+    """What a suggested addition says of the list items it could not hang where a direct one would (`_hung`). It says
+    what the plan did and what Google was measured to do with it, not which list they end in: that depends on the
+    preset asked for and on the list of whatever stands before them (issue #43, measured 2026-12-29)."""
+    after = group.side == "after"
+    texts = [text for _, text in (group.new[-group.apart:] if after else group.new[:group.apart])]
+    named = [_quoted(text.replace(LINE_BREAK, SHOWN_BREAK)) for text in texts]
+    one = len(named) == 1
+    return APART.format(names=", ".join(_and_more(named[:PLACES], len(named))), side="after" if after else "before",
+                        they="it" if one else "they", them="it" if one else "them", are="is" if one else "are",
+                        they_get="it gets" if one else "they get")
 
 
 def _groups(doc: Doc, new: list, after_text: str, before_text: str, at_end: bool, tab: str, advice: str,
@@ -1050,16 +1074,12 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
     two). The group then gets a spare paragraph, which takes the old line end. The cut is not moved for it (it is
     the one of a direct plan, unless a pending suggestion beside the place leaves that one out, as above): hanging
     them on the one after the gap instead changed, in three review rounds, something else each time (which heading
-    has a number, which list numbers it, an image beside the text)."""
-    styles = [style for style, _ in new]
-    on_the_left = left and not _end_holds_a_suggestion(left) and not _joins_a_suggestion(
-        _gap(doc, left, after=False)[0], left, len(left.units), suggest)
-    on_the_right = right and not _end_holds_a_suggestion(right) and not _joins_a_suggestion(left, right, 0, suggest)
-    cuts = [at for at in range(len(new) + 1) if (at == 0 or on_the_left) and (at == len(new) or on_the_right)]
-    if not cuts:
-        _check_end(left or right)
-        raise DocRefused(ADDED_BESIDE_SUGGESTED)
+    has a number, which list numbers it, an image beside the text).
 
+    Where a pending suggestion beside the place leaves a carrier out, new items that a direct plan keeps in that
+    carrier's list are hung on the other one, and Google is asked a list for them. The group counts them (`apart`)
+    and the result says so (issue #43)."""
+    styles = [style for style, _ in new]
     on_left, on_right = ({style for style in set(styles) if neighbour and _numbers(doc, neighbour, style)}
                          for neighbour in (left, right))
 
@@ -1068,10 +1088,26 @@ def _hung(doc: Doc, new: list, left: Paragraph | None, right: Paragraph | None,
         numbered = [style for style in before if style in on_left] + [style for style in after if style in on_right]
         return len(numbered), _joining(left, before) + _joining(right, after[::-1]), at in (0, len(new)), at
 
-    at = max(cuts, key=fit)
+    def cut(as_a_suggestion):
+        on_the_left = left and not _end_holds_a_suggestion(left) and not _joins_a_suggestion(
+            _gap(doc, left, after=False)[0], left, len(left.units), as_a_suggestion)
+        on_the_right = right and not _end_holds_a_suggestion(right) and not _joins_a_suggestion(
+            left, right, 0, as_a_suggestion)
+        cuts = [at for at in range(len(new) + 1) if (at == 0 or on_the_left) and (at == len(new) or on_the_right)]
+        return max(cuts, key=fit) if cuts else None
+
+    def staying(at):
+        """Which of the new items stay in their carrier's list with this cut."""
+        return {*range(_joining(left, styles[:at])), *range(len(new) - _joining(right, styles[at:][::-1]), len(new))}
+
+    at = cut(suggest)
+    if at is None:
+        _check_end(left or right)
+        raise DocRefused(ADDED_BESIDE_SUGGESTED)
     spare = suggest and _leaves_for_a_list_of_its_own(left, new[:at])
-    return [group for group in (_Group(right, "before", new[at:]), _Group(left, "after", new[:at], spare=spare))
-            if group.new]
+    apart = len(staying(cut(False)) - staying(at))             # none when the plan is direct: the cuts are one
+    return [group for group in (_Group(right, "before", new[at:], apart=apart),
+                                _Group(left, "after", new[:at], spare=spare, apart=apart)) if group.new]
 
 
 def _leaves_for_a_list_of_its_own(carrier: Paragraph | None, new: list) -> bool:
