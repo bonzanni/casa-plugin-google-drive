@@ -1,4 +1,5 @@
 """Listing Google Docs threads, commenting and settling suggestions."""
+import html
 import json
 import re
 from dataclasses import dataclass
@@ -107,10 +108,18 @@ def _post(post):
     return _given({"postId": post.get("postId"), **_author(post), "text": text})
 
 
+def _quote(thread):
+    """The passage Google quotes for a comment, as the document reads. Google gives it written for HTML: & < > " and '
+    as &amp; &lt; &gt; &quot; and &#39;, each once, so that a text which itself reads &lt; comes as &amp;lt; and
+    turning it back once gives the text (measured 2026-12-29, issue #42). The posts' texts and a suggestion's
+    `summaryText` come as written."""
+    return html.unescape(thread.get("plainTextQuote") or "")
+
+
 def _comment(thread, passages):
     posts = [*([thread["headPost"]] if "headPost" in thread else []), *thread.get("replies", [])]
     return _given({"commentId": thread["commentId"],
-                   "on": thread.get("plainTextQuote") or passages.get(thread["commentId"]),
+                   "on": _quote(thread) or passages.get(thread["commentId"]),
                    "resolved": thread.get("status") == "RESOLVED", "posts": [_post(post) for post in posts]})
 
 

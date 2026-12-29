@@ -61,6 +61,30 @@ def test_a_thread_with_no_post_at_all_is_listed_by_its_id_even_past_the_budget()
     assert got["comments"][0] == {"commentId": "bare", "on": "Line"} and len(got["comments"]) == 101
 
 
+# Google's answer for two comments made on these passages (test account, 2026-12-29, issue #42): the passage it
+# quotes comes written for HTML, each sign once; a post's text comes as written.
+WRITTEN_FOR_HTML = [
+    ("Tekens: R&D, a < b, c > d, \"dubbel\", 'enkel' [e1]",
+     "Tekens: R&amp;D, a &lt; b, c &gt; d, &quot;dubbel&quot;, &#39;enkel&#39; [e1]",
+     "Opmerking met R&D, a < b, c > d, \"dubbel\", 'enkel'."),
+    ("Letterlijk &lt; en &gt; en &amp; en &quot; en &#39; [e2]",
+     "Letterlijk &amp;lt; en &amp;gt; en &amp;amp; en &amp;quot; en &amp;#39; [e2]",
+     "Opmerking met letterlijk &lt; en &amp;.")]
+
+
+@pytest.mark.parametrize("in_the_document, quoted, post", WRITTEN_FOR_HTML)
+def test_the_passage_of_a_comment_reads_as_the_document_does_and_a_post_as_it_was_written(in_the_document, quoted, post):
+    thread = {"commentId": "c", "status": "OPEN", "plainTextQuote": quoted, "headPost": {"postId": "c", "content": post}}
+    assert shown({"comments": [thread]})["comments"] == [
+        {"commentId": "c", "on": in_the_document, "posts": [{"postId": "c", "text": post}]}]
+
+
+def test_the_description_of_a_suggestion_is_given_as_google_gives_it():
+    """Measured with the passages above: `summaryText` comes with the signs as they are in the document."""
+    described = "Add: “R&D, a < b, c > d, \"dubbel\", 'enkel', &lt;”"
+    assert shown({"suggestions": [dict(SUGGESTION, summaryText=described)]})["suggestions"][0]["what"] == described
+
+
 def test_me_is_given_only_where_google_gives_it():
     reply = {"postId": "r", "author": {"displayName": "Jo Example"}, "content": "Why?"}
     suggestion = dict(SUGGESTION, headPost=PENDING["comments"][0]["headPost"], replies=[reply])
