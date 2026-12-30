@@ -1,5 +1,6 @@
 """Listing Google Docs threads, commenting and settling suggestions."""
 import html
+import itertools
 import json
 import re
 from dataclasses import dataclass
@@ -167,12 +168,21 @@ def _fit(result):
     at which it fits; the posts; all but the IDs. The note says how far it went, and from the first cut where the
     whole texts are (a post cut without that word cost an agent the end of a note it acted on: issue #46). Even past
     the budget every open ID stays."""
+    if _size(result) <= THREADS_LIMIT:
+        return
     comments = result["comments"]
-    count = 0
-    while comments and comments[-1].get("resolved") and _size(result) > THREADS_LIMIT:
-        comments.pop()
-        count += 1
-        result["threads_note"] = RESOLVED_LEFT_OUT.format(count=count)
+    last = sum(1 for _ in itertools.takewhile(lambda comment: comment.get("resolved"), reversed(comments)))
+
+    def without(count) -> dict:
+        return {**result, "comments": comments[:len(comments) - count], "threads_note": RESOLVED_LEFT_OUT.format(count=count)}
+
+    low, high = 1, last         # the fewest resolved threads to leave out, or all: with one more left out it is shorter
+    while low < high:           # (by halving: a listing of whole texts is long, and one size taken per thread was slow)
+        middle = (low + high) // 2
+        low, high = (low, middle) if _size(without(middle)) <= THREADS_LIMIT else (middle + 1, high)
+    if last:
+        del comments[len(comments) - low:]
+        result["threads_note"] = RESOLVED_LEFT_OUT.format(count=low)
     resolved = result.get("threads_note")
 
     def fits(*notes) -> bool:

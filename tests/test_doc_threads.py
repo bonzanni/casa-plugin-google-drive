@@ -339,6 +339,45 @@ def test_a_post_shorter_than_the_cut_the_others_need_stays_whole():
     assert got["threads_note"] == f"{DETAILS_LEFT_OUT} {TEXTS_SHORTENED}" and size(got) <= THREADS_LIMIT
 
 
+def one_at_a_time(threads):
+    """How many resolved threads are left out when they go one by one, the last first, until the listing fits."""
+    answer = made(tab("t.0", "One", "Body"))
+    count = 0
+    while True:
+        shown_ = [t for t in threads if t["status"] == "OPEN"] + [t for t in threads if t["status"] != "OPEN"]
+        result = {"comments": [doc_threads._comment(t, {}) for t in shown_[:len(shown_) - count]], "suggestions": [], "settled": 0}
+        if count:
+            result["threads_note"] = RESOLVED_LEFT_OUT.format(count=count)
+        if size(result) <= THREADS_LIMIT or count == sum(t["status"] != "OPEN" for t in threads):
+            return count
+        count += 1
+
+
+@pytest.mark.parametrize("opened, resolved, length", [
+    (0, 1, 13_000), (0, 9, 2000), (1, 1, 11_800), (2, 30, 700), (4, 10, 2000), (5, 12, 1100), (0, 300, 90), (3, 150, 150),
+    (6, 2, 1990), (7, 3, 1700), (1, 11, 1085), (1, 99, 5), (0, 400, 1), (20, 5, 2000)])
+def test_as_few_resolved_threads_are_left_out_as_when_they_went_one_at_a_time(opened, resolved, length):
+    threads = [{"commentId": f"c{i}", "status": "OPEN" if i < opened else "RESOLVED",
+                "headPost": {"postId": f"p{i}", "content": "n" * (length + i % 7)}} for i in range(opened + resolved)]
+    got = shown({"comments": copy.deepcopy(threads)})
+    count = one_at_a_time(threads)
+    assert [c["commentId"] for c in got["comments"]] == [f"c{i}" for i in range(opened + resolved - count)]
+    note = got.get("threads_note", "")
+    assert note.startswith(RESOLVED_LEFT_OUT.format(count=count)) if count else "resolved" not in note
+
+
+def test_a_listing_of_many_long_threads_takes_its_size_a_few_times_not_once_for_each_thread(monkeypatch):
+    """Astra, round 2: 720 resolved threads with whole posts of 1,700 characters, the size taken for each, took 3 seconds."""
+    threads = [{"commentId": f"c{i}", "status": "OPEN" if i < 130 else "RESOLVED", "plainTextQuote": "q" * 40,
+                "headPost": {"postId": f"c{i}", "content": 'a"\\\n' * 425 + "😀"}} for i in range(850)]
+    taken = []
+    measure = doc_threads._size
+    monkeypatch.setattr(doc_threads, "_size", lambda result: taken.append(1) or measure(result))
+    got = shown({"comments": threads})
+    assert len(got["comments"]) == 130 and RESOLVED_LEFT_OUT.format(count=720) in got["threads_note"]
+    assert size(got) <= THREADS_LIMIT and len(taken) < 40
+
+
 def test_resolved_threads_are_all_left_out_before_a_text_of_an_open_one_is_cut():
     threads = comments(40)
     for thread in threads[20:]:
