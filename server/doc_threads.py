@@ -10,7 +10,7 @@ from doc_model import Doc
 from outcomes import Judge
 
 THREADS_LIMIT = 12_000
-CUTS = (1200, 600, 300, 100, 30)        # the longest a text stays, step by step, once the listing is past its budget
+SHORTEST = 30       # no text is cut shorter: a listing that does not fit with its texts this short leaves the posts out
 CUT = " …(cut)"
 RESOLVED_LEFT_OUT = "{count} resolved comment threads are not shown."
 _WHOLE = " read_file_content with includeComments gives the comments whole."
@@ -129,23 +129,17 @@ def _suggestion(thread, lines, keys):
                    "replies": [_post(post) for post in thread.get("replies", [])], "lines": lines})
 
 
-def _shorten(result, limit, cut_short=None):
-    """Shorten only the displayed texts, leaving names and IDs intact. `cut_short` collects the threads whose quote or
-    `what` was cut, by their id (each held, so that no id is taken again)."""
-    def cut(item, key):
-        if len(item.get(key, "")) > limit:
-            item[key] = item[key][:limit - len(CUT)] + CUT
-            if key != "text" and cut_short is not None:
-                cut_short[id(item)] = item
-
+def _texts(result):
+    """Each displayed text, as the item that holds it and its key: a comment's passage and its posts, a suggestion's
+    description and its replies. Names and IDs are not among them."""
     for comment in result["comments"]:
-        cut(comment, "on")
+        yield comment, "on"
         for post in comment.get("posts", []):
-            cut(post, "text")
+            yield post, "text"
     for suggestion in result["suggestions"]:
-        cut(suggestion, "what")
+        yield suggestion, "what"
         for post in suggestion.get("replies", []):
-            cut(post, "text")
+            yield post, "text"
 
 
 def _size(result):
@@ -169,11 +163,10 @@ def _without_details(result) -> bool:
 
 def _fit(result):
     """A listing within the budget stays as it is: no text in it is cut. Past the budget, step by step until it fits:
-    resolved threads left out, the last first; what in the posts is not text; the texts cut, shorter at each step; the
-    posts; all but the IDs. The note says how far it went, and from the first cut where the whole texts are (a post
-    cut without that word cost an agent the end of a note it acted on: issue #46). Even past the budget every open ID
-    stays."""
-    cut_short = {}
+    resolved threads left out, the last first; what in the posts is not text; the texts cut, all to the longest length
+    at which it fits; the posts; all but the IDs. The note says how far it went, and from the first cut where the
+    whole texts are (a post cut without that word cost an agent the end of a note it acted on: issue #46). Even past
+    the budget every open ID stays."""
     comments = result["comments"]
     count = 0
     while comments and comments[-1].get("resolved") and _size(result) > THREADS_LIMIT:
@@ -191,11 +184,20 @@ def _fit(result):
     details = DETAILS_LEFT_OUT if _without_details(result) else ""
     if details and fits(details):
         return
-    for limit in CUTS:
-        _shorten(result, limit, cut_short)
-        if fits(details, TEXTS_SHORTENED):
-            return
-    kept_cut = any(id(item) in cut_short for kind in ("comments", "suggestions") for item in result[kind])
+    whole = [(item, key, item[key]) for item, key in _texts(result) if item.get(key)]
+
+    def fits_cut_to(length) -> bool:
+        for item, key, text in whole:
+            item[key] = text if len(text) <= length else text[:length - len(CUT)] + CUT
+        return fits(details, TEXTS_SHORTENED)
+
+    low, high = SHORTEST, max((len(text) for _, _, text in whole), default=0) - 1
+    while low < high:           # the longest cut that fits: a cut text is the start of a longer cut one, so shorter fits too
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if fits_cut_to(middle) else (low, middle - 1)
+    if low == high and fits_cut_to(low):
+        return
+    kept_cut = any(key != "text" and len(text) > SHORTEST for _, key, text in whole)
     for keep_text, note in ((True, POSTS_LEFT_OUT_TEXTS_CUT if kept_cut else POSTS_LEFT_OUT), (False, ONLY_IDS)):
         for kind, key, text in (("comments", "commentId", "on"), ("suggestions", "suggestionId", "what")):
             result[kind] = [_given({key: item[key], text: keep_text and item.get(text)}) for item in result[kind]]
