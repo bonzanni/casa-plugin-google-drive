@@ -10,7 +10,7 @@ from doc_model import Doc
 from outcomes import Judge
 
 THREADS_LIMIT = 12_000
-TEXT_CUT = 300
+CUTS = (1200, 600, 300, 100, 30)        # the longest a text stays, step by step, once the listing is past its budget
 CUT = " …(cut)"
 RESOLVED_LEFT_OUT = "{count} resolved comment threads are not shown."
 _WHOLE = " read_file_content with includeComments gives the comments whole."
@@ -168,11 +168,12 @@ def _without_details(result) -> bool:
 
 
 def _fit(result):
-    """Past the budget, step by step until it fits: resolved threads left out, the last first; what in the posts is
-    not text; the texts cut shorter; the posts; all but the IDs. The note says how far it went. Even past the budget
-    every open ID stays."""
+    """A listing within the budget stays as it is: no text in it is cut. Past the budget, step by step until it fits:
+    resolved threads left out, the last first; what in the posts is not text; the texts cut, shorter at each step; the
+    posts; all but the IDs. The note says how far it went, and from the first cut where the whole texts are (a post
+    cut without that word cost an agent the end of a note it acted on: issue #46). Even past the budget every open ID
+    stays."""
     cut_short = {}
-    _shorten(result, TEXT_CUT, cut_short)
     comments = result["comments"]
     count = 0
     while comments and comments[-1].get("resolved") and _size(result) > THREADS_LIMIT:
@@ -190,7 +191,7 @@ def _fit(result):
     details = DETAILS_LEFT_OUT if _without_details(result) else ""
     if details and fits(details):
         return
-    for limit in (100, 30):
+    for limit in CUTS:
         _shorten(result, limit, cut_short)
         if fits(details, TEXTS_SHORTENED):
             return

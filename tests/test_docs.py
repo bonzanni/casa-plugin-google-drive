@@ -28,7 +28,7 @@ APIS = ("drive.googleapis.com", "drivemcp.googleapis.com", "sheets.googleapis.co
 # Words that would tie the plugin to one agent or one job; it is generic.
 ROLE_WORDS = ("Ellen", "resident", "finance")
 RESULT_WORDS = {"auth_url", "casa_delivery", "file_transfer", "content_origin", "needs_permission",
-                "handoff_path", "shared_places", "redirect_uri", "redirect_uri_mismatch"}
+                "handoff_path", "shared_places", "redirect_uri", "redirect_uri_mismatch", "threads_note"}
 
 
 def test_readme_names_the_settings_the_protected_tools_and_the_cli_address():

@@ -263,11 +263,14 @@ def test_a_comment_without_googles_passage_takes_the_one_given_and_googles_own_w
     assert "on" not in listed(answer, doc_model.read(answer))["comments"][1]
 
 
-def test_a_long_passage_from_the_rendering_is_cut_like_googles():
+def test_a_long_passage_from_the_rendering_is_whole_while_the_listing_fits_and_cut_like_googles_past_it():
     answer = made(tab("t.0", "One", "Body"))
     answer["content"]["comments"] = [FROM_FILE]
-    got = listed(answer, doc_model.read(answer), {"doco.c-1_A": "w" * 400})["comments"][0]["on"]
-    assert len(got) == 300 and got.endswith(CUT)
+    assert listed(answer, doc_model.read(answer), {"doco.c-1_A": "w" * 400})["comments"][0]["on"] == "w" * 400
+    answer["content"]["comments"] = [FROM_FILE, dict(comments(1)[0], plainTextQuote="x" * 13_000)]
+    got = listed(answer, doc_model.read(answer), {"doco.c-1_A": "w" * 4000})
+    assert [comment["on"] for comment in got["comments"]] == ["w" * (1200 - len(CUT)) + CUT, "x" * (1200 - len(CUT)) + CUT]
+    assert got["threads_note"] == f"{DETAILS_LEFT_OUT} {TEXTS_SHORTENED}"
 
 
 def test_a_document_without_threads_gives_empty_lists():
@@ -279,26 +282,83 @@ def comments(count):
             for i in range(count)]
 
 
-def test_a_long_text_is_cut_at_300_characters_and_says_so():
-    got = shown({"comments": comments(1), "suggestions": [dict(SUGGESTION, summaryText="é" * 301)]})
-    cut = "é" * (300 - len(CUT)) + CUT
-    assert got["comments"][0]["posts"][0]["text"] == got["suggestions"][0]["what"] == cut
+def test_long_texts_in_a_listing_that_fits_its_budget_are_whole_and_nothing_is_said():
+    """Issue #46: a post of 416 characters came cut at 300 with room to spare, and no word of where the rest was."""
+    note = "LEFT OPEN FOR Y " + "x" * 400
+    threads = [dict(comments(1)[0], plainTextQuote="q" * 2000),
+               {"commentId": "n", "status": "OPEN", "headPost": {"postId": "n", "content": note}}]
+    got = shown({"comments": threads, "suggestions": [dict(SUGGESTION, summaryText="é" * 3000)]})
+    assert [post["text"] for comment in got["comments"] for post in comment["posts"]] == ["é" * 2000, note]
+    assert got["comments"][0]["on"] == "q" * 2000 and got["suggestions"][0]["what"] == "é" * 3000
+    assert sorted(got) == ["comments", "settled", "suggestions"]
 
 
 def size(result):
     return len(json.dumps(result, ensure_ascii=False))
 
 
-def test_past_the_budget_resolved_threads_go_first_and_are_counted():
+def test_past_the_budget_resolved_threads_go_first_and_are_counted_and_the_texts_stay_whole():
+    threads = comments(14)
+    for thread in threads[4:]:
+        thread["status"] = "RESOLVED"
+    got = shown({"comments": threads})
+    kept = len(got["comments"])
+    assert 4 < kept < 14 and size(got) <= THREADS_LIMIT
+    assert [c["commentId"] for c in got["comments"]] == [str(i) for i in range(kept)]
+    assert got["threads_note"] == RESOLVED_LEFT_OUT.format(count=14 - kept)
+    assert all(comment["posts"][0]["text"] == "é" * 2000 for comment in got["comments"])
+
+
+@pytest.mark.parametrize("count, longest", [(8, 1200), (16, 600), (30, 300), (60, 100)])
+def test_texts_are_cut_only_as_short_as_the_budget_asks_and_the_note_says_where_they_are_whole(count, longest):
+    threads = comments(count) + [{"commentId": "short", "status": "OPEN", "headPost": {"postId": "p", "content": "é" * 25}}]
+    got = shown({"comments": threads, "suggestions": [dict(SUGGESTION, summaryText="w" * 5000)]})
+    cut = "é" * (longest - len(CUT)) + CUT
+    assert [comment["posts"][0]["text"] for comment in got["comments"]] == [cut] * count + ["é" * 25]
+    assert got["suggestions"][0]["what"] == "w" * (longest - len(CUT)) + CUT and size(got) <= THREADS_LIMIT
+    assert got["threads_note"] == f"{DETAILS_LEFT_OUT} {TEXTS_SHORTENED}" == (
+        "To fit, the posts' times are left out, and a first post's postId where it is its thread's commentId. The texts"
+        " are cut short to fit; read_file_content with includeComments gives the comments whole.")
+
+
+def test_resolved_threads_are_all_left_out_before_a_text_of_an_open_one_is_cut():
     threads = comments(40)
     for thread in threads[20:]:
         thread["status"] = "RESOLVED"
     got = shown({"comments": threads})
-    kept = len(got["comments"])
-    assert 20 < kept < 40 and size(got) <= THREADS_LIMIT
-    assert [c["commentId"] for c in got["comments"]] == [str(i) for i in range(kept)]
-    assert got["threads_note"] == RESOLVED_LEFT_OUT.format(count=40 - kept)
-    assert len(got["comments"][0]["posts"][0]["text"]) == 300
+    assert [c["commentId"] for c in got["comments"]] == [str(i) for i in range(20)] and size(got) <= THREADS_LIMIT
+    assert got["threads_note"] == f"{RESOLVED_LEFT_OUT.format(count=20)} {DETAILS_LEFT_OUT} {TEXTS_SHORTENED}"
+    assert all(len(comment["posts"][0]["text"]) == 300 for comment in got["comments"])
+
+
+def texts(listing):
+    for comment in listing["comments"]:
+        yield comment.get("on", "")
+        yield from (post["text"] for post in comment.get("posts", []))
+    for suggestion in listing["suggestions"]:
+        yield suggestion.get("what", "")
+        yield from (post["text"] for post in suggestion.get("replies", []))
+
+
+@pytest.mark.parametrize("count", [1, 2, 5, 9, 12, 20, 40, 60, 100, 250, 600])
+@pytest.mark.parametrize("length", [29, 200, 416, 1199, 1201, 2000, 13_000])
+@pytest.mark.parametrize("resolved", [0, 3])
+def test_a_listing_with_a_cut_text_or_a_text_left_out_always_says_where_the_whole_texts_are(count, length, resolved):
+    """Whatever the listing holds: without a note it is as Google gave it, and with a text cut or the posts left out
+    the note names read_file_content."""
+    threads = [{"commentId": f"c{i}", "status": "RESOLVED" if i >= count - resolved else "OPEN", "plainTextQuote": "q" * length,
+                "headPost": {"postId": f"c{i}", "content": "é" * length}, "replies": [{"postId": f"r{i}", "content": "r" * length}]}
+               for i in range(count)]
+    suggestions = [dict(SUGGESTION, summaryText="w" * length, replies=[{"postId": "sr", "content": "s" * length}])]
+    got = shown({"comments": copy.deepcopy(threads), "suggestions": suggestions})
+    whole = {"q" * length, "é" * length, "r" * length, "w" * length, "s" * length}
+    posts_left_out = any("posts" not in comment for comment in got["comments"])
+    if "threads_note" not in got:
+        assert len(got["comments"]) == count and set(texts(got)) == whole and not posts_left_out
+    if posts_left_out or set(texts(got)) - whole - {""}:
+        assert "read_file_content with includeComments gives the comments whole." in got["threads_note"]
+        assert all(text in whole or text.endswith(CUT) for text in texts(got) if text)
+    assert size(got) <= THREADS_LIMIT or got["threads_note"].endswith(ONLY_IDS)
 
 
 def test_sixty_open_threads_with_long_posts_keep_every_id_within_the_budget():
@@ -309,11 +369,12 @@ def test_sixty_open_threads_with_long_posts_keep_every_id_within_the_budget():
     assert [s["suggestionId"] for s in got["suggestions"]] == [f"s.{i}" for i in range(20)]
 
 
-def test_long_quotes_and_many_lines_are_cut_too():
-    comment = dict(comments(1)[0], plainTextQuote="x" * 2000)
+def test_long_quotes_are_cut_with_the_posts_and_a_suggestion_shows_its_first_ten_lines():
+    comment = dict(comments(1)[0], plainTextQuote="x" * 13_000)
     changed = [paragraph(text("a", inserted="s.style")) for _ in range(40)]
     got = shown({"comments": [comment], "suggestions": [SUGGESTION]}, tab("t.0", "One", *changed))
-    assert got["comments"][0]["on"] == "x" * (300 - len(CUT)) + CUT
+    assert got["comments"][0]["on"] == "x" * (1200 - len(CUT)) + CUT
+    assert got["comments"][0]["posts"][0]["text"] == "é" * (1200 - len(CUT)) + CUT
     assert got["suggestions"][0]["lines"] == list(range(1, 21, 2))
 
 

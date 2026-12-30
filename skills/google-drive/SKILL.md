@@ -184,6 +184,9 @@ somebody accepts it.
   from the document's words (Markdown signs such as `**`); the result says when, so find the words in the listing
   before you quote them. A suggestion's `what` is Google's description of it; where Google
   gives none, it says what the document marks the suggestion as, and `lines` shows where.
+  The texts come whole unless the listing is too long: then `threads_note` says what was left out or cut, and a
+  cut text ends in ` …(cut)`. Do not act on a cut post as if it were whole, least of all a note left for
+  you or the user: `read_file_content` with `includeComments` gives the comments whole.
 - **`comment_on_doc`** comments on passages quoted from the listing, replies in a comment's or a
   suggestion's thread, resolves or reopens a comment thread, and gives a post already made a new text
   (`edits`: a post in a comment's thread, named by its `commentId` and `postId`), up to 50 in one call.
